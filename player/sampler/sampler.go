@@ -18,6 +18,10 @@ type Sampler struct {
 	OnGenerate       func(premix *output.PremixData)
 	StereoSeparation float32
 
+	// Stereo opts into direct, built-in stereo mixing. Set OnGenerate to nil
+	// and consume Stereo.Frames before the next Render on this sampler.
+	Stereo *mixing.StereoMixer
+
 	mixer mixing.Mixer
 }
 

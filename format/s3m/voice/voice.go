@@ -177,6 +177,7 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 	default:
 		return fmt.Errorf("unhandled instrument type: %T", d)
 	}
+
 	if inst == nil {
 		return errors.New("instrument is nil")
 	}
@@ -186,14 +187,22 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 	if err != nil {
 		return fmt.Errorf("filter factory(%q) error: %w", info.Name, err)
 	}
+
 	v.voiceFilter = f
 
-	v.Reset()
-	return nil
+	return v.Reset()
 }
 
 func (v *s3mVoice) Reset() error {
-	v.stopped = false
+	// Undo Stop's cut without overriding the tremor effect on other resets.
+	if v.stopped {
+		if err := v.AmpModulator.SetActive(true); err != nil {
+			return err
+		}
+
+		v.stopped = false
+	}
+
 	return errors.Join(
 		v.AmpModulator.Reset(),
 		v.FreqModulator.Reset(),

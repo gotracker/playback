@@ -83,3 +83,28 @@ func TestS3MVoiceStopMarksDone(t *testing.T) {
 		t.Fatalf("expected final volume to be 0 after stop, got %v", fv)
 	}
 }
+
+func TestS3MVoiceNoteAfterCut(t *testing.T) {
+	v := makeS3MVoice()
+	inst := makeS3MInstrument()
+
+	// Celestial Fantasia cuts every channel before playing its first note.
+	v.Stop()
+	if err := v.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	if v.IsDone() || !v.IsActive() || v.GetSample(sampling.Pos{}).Get(0) == 0 {
+		t.Fatal("first note after a cut was silent")
+	}
+
+	// Retriggering the same instrument skips Setup.
+	v.Stop()
+	if err := v.Reset(); err != nil {
+		t.Fatal(err)
+	}
+
+	if v.IsDone() || !v.IsActive() || v.GetSample(sampling.Pos{}).Get(0) == 0 {
+		t.Fatal("retrigger after a cut was silent")
+	}
+}
