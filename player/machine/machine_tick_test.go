@@ -124,32 +124,18 @@ func TestAdvanceProgressesRowsAndLoopsOrder(t *testing.T) {
 		t.Fatalf("initTick error: %v", err)
 	}
 
-	if err := m.Advance(); err != nil {
-		t.Fatalf("advance1 error: %v", err)
-	}
-	if m.ticker.current.Row != 0 || m.ticker.current.Tick != 1 || m.ticker.current.Order != 0 {
-		t.Fatalf("state after advance1 got row %d tick %d order %d", m.ticker.current.Row, m.ticker.current.Tick, m.ticker.current.Order)
-	}
+	for i, want := range []Position{
+		{Row: 0, Tick: 0}, {Row: 0, Tick: 1},
+		{Row: 1, Tick: 0}, {Row: 1, Tick: 1},
+		{Row: 0, Tick: 0},
+	} {
+		if err := m.Advance(); err != nil {
+			t.Fatalf("advance %d: %v", i+1, err)
+		}
 
-	if err := m.Advance(); err != nil {
-		t.Fatalf("advance2 error: %v", err)
-	}
-	if m.ticker.current.Row != 1 || m.ticker.current.Tick != 0 || m.ticker.current.Order != 0 {
-		t.Fatalf("state after advance2 got row %d tick %d order %d", m.ticker.current.Row, m.ticker.current.Tick, m.ticker.current.Order)
-	}
-
-	if err := m.Advance(); err != nil {
-		t.Fatalf("advance3 error: %v", err)
-	}
-	if m.ticker.current.Row != 1 || m.ticker.current.Tick != 1 || m.ticker.current.Order != 0 {
-		t.Fatalf("state after advance3 got row %d tick %d order %d", m.ticker.current.Row, m.ticker.current.Tick, m.ticker.current.Order)
-	}
-
-	if err := m.Advance(); err != nil {
-		t.Fatalf("advance4 error: %v", err)
-	}
-	if m.ticker.current.Row != 0 || m.ticker.current.Tick != 0 || m.ticker.current.Order != 0 {
-		t.Fatalf("state after advance4 got row %d tick %d order %d", m.ticker.current.Row, m.ticker.current.Tick, m.ticker.current.Order)
+		if got := m.ticker.current; got != want {
+			t.Fatalf("advance %d: got %+v, want %+v", i+1, got, want)
+		}
 	}
 }
 
@@ -165,8 +151,11 @@ func TestAdvanceStopsOnSongLoopCountZero(t *testing.T) {
 		t.Fatalf("initTick error: %v", err)
 	}
 
-	err := m.Advance()
-	if !errors.Is(err, song.ErrStopSong) {
+	if err := m.Advance(); err != nil {
+		t.Fatalf("only playable tick: %v", err)
+	}
+
+	if err := m.Advance(); !errors.Is(err, song.ErrStopSong) {
 		t.Fatalf("expected ErrStopSong due to loop count, got %v", err)
 	}
 }
@@ -187,8 +176,10 @@ func TestAdvanceStopsAtPlayUntilPosition(t *testing.T) {
 		t.Fatalf("initTick error: %v", err)
 	}
 
-	err := m.Advance()
-	if !errors.Is(err, song.ErrStopSong) {
+	if err := m.Advance(); err != nil {
+		t.Fatalf("tick before play-until position: %v", err)
+	}
+	if err := m.Advance(); !errors.Is(err, song.ErrStopSong) {
 		t.Fatalf("expected ErrStopSong at play-until position, got %v", err)
 	}
 }
@@ -264,7 +255,8 @@ func TestAdvanceSeparatesSequencingFromRendering(t *testing.T) {
 	if voice.ticked != 0 {
 		t.Fatalf("expected no rendering during sequencing-only Advance, got %d voice ticks", voice.ticked)
 	}
-	if m.ticker.current.Tick != 1 || m.ticker.current.Row != 0 || m.ticker.current.Order != 0 {
+
+	if m.ticker.current.Tick != 0 || m.ticker.current.Row != 0 || m.ticker.current.Order != 0 {
 		t.Fatalf("unexpected sequencing state: %+v", m.ticker.current)
 	}
 }

@@ -12,7 +12,8 @@ type Playback interface {
 	// Tick is a convenience for Advance+Render; sampler must be non-nil.
 	Tick(s *sampler.Sampler) error
 
-	// Advance progresses sequencing without rendering audio.
+	// Advance prepares one tick without rendering audio, starting at tick zero.
+	// It returns song.ErrStopSong on the call after the final playable tick.
 	Advance() error
 
 	// Render produces audio for the current state using the provided sampler.
