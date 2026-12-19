@@ -184,6 +184,38 @@ func TestAdvanceStopsAtPlayUntilPosition(t *testing.T) {
 	}
 }
 
+func TestTickStopsAtInitialPlayUntilPosition(t *testing.T) {
+	for _, tempo := range []int{1, 6} {
+		m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{
+			globals: globals[stubGV]{
+				tempo: tempo,
+				bpm:   6,
+				gv:    1,
+				mv:    1,
+			},
+			ms: &settings.MachineSettings[stubPeriod, stubGV, stubGV, stubGV, stubPan]{PeriodConverter: stubPeriodCalc{}},
+			songData: playSongData{
+				pat: song.Pattern{song.Row(0), song.Row(1)},
+			},
+		}
+
+		ts := tickerSettings{
+			PlayUntilOrder: optional.NewValue[index.Order](0),
+			PlayUntilRow:   optional.NewValue[index.Row](0),
+		}
+
+		if err := initTick(&m.ticker, &m, ts); err != nil {
+			t.Fatal(err)
+		}
+
+		blocks := 0
+		s := sampler.NewSampler(10, 2, 1, func(*output.PremixData) { blocks++ })
+		if err := m.Tick(s); !errors.Is(err, song.ErrStopSong) || blocks != 0 {
+			t.Errorf("tempo %d: expected ErrStopSong and zero blocks, got %v and %d blocks", tempo, err, blocks)
+		}
+	}
+}
+
 func TestTickPropagatesAdvanceStopWithoutRender(t *testing.T) {
 	m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{
 		songData: stopSongData{},

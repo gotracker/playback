@@ -76,9 +76,21 @@ func initTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPan
 	return m.onRowStart()
 }
 
+func (t *ticker) atPlayUntilPosition() bool {
+	order, hasOrder := t.settings.PlayUntilOrder.Get()
+	row, hasRow := t.settings.PlayUntilRow.Get()
+	return (hasOrder || hasRow) &&
+		(!hasOrder || order == t.current.Order) &&
+		(!hasRow || row == t.current.Row)
+}
+
 func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](t *ticker, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 	// initTick already started the first row at tick zero.
 	if t.initial {
+		if t.atPlayUntilPosition() {
+			return song.ErrStopSong
+		}
+
 		t.initial = false
 		return nil
 	}
@@ -130,25 +142,7 @@ func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	t.current.Order = order
 	m.us.SetTracingTick(t.current.Order, t.current.Row, t.current.Tick)
 
-	if !done {
-		o, oset := t.settings.PlayUntilOrder.Get()
-		r, rset := t.settings.PlayUntilRow.Get()
-		if oset || rset {
-			orderMatch := true
-			if oset {
-				orderMatch = (o == t.current.Order)
-			}
-
-			rowMatch := true
-			if rset {
-				rowMatch = (r == t.current.Row)
-			}
-
-			done = orderMatch && rowMatch
-		}
-	}
-
-	if done {
+	if done || t.atPlayUntilPosition() {
 		return song.ErrStopSong
 	}
 
@@ -218,6 +212,7 @@ orderScan:
 			// don't update row here
 			goto orderScan
 		}
+
 		var (
 			emptyRow   optional.Value[index.Row]
 			emptyOrder optional.Value[index.Order]

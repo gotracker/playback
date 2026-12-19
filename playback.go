@@ -13,7 +13,8 @@ type Playback interface {
 	Tick(s *sampler.Sampler) error
 
 	// Advance prepares one tick without rendering audio, starting at tick zero.
-	// It returns song.ErrStopSong on the call after the final playable tick.
+	// It returns song.ErrStopSong after the final playable tick, or immediately
+	// if playback starts at the exclusive play-until position.
 	Advance() error
 
 	// Render produces audio for the current state using the provided sampler.
