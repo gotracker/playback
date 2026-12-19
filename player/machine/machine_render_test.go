@@ -166,6 +166,69 @@ func (v *errorRenderVoice) GetFinalPeriod() (stubPeriod, error)       { return s
 func (v *errorRenderVoice) GetFinalVolume() volume.Volume             { return 1 }
 func (v *errorRenderVoice) GetFinalPan() panning.Position             { return panning.CenterAhead }
 
+type pastNoteVoice struct {
+	errorRenderVoice
+	level   volume.Volume
+	done    bool
+	stopped int
+}
+
+func (v *pastNoteVoice) GetFinalVolume() volume.Volume { return v.level }
+func (v *pastNoteVoice) IsDone() bool                  { return v.done }
+func (v *pastNoteVoice) Stop()                         { v.stopped++ }
+
+func TestPastNoteSlots(t *testing.T) {
+	var machine machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]
+	var first, second channel[stubPeriod, stubGV, stubGV, stubGV, stubPan]
+	var rejected pastNoteVoice
+	first.addPastNote(&machine, &rejected)
+	if rejected.stopped != 1 || len(first.pastNotes) != 0 {
+		t.Fatal("voice survived a zero-capacity pool")
+	}
+
+	machine.virtualOutputs = make([]render.Channel[stubPeriod], 3)
+	voices := []pastNoteVoice{
+		{level: 1},
+		{level: 0.2},
+		{level: 0.2},
+		{level: 0.8},
+		{level: 0.9},
+	}
+
+	for slot := range 3 {
+		first.addPastNote(&machine, &voices[slot])
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { first.updatePastNotes(&machine) }); allocs != 0 {
+		t.Fatalf("live past-note cleanup allocated %g objects",
+			allocs)
+	}
+
+	second.addPastNote(&machine, &voices[3])
+	if voices[1].stopped != 1 || len(first.pastNotes) != 2 || len(second.pastNotes) != 1 || second.pastNotes[0] != 1 {
+		t.Fatal("expected ownership transfer of first quietest slot")
+	}
+
+	voices[3].done = true
+	first.addPastNote(&machine, &voices[4])
+	if len(second.pastNotes) != 0 || machine.virtualOutputs[1].GetVoice() != &voices[4] {
+		t.Fatal("completed slot was not reclaimed")
+	}
+
+	voices[0].done, voices[2].done = true, true
+	first.updatePastNotes(&machine)
+	if len(first.pastNotes) != 1 || first.pastNotes[0] != 1 {
+		t.Fatalf("unexpected survivors: %v", first.pastNotes)
+	}
+
+	second.addPastNote(&machine, &pastNoteVoice{})
+	second.addPastNote(&machine, &pastNoteVoice{})
+	second.doPastNoteAction(&machine, note.ActionCut)
+	if len(second.pastNotes) != 0 || machine.virtualOutputs[0].GetVoice() != nil || machine.virtualOutputs[2].GetVoice() != nil || voices[4].stopped != 0 {
+		t.Fatal("cut failed to release exactly the reused slots")
+	}
+}
+
 type stubHardwareSynth struct {
 	called  int
 	center  panning.PanMixer

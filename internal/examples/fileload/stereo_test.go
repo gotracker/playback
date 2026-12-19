@@ -17,11 +17,11 @@ import (
 	"github.com/gotracker/playback/song"
 )
 
-func modPlayer(t testing.TB) machine.MachineTicker {
+func modPlayer(t testing.TB, native bool) machine.MachineTicker {
 	t.Helper()
-	features := []feature.Feature{feature.UseNativeSampleFormat(true),
+	features := []feature.Feature{feature.UseNativeSampleFormat(native),
 		feature.IgnoreUnknownEffect{Enabled: true}, feature.SongLoop{Count: 0}}
-	data, f, err := format.Load("../../../test/ode_to_protracker.mod", features)
+	data, f, err := format.Load("../../../test/ode_to_protracker.mod", features...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,13 +42,32 @@ func modPlayer(t testing.TB) machine.MachineTicker {
 func TestMODStereo(t *testing.T) {
 	const pcmFormat = sampling.Format16BitLESigned
 	for _, width := range []float32{1, 0.5, 0} {
-		a, b := modPlayer(t), modPlayer(t)
+		baseline := modPlayer(t, false)
 		var reference, pcm []byte
 		legacy := sampler.NewSampler(48000, 2, width, func(d *output.PremixData) {
 			reference = (mixing.Mixer{Channels: 2}).Flatten(d.SamplesLen, d.Data, d.MixerVolume, pcmFormat)
 		})
-		direct := sampler.NewSampler(48000, 2, width, nil)
-		direct.Stereo = &mixing.StereoMixer{}
+		legacy.Mixer().DisableBlockVoices = true
+		premix := sampler.NewSampler(48000, 2, width, func(data *output.PremixData) {
+			pcm = (mixing.Mixer{Channels: 2}).Flatten(data.SamplesLen, data.Data, data.MixerVolume, pcmFormat)
+		})
+		modes := []struct {
+			name   string
+			player machine.MachineTicker
+			output *sampler.Sampler
+		}{
+			{"PremixBlock", modPlayer(t, false), premix},
+			{"Direct", modPlayer(t, false), sampler.NewSampler(48000, 2, width, nil)},
+			{"Block", modPlayer(t, false), sampler.NewSampler(48000, 2, width, nil)},
+			{"BlockNative", modPlayer(t, true), sampler.NewSampler(48000, 2, width, nil)},
+		}
+
+		for _, mode := range modes {
+			if mode.output.OnGenerate == nil {
+				mode.output.Stereo = &mixing.StereoMixer{DisableBlockVoices: mode.name == "Direct"}
+			}
+		}
+
 		ticks, frames := 0, 0
 		audible := false
 		full := os.Getenv("GOTRACKER_TEST_FULL_MOD") == "1"
@@ -57,18 +76,42 @@ func TestMODStereo(t *testing.T) {
 				t.Fatal("expected end of song")
 			}
 
-			errA, errB := a.Tick(legacy), b.Tick(direct)
-			if errors.Is(errA, song.ErrStopSong) && errors.Is(errB, song.ErrStopSong) {
+			err := baseline.Tick(legacy)
+			stopped := errors.Is(err, song.ErrStopSong)
+			if err != nil && !stopped {
+				t.Fatalf("premix tick %d: %v",
+					ticks,
+					err)
+			}
+			for _, mode := range modes {
+				pcm = pcm[:0]
+				result := mode.player.Tick(mode.output)
+				if stopped && errors.Is(result, song.ErrStopSong) {
+					continue
+				}
+
+				if stopped || result != nil {
+					t.Fatalf("tick %d: premix %v, %s %v",
+						ticks,
+						err,
+						mode.name,
+						result)
+				}
+
+				if mode.output.Stereo != nil {
+					pcm = mode.output.Stereo.AppendPCM16LE(pcm)
+				}
+
+				if !bytes.Equal(reference, pcm) {
+					t.Fatalf("different %s PCM for width %g on tick %d",
+						mode.name,
+						width,
+						ticks)
+				}
+			}
+
+			if stopped {
 				break
-			}
-
-			if errA != nil || errB != nil {
-				t.Fatalf("tick %d: premix %v, direct %v", ticks, errA, errB)
-			}
-
-			pcm = direct.Stereo.AppendPCM16LE(pcm[:0])
-			if !bytes.Equal(reference, pcm) {
-				t.Fatalf("different PCM for width %g on tick %d", width, ticks)
 			}
 
 			if !audible {
@@ -94,20 +137,22 @@ func TestMODStereo(t *testing.T) {
 
 // Use -benchtime=4077x to benchmark the entire fixture once per run.
 func BenchmarkMODStereo(b *testing.B) {
-	for _, mode := range []string{"Flatten", "FlattenTo", "Direct"} {
+	for _, mode := range []string{"Flatten", "FlattenTo", "PremixBlock", "Direct", "Block", "BlockNative"} {
 		b.Run(mode, func(b *testing.B) {
-			p := modPlayer(b)
+			native := mode == "BlockNative"
+			p := modPlayer(b, native)
 			mix := mixing.Mixer{Channels: 2}
 			const pcmFormat = sampling.Format16BitLESigned
 			pcm := make([]byte, 0, 8192)
 			bufs := make([][]byte, 1)
 			s := sampler.NewSampler(48000, 2, 1, nil)
+			s.Mixer().DisableBlockVoices = mode == "Flatten" || mode == "FlattenTo"
 			switch mode {
 			case "Flatten":
 				s.OnGenerate = func(d *output.PremixData) {
 					pcm = mix.Flatten(d.SamplesLen, d.Data, d.MixerVolume, pcmFormat)
 				}
-			case "FlattenTo":
+			case "FlattenTo", "PremixBlock":
 				s.OnGenerate = func(d *output.PremixData) {
 					if cap(pcm) < d.SamplesLen*4 {
 						pcm = make([]byte, d.SamplesLen*4)
@@ -116,8 +161,8 @@ func BenchmarkMODStereo(b *testing.B) {
 					bufs[0] = pcm
 					mix.FlattenTo(bufs, 2, d.SamplesLen, d.Data, d.MixerVolume, pcmFormat)
 				}
-			case "Direct":
-				s.Stereo = &mixing.StereoMixer{Frames: make([]mixing.StereoFrame, 0, 2048)}
+			case "Direct", "Block", "BlockNative":
+				s.Stereo = &mixing.StereoMixer{DisableBlockVoices: mode == "Direct", Frames: make([]mixing.StereoFrame, 0, 2048)}
 			}
 
 			b.ReportAllocs()
@@ -127,7 +172,7 @@ func BenchmarkMODStereo(b *testing.B) {
 				err := p.Tick(s)
 				if errors.Is(err, song.ErrStopSong) {
 					b.StopTimer()
-					p = modPlayer(b)
+					p = modPlayer(b, native)
 					b.StartTimer()
 					err = p.Tick(s)
 				}

@@ -14,7 +14,7 @@ type amigaLPFChannelData struct {
 
 // AmigaLPF is a 12dB/octave 2-pole Butterworth Low-Pass Filter with 3275 Hz cut-off
 type AmigaLPF struct {
-	channels []amigaLPFChannelData
+	channels [len(volume.StaticMatrix{})]amigaLPFChannelData
 	a0       volume.Volume
 	b0       volume.Volume
 	b1       volume.Volume
@@ -30,12 +30,8 @@ func NewAmigaLPF(instrument frequency.Frequency) *AmigaLPF {
 }
 
 func (f *AmigaLPF) Clone() Filter {
-	c := *f
-	c.channels = make([]amigaLPFChannelData, len(f.channels))
-	for i := range f.channels {
-		c.channels[i] = f.channels[i]
-	}
-	return &c
+	clone := *f
+	return &clone
 }
 
 func (f *AmigaLPF) SetPlaybackRate(playback frequency.Frequency) {
@@ -72,20 +68,22 @@ func (f *AmigaLPF) Filter(dry volume.Matrix) volume.Matrix {
 	if dry.Channels == 0 {
 		return volume.Matrix{}
 	}
-	wet := dry // we can update in-situ and be ok
-	for i := 0; i < dry.Channels; i++ {
-		s := dry.StaticMatrix[i]
-		for len(f.channels) <= i {
-			f.channels = append(f.channels, amigaLPFChannelData{})
-		}
-		c := &f.channels[i]
-
-		xn := s
-		yn := min(max(xn*f.a0+c.ynz1*f.b0+c.ynz2*f.b1, -1), 1)
-		c.ynz2 = c.ynz1
-		c.ynz1 = yn
-		wet.StaticMatrix[i] = yn
+	for idx := range dry.Channels {
+		dry.StaticMatrix[idx] = f.process(&f.channels[idx], dry.StaticMatrix[idx])
 	}
+
+	return dry
+}
+
+func (f *AmigaLPF) ProcessMono(buf []volume.Volume) {
+	for idx, sample := range buf {
+		buf[idx] = f.process(&f.channels[0], sample)
+	}
+}
+
+func (f *AmigaLPF) process(state *amigaLPFChannelData, sample volume.Volume) volume.Volume {
+	wet := min(max(sample*f.a0+state.ynz1*f.b0+state.ynz2*f.b1, -1), 1)
+	state.ynz2, state.ynz1 = state.ynz1, wet
 	return wet
 }
 

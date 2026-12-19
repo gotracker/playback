@@ -65,9 +65,9 @@ func (c *Channel[TPeriod]) StopVoice() {
 		return
 	}
 
-	var fn func()
-	fn, c.vrem = c.vrem, nil
-	c.v.Stop()
+	current, fn := c.v, c.vrem
+	c.v, c.vrem = nil, nil
+	current.Stop()
 
 	if fn != nil {
 		fn()
@@ -88,6 +88,10 @@ func (c *Channel[TPeriod]) ApplyFilter(dry volume.Matrix) volume.Matrix {
 		wet = c.OutputFilter.Filter(wet)
 	}
 	return wet
+}
+
+func (c *Channel[TPeriod]) PrepareMonoChannel() (mixing.MonoStage, bool) {
+	return mixing.NewMonoStage(c.PluginFilter, c.GlobalVolume, c.OutputFilter)
 }
 
 func (Channel[TPeriod]) SetFilterEnvelopeValue(envVal uint8) {

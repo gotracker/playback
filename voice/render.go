@@ -60,24 +60,20 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 		return nil, rs.SetPos(next)
 	}
 
-	o := mixer.Output{
-		Input:  rs,
-		Output: out,
-	}
-
-	sampler := sampling.NewSampler(&o, pos, samplerAdd)
-
-	// make a stand-alone data buffer for this channel for this tick
-	sampleData := mixing.SampleMixIn{
-		Sample:    sampler,
-		StaticVol: volume.Volume(1.0),
-		PanMatrix: centerAheadPan,
-		MixPos:    0,
-		MixLen:    details.Samples,
-	}
-
 	mixBuffer := details.Mix.NewMixBuffer(details.Samples)
-	mixBuffer.MixInSample(sampleData)
+	next, mixed := details.Mix.MixMono(mixBuffer, centerAheadPan, rs, out, pos, samplerAdd)
+	if !mixed {
+		stream := &mixer.Output{Input: rs, Output: out}
+		sampler := sampling.NewSampler(stream, pos, samplerAdd)
+		mixBuffer.MixInSample(mixing.SampleMixIn{
+			Sample:    sampler,
+			StaticVol: 1,
+			PanMatrix: centerAheadPan,
+			MixLen:    details.Samples,
+		})
+		next = sampler.GetPosition()
+	}
+
 	data := &mixing.Data{
 		Data:       mixBuffer,
 		PanMatrix:  details.Panmixer.GetMixingMatrix(pan, details.StereoSeparation),
@@ -87,7 +83,7 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	}
 
 	// reflect the sampling position back to the voice
-	if err := rs.SetPos(sampler.GetPosition()); err != nil {
+	if err := rs.SetPos(next); err != nil {
 		return nil, err
 	}
 

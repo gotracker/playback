@@ -45,15 +45,45 @@ s.Stereo.Route = func(slot int, a mixing.StereoMatrix) mixing.StereoMatrix {
 For V stereo pairs the complete routing matrix is 2 by 2V. Process it as V
 blocks of 2 by 2 gains. For each active voice, compute the gains once per tick
 and add that voice directly into the same interleaved output. Diagonal blocks
-take two multiplies per frame for routing, full blocks take four. Scalar
-left and right returns and a local slice keep the inner loop small. The
-sampler and channel filter still execute once per input frame.
+take two multiplies per frame for routing, full blocks take four.
+
+Block processing is on by default for both direct stereo and premix callbacks.
+To force scalar rendering, set `s.Stereo.DisableBlockVoices = true` for direct
+stereo or `s.Mixer().DisableBlockVoices = true` for premix before playback.
+In the GoTracker CLI, use `--disable-block-voices`. This setting is independent
+of sample preconversion.
+
+Eligible mono MOD/S3M, XM and IT
+voices share one 128-frame (512-byte) scratch array per mixer. Each block
+passes through sampler gain, voice gain, voice filter, channel plug-in,
+channel global gain and output filter before stereo routing. The Amiga low-pass
+and IT resonant filters share history between block and scalar calls. Stereo
+instruments, custom readers, unsupported loops and filters without block
+support use scalar rendering for the entire tick.
+
+The loader retains original PCM by default. Signed and unsigned 8-bit or
+little-endian 16-bit mono samples can be read directly. For predecoded samples,
+include `feature.UseNativeSampleFormat(true)` in `format.Load(filename, features...)`.
+The loader stores four bytes per channel per frame. Caller-supplied matrices
+from `pcm.NewSampleNative` still use the scalar reader. Indexed block reads
+leave the sample's `Tell()` unchanged; use the voice's `GetPos()` instead.
+Serialize access to shared samples since scalar fallback can move the reader.
 
 The built-in panner applies separation to both the centered signal and the
 final gains. Keep these stages in order to preserve rounding and small-value
 suppression. Accumulate actual voices, virtual voices, then hardware, with
 no clipping between voices. Apply master volume after hardware adjustments.
 The PCM writer uses the same integer conversion as the existing formatters.
+
+## Extending block playback
+
+Implement `MonoVoice.PrepareMonoVoice` to supply a `MonoSource` and a
+`MonoStage`. A `MonoChannel` supplies the channel stage. Preparation and
+`SupportsMono` must not advance any source or effect state. Return false to
+decline a tick. `RenderMono` must overwrite the entire borrowed block and
+return the next logical cursor. A `MonoEffect` processes the samples in place
+and shares its state with its scalar `Filter` method. Never retain the block
+or reuse a stateful effect instance in multiple stages.
 
 ## Ownership and limits
 
@@ -76,7 +106,9 @@ The PCM writer uses the same integer conversion as the existing formatters.
 ## Reproduce
 
 Run from the module root using the repository's Go toolchain. The full
-comparison checks the included MOD at separations 0, 0.5 and 1. The benchmark
+comparison checks default premix, direct scalar, block PCM and block native
+output against scalar premix for the included MOD at separations 0, 0.5 and 1.
+The benchmark
 includes sequencing, filters, mixing and PCM16 conversion, excluding file
 load and device I/O. A fixed iteration count gives each run the same music.
 
@@ -85,5 +117,6 @@ export CGO_ENABLED=0
 go test ./...
 GOTRACKER_TEST_FULL_MOD=1 go test ./internal/examples/fileload -run '^TestMODStereo$' -count=1 -v
 go test ./internal/examples/fileload -run '^$' -bench BenchmarkMODStereo -cpu=1 -benchtime=4077x -benchmem -count=3
+go test ./format/s3m/voice -run '^$' -bench BenchmarkPolyphony -cpu=1 -benchmem
 go test ./mixing -run '^$' -bench BenchmarkStereoBus -cpu=1 -benchmem
 ```

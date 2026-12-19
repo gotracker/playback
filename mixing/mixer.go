@@ -7,7 +7,9 @@ import (
 
 // Mixer is a manager for mixing multiple single- and multi-channel samples into a single multi-channel output stream
 type Mixer struct {
-	Channels int
+	Channels           int
+	DisableBlockVoices bool
+	mono               *monoBuffer
 }
 
 // NewMixBuffer returns a mixer buffer with a number of channels

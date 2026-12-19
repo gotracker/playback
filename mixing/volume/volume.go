@@ -11,7 +11,7 @@ type Volume float32
 const denormThreshold Volume = 1e-18
 
 func clearDenorm(v Volume) Volume {
-	if v > -denormThreshold && v < denormThreshold {
+	if math.Float32bits(float32(v))&0x7fffffff < math.Float32bits(float32(denormThreshold)) {
 		return 0
 	}
 	return v
