@@ -1,0 +1,159 @@
+package mixing
+
+import (
+	"encoding/binary"
+	"fmt"
+
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/mixing/volume"
+)
+
+// StereoMatrix maps a centered stereo pair into the stereo bus. The first
+// index selects the output, the second selects the input. Gains may be negative.
+type StereoMatrix [2][2]volume.Volume
+
+// StereoFrame is one interleaved pair of floating-point samples.
+type StereoFrame [2]volume.Volume
+
+// StereoMixer is owned by one renderer. After a successful Render, Frames
+// contains the master-scaled, unclipped tick. Copy before the next Render
+// if sending it to another goroutine. Preallocate Frames to the maximum
+// tick length to keep buffer growth off the rendering thread.
+type StereoMixer struct {
+	Frames []StereoFrame
+
+	// Route optionally replaces the final pan matrix once per active software
+	// voice per tick. Slots are actual channels followed by virtual voices.
+	// Virtual slots can be reused. A zero matrix mutes without stopping time.
+	Route func(slot int, defaults StereoMatrix) StereoMatrix
+
+	center StereoFrame
+	width  stereoWidth
+}
+
+// Begin resets the bus for one tick. Separation uses the built-in stereo law.
+func (m *StereoMixer) Begin(frames int, separation float32) {
+	if cap(m.Frames) < frames {
+		m.Frames = make([]StereoFrame, frames)
+	} else {
+		m.Frames = m.Frames[:frames]
+		clear(m.Frames)
+	}
+	m.center = stereoLevels(panning.CenterAhead)
+	m.width = newStereoWidth(separation)
+}
+
+func (m *StereoMixer) matrix(slot int, pan panning.Position) StereoMatrix {
+	g := stereoLevels(pan)
+	g[0] = volume.Volume(1).ApplySingle(g[0])
+	g[1] = volume.Volume(1).ApplySingle(g[1])
+	if pan != panning.SurroundPosition {
+		g[0], g[1] = m.width.apply(g[0], g[1])
+	}
+	a := StereoMatrix{{g[0], 0}, {0, g[1]}}
+	if m.Route != nil {
+		return m.Route(slot, a)
+	}
+	return a
+}
+
+// SampleFilter is the channel filter applied before routing.
+type SampleFilter interface {
+	ApplyFilter(volume.Matrix) volume.Matrix
+}
+
+// MixVoice preserves the two gain stages used by MixInSample and Flatten.
+// The channel filter stays before both. Never skip the sample stream for a
+// muted route, since it can have stateful filters and sample position.
+func (m *StereoMixer) MixVoice(slot int, pan panning.Position, src sampling.SampleStream,
+	filter SampleFilter, pos sampling.Pos, step float32) sampling.Pos {
+	a := m.matrix(slot, pan)
+	dst, center, width := m.Frames, m.center, m.width
+	if a[0][1] == 0 && a[1][0] == 0 {
+		l, r := a[0][0], a[1][1]
+		for i := range dst {
+			s := filter.ApplyFilter(src.GetSample(pos))
+			left, right := width.apply(centered(&s, center[0], center[1]))
+			dst[i][0] += left.ApplySingle(l)
+			dst[i][1] += right.ApplySingle(r)
+			pos.Add(step)
+		}
+
+		return pos
+	}
+
+	for i := range dst {
+		s := filter.ApplyFilter(src.GetSample(pos))
+		left, right := width.apply(centered(&s, center[0], center[1]))
+		dst[i][0] += left.ApplySingle(a[0][0]) + right.ApplySingle(a[0][1])
+		dst[i][1] += left.ApplySingle(a[1][0]) + right.ApplySingle(a[1][1])
+		pos.Add(step)
+	}
+
+	return pos
+}
+
+func centered(s *volume.Matrix, cl, cr volume.Volume) (volume.Volume, volume.Volume) {
+	// Match Matrix.ApplyToMatrix's special treatment of an empty source.
+	if s.Channels == 0 {
+		return cl, cr
+	}
+
+	l := volume.Volume(1).ApplySingle(s.StaticMatrix[0])
+	r := l
+	if s.Channels == 2 {
+		r = volume.Volume(1).ApplySingle(s.StaticMatrix[1])
+	} else if s.Channels != 1 {
+		d := s.Apply(1).AsStereo()
+		l, r = d.StaticMatrix[0], d.StaticMatrix[1]
+	}
+
+	return l.ApplySingle(cl), r.ApplySingle(cr)
+}
+
+// AddPremix adds existing hardware synth output after the software voices.
+// Hardware already has its own pan and volume, with no software center stage.
+func (m *StereoMixer) AddPremix(d Data) error {
+	if d.Flush != nil {
+		d.Flush()
+	}
+
+	if len(d.Data) == 0 {
+		return nil
+	}
+
+	if d.Pos < 0 || d.Pos > len(m.Frames) || len(d.Data) > len(m.Frames)-d.Pos {
+		return fmt.Errorf("stereo premix outside tick: offset %d, length %d", d.Pos, len(d.Data))
+	}
+
+	g := d.PanMatrix.Apply(d.Volume)
+	dst := m.Frames[d.Pos:][:len(d.Data)]
+	for i, s := range d.Data {
+		v := g.ApplyToMatrix(s).AsStereo()
+		dst[i][0] += v.StaticMatrix[0]
+		dst[i][1] += v.StaticMatrix[1]
+	}
+
+	return nil
+}
+
+// ApplyMaster applies the final gain once, after all synth adjustments.
+func (m *StereoMixer) ApplyMaster(gain volume.Volume) {
+	dst := m.Frames
+	for i := range dst {
+		dst[i][0] = gain.ApplySingle(dst[i][0])
+		dst[i][1] = gain.ApplySingle(dst[i][1])
+	}
+}
+
+// AppendPCM16LE appends clipped, signed interleaved PCM. Reuse dst[:0]
+// between ticks. Use the library's existing scaling and rounding.
+func (m *StereoMixer) AppendPCM16LE(dst []byte) []byte {
+	for _, f := range m.Frames {
+		dst = binary.LittleEndian.AppendUint16(dst, uint16(f[0].ToIntSample(16)))
+		dst = binary.LittleEndian.AppendUint16(dst, uint16(f[1].ToIntSample(16)))
+	}
+
+	return dst
+}

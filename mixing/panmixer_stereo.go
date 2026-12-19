@@ -18,54 +18,65 @@ type panMixerStereo struct{}
 // preserve phase cues for downstream decoders.
 const surroundScale = volume.Volume(1 / math.Sqrt2)
 
-func (p panMixerStereo) GetMixingMatrix(pan panning.Position, stereoSeparation float32) panning.PanMixer {
+func stereoLevels(pan panning.Position) StereoFrame {
 	if pan == panning.SurroundPosition {
-		return panning.MixerStereo{
-			Matrix: volume.Matrix{
-				StaticMatrix: volume.StaticMatrix{surroundScale, -surroundScale},
-				Channels:     2,
-			},
-			StereoSeparationFunc: func(in volume.Matrix) volume.Matrix {
-				return in.AsStereo()
-			},
-		}
+		return StereoFrame{surroundScale, -surroundScale}
 	}
 
 	s, c := math.Sincos(float64(pan.Angle))
-
 	var d volume.Volume
 	if pan.Distance > 0 {
 		d = 1 / volume.Volume(pan.Distance*pan.Distance)
 	}
-	l := d * volume.Volume(s)
-	r := d * volume.Volume(c)
 
-	midCoeff := volume.Volume(1.0 / (1.0 + stereoSeparation))
-	sideCoeff := volume.Volume(stereoSeparation * 0.5)
+	return StereoFrame{d * volume.Volume(s), d * volume.Volume(c)}
+}
 
+type stereoWidth struct {
+	separation float32
+	mid, side  volume.Volume
+}
+
+func newStereoWidth(separation float32) stereoWidth {
+	return stereoWidth{separation, volume.Volume(1.0 / (1.0 + separation)), volume.Volume(separation * 0.5)}
+}
+
+func (w stereoWidth) apply(l, r volume.Volume) (volume.Volume, volume.Volume) {
+	if w.separation >= 1 {
+		return l, r
+	}
+
+	if w.separation <= 0 {
+		mono := (l + r) / volume.StereoCoeff
+		v := mono * volume.StereoCoeff
+		return v, v
+	}
+
+	mid := (l + r) * w.mid
+	side := (r - l) * w.side
+	return mid - side, mid + side
+}
+
+func (p panMixerStereo) GetMixingMatrix(pan panning.Position, stereoSeparation float32) panning.PanMixer {
+	g := stereoLevels(pan)
+	if pan == panning.SurroundPosition {
+		stereoSeparation = 1
+	}
+
+	w := newStereoWidth(stereoSeparation)
 	return panning.MixerStereo{
 		Matrix: volume.Matrix{
-			StaticMatrix: volume.StaticMatrix{l, r},
+			StaticMatrix: volume.StaticMatrix{g[0], g[1]},
 			Channels:     2,
 		},
 		StereoSeparationFunc: func(in volume.Matrix) volume.Matrix {
-			if stereoSeparation >= 1 {
-				return in.AsStereo()
-			}
-
-			if stereoSeparation <= 0 {
+			if w.separation <= 0 {
 				return in.AsMono().AsStereo()
 			}
 
 			dry := in.AsStereo()
-
-			mid := (dry.StaticMatrix[0] + dry.StaticMatrix[1]) * midCoeff
-			side := (dry.StaticMatrix[1] - dry.StaticMatrix[0]) * sideCoeff
-
-			wet := dry
-			wet.StaticMatrix[0] = mid - side
-			wet.StaticMatrix[1] = mid + side
-			return wet
+			dry.StaticMatrix[0], dry.StaticMatrix[1] = w.apply(dry.StaticMatrix[0], dry.StaticMatrix[1])
+			return dry
 		},
 	}
 }

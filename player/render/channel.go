@@ -29,6 +29,18 @@ type Channel[TPeriod period.Period] struct {
 }
 
 func (c *Channel[TPeriod]) RenderAndTick(pc period.PeriodConverter[TPeriod], centerAheadPan panning.PanMixer, details mixer.Details) (*mixing.Data, error) {
+	c.prepareFilters(details)
+	return voice.RenderAndTick(c.v, pc, centerAheadPan, details, c)
+}
+
+// RenderStereoAndTick adds one channel directly to the current stereo bus.
+func (c *Channel[TPeriod]) RenderStereoAndTick(pc period.PeriodConverter[TPeriod],
+	details mixer.Details, bus *mixing.StereoMixer, slot int) error {
+	c.prepareFilters(details)
+	return voice.RenderStereoAndTick(c.v, pc, details, c, bus, slot)
+}
+
+func (c *Channel[TPeriod]) prepareFilters(details mixer.Details) {
 	if filt := c.PluginFilter; filt != nil {
 		filt.SetPlaybackRate(details.SampleRate)
 	}
@@ -36,16 +48,6 @@ func (c *Channel[TPeriod]) RenderAndTick(pc period.PeriodConverter[TPeriod], cen
 	if filt := c.OutputFilter; filt != nil {
 		filt.SetPlaybackRate(details.SampleRate)
 	}
-
-	data, err := voice.RenderAndTick(c.v, pc, centerAheadPan, details, c)
-	if err != nil {
-		return nil, err
-	}
-
-	if data == nil {
-		return nil, nil
-	}
-	return data, nil
 }
 
 func (c Channel[TPeriod]) GetVoice() voice.Voice {

@@ -49,6 +49,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Rend
 		return errors.New("sampler is nil")
 	}
 
+	if s.Stereo != nil && (s.Mixer().Channels != 2 || s.OnGenerate != nil || s.SampleRate <= 0) {
+		return errors.New("direct stereo requires two channels, a positive sample rate and nil OnGenerate")
+	}
+
 	if m.opl2Enabled && m.opl2 == nil && m.ms.OPL2Enabled {
 		if err := m.setupOPL2(s); err != nil {
 			return err

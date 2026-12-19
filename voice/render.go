@@ -10,6 +10,19 @@ import (
 )
 
 func RenderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod], centerAheadPan panning.PanMixer, details mixer.Details, out mixer.ApplyFilter) (*mixing.Data, error) {
+	return renderAndTick(in, pc, centerAheadPan, details, out, nil, 0)
+}
+
+// RenderStereoAndTick shares the premix path's voice lifetime and position updates.
+func RenderStereoAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
+	details mixer.Details, out mixer.ApplyFilter, bus *mixing.StereoMixer, slot int) error {
+	_, err := renderAndTick(in, pc, nil, details, out, bus, slot)
+	return err
+}
+
+func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
+	centerAheadPan panning.PanMixer, details mixer.Details, out mixer.ApplyFilter,
+	bus *mixing.StereoMixer, slot int) (*mixing.Data, error) {
 	if in.IsDone() {
 		return nil, nil
 	}
@@ -41,15 +54,18 @@ func RenderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 
 	samplerAdd := float32(pc.GetSamplerAdd(p, rs.GetSampleRate(), details.SampleRate))
 
+	pan := rs.GetFinalPan()
+	if bus != nil {
+		next := bus.MixVoice(slot, pan, rs, out, pos, samplerAdd)
+		return nil, rs.SetPos(next)
+	}
+
 	o := mixer.Output{
 		Input:  rs,
 		Output: out,
 	}
 
 	sampler := sampling.NewSampler(&o, pos, samplerAdd)
-
-	// ... so grab the new value now.
-	pan := rs.GetFinalPan()
 
 	// make a stand-alone data buffer for this channel for this tick
 	sampleData := mixing.SampleMixIn{
