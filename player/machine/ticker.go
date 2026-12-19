@@ -12,6 +12,7 @@ import (
 type ticker struct {
 	settings tickerSettings
 	current  Position
+	initial  bool
 	next     struct {
 		row   optional.Value[tickerRowBreak]
 		order optional.Value[index.Order]
@@ -38,6 +39,7 @@ type tickerSettings struct {
 
 func initTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](t *ticker, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], settings tickerSettings) error {
 	t.settings = settings
+	t.initial = true
 	t.current.Tick = 0
 	t.current.Row = 0
 	t.current.Order = 0
@@ -74,9 +76,23 @@ func initTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPan
 	return m.onRowStart()
 }
 
-func runTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](t *ticker, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
-	if err := m.onTick(); err != nil {
-		return err
+func (t *ticker) atPlayUntilPosition() bool {
+	order, hasOrder := t.settings.PlayUntilOrder.Get()
+	row, hasRow := t.settings.PlayUntilRow.Get()
+	return (hasOrder || hasRow) &&
+		(!hasOrder || order == t.current.Order) &&
+		(!hasRow || row == t.current.Row)
+}
+
+func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](t *ticker, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	// initTick already started the first row at tick zero.
+	if t.initial {
+		if t.atPlayUntilPosition() {
+			return song.ErrStopSong
+		}
+
+		t.initial = false
+		return nil
 	}
 
 	tick := t.current.Tick + 1
@@ -118,33 +134,15 @@ func runTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 		}
 	}
 
-	traceValueChangeWithComment(m, "tick", t.current.Tick, tick, "runTick")
-	traceValueChangeWithComment(m, "row", t.current.Row, row, "runTick")
-	traceValueChangeWithComment(m, "order", t.current.Order, order, "runTick")
+	traceValueChangeWithComment(m, "tick", t.current.Tick, tick, "advancePosition")
+	traceValueChangeWithComment(m, "row", t.current.Row, row, "advancePosition")
+	traceValueChangeWithComment(m, "order", t.current.Order, order, "advancePosition")
 	t.current.Tick = tick
 	t.current.Row = row
 	t.current.Order = order
 	m.us.SetTracingTick(t.current.Order, t.current.Row, t.current.Tick)
 
-	if !done {
-		o, oset := t.settings.PlayUntilOrder.Get()
-		r, rset := t.settings.PlayUntilRow.Get()
-		if oset || rset {
-			orderMatch := true
-			if oset {
-				orderMatch = (o == t.current.Order)
-			}
-
-			rowMatch := true
-			if rset {
-				rowMatch = (r == t.current.Row)
-			}
-
-			done = orderMatch && rowMatch
-		}
-	}
-
-	if done {
+	if done || t.atPlayUntilPosition() {
 		return song.ErrStopSong
 	}
 
@@ -214,6 +212,7 @@ orderScan:
 			// don't update row here
 			goto orderScan
 		}
+
 		var (
 			emptyRow   optional.Value[index.Row]
 			emptyOrder optional.Value[index.Order]

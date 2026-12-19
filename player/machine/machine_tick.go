@@ -19,8 +19,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Tick
 	return m.Render(s)
 }
 
-// Advance progresses song sequencing and channel state without rendering audio.
+// Advance prepares one tick and leaves its position and effects in place for Render.
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Advance() error {
+	if err := advancePosition(&m.ticker, m); err != nil {
+		return err
+	}
+
 	if err := m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
 		c := &m.channels[ch]
 		if err := c.DoNoteAction(ch, m); err != nil {
@@ -31,7 +35,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Adva
 		return err
 	}
 
-	if err := runTick(&m.ticker, m); err != nil {
+	if err := m.onTick(); err != nil {
 		return err
 	}
 
