@@ -16,7 +16,7 @@ type itResonantFilterChannelData struct {
 
 // ResonantFilter is a modified 2-pole resonant filter
 type ResonantFilter struct {
-	channels []itResonantFilterChannelData
+	channels [len(volume.StaticMatrix{})]itResonantFilterChannelData
 	a0       volume.Volume
 	b0       volume.Volume
 	b1       volume.Volume
@@ -80,12 +80,8 @@ func (f *ResonantFilter) SetPlaybackRate(playback frequency.Frequency) {
 }
 
 func (f *ResonantFilter) Clone() Filter {
-	c := *f
-	c.channels = make([]itResonantFilterChannelData, len(f.channels))
-	for i := range f.channels {
-		c.channels[i] = f.channels[i]
-	}
-	return &c
+	clone := *f
+	return &clone
 }
 
 // Filter processes incoming (dry) samples and produces an outgoing filtered (wet) result
@@ -93,32 +89,38 @@ func (f *ResonantFilter) Filter(dry volume.Matrix) volume.Matrix {
 	if dry.Channels == 0 {
 		return volume.Matrix{}
 	}
-	wet := dry // we can update in-situ and be ok
-	for i := 0; i < dry.Channels; i++ {
-		s := dry.StaticMatrix[i]
-		for len(f.channels) <= i {
-			f.channels = append(f.channels, itResonantFilterChannelData{})
-		}
-		c := &f.channels[i]
-
-		yn := s
-		if f.enabled {
-			yn *= f.a0
-			yn += c.ynz1*f.b0 + c.ynz2*f.b1
-			if yn < -1 {
-				yn = -1
-			}
-			if yn > 1 {
-				yn = 1
-			}
-		}
-		c.ynz2 = c.ynz1
-		c.ynz1 = yn
-		if f.highpass {
-			c.ynz1 -= s
-		}
-		wet.StaticMatrix[i] = yn
+	for idx := range dry.Channels {
+		dry.StaticMatrix[idx] = f.process(&f.channels[idx], dry.StaticMatrix[idx])
 	}
+
+	return dry
+}
+
+func (f *ResonantFilter) ProcessMono(buf []volume.Volume) {
+	for idx, sample := range buf {
+		buf[idx] = f.process(&f.channels[0], sample)
+	}
+}
+
+func (f *ResonantFilter) process(state *itResonantFilterChannelData, sample volume.Volume) volume.Volume {
+	wet := sample
+	if f.enabled {
+		wet *= f.a0
+		wet += state.ynz1*f.b0 + state.ynz2*f.b1
+		if wet < -1 {
+			wet = -1
+		}
+
+		if wet > 1 {
+			wet = 1
+		}
+	}
+
+	state.ynz2, state.ynz1 = state.ynz1, wet
+	if f.highpass {
+		state.ynz1 -= sample
+	}
+
 	return wet
 }
 
@@ -174,6 +176,7 @@ func (f *ResonantFilter) recalculate(v uint8) {
 	} else if freq > 20000 {
 		freq = 20000
 	}
+
 	if freq > f.f2 && f.f2 >= 120.0 {
 		freq = f.f2
 	}
@@ -188,6 +191,7 @@ func (f *ResonantFilter) recalculate(v uint8) {
 		if d > 2.0 {
 			d = 2.0
 		}
+
 		if r != 0 {
 			d = (2.0*dampingFactor - d) / r
 			e = 1.0 / (r * r)
@@ -218,9 +222,11 @@ func (f *ResonantFilter) recalculate(v uint8) {
 	if math.IsNaN(a) {
 		panic("a")
 	}
+
 	if math.IsNaN(b) {
 		panic("b")
 	}
+
 	if math.IsNaN(c) {
 		panic("c")
 	}

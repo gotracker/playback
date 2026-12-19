@@ -60,7 +60,7 @@ func ExamplePlayFileToStdout() {
 	// There's an automagical loader utility which divines the file type and presents a player that can
 	// effectively play it. See `ExamplePlayBufferToStdout` (./internal/examples/bufferload) for an
 	// example of the io.Reader version of this call.
-	songData, songFormat, err := format.Load(filename, features)
+	songData, songFormat, err := format.Load(filename, features...)
 	if err != nil {
 		panic(err)
 	}

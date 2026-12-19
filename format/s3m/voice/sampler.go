@@ -2,6 +2,7 @@ package voice
 
 import (
 	"github.com/gotracker/playback/frequency"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 )
@@ -48,4 +49,14 @@ func (v *s3mVoice) GetSample(pos sampling.Pos) volume.Matrix {
 
 func (v s3mVoice) GetSampleRate() frequency.Frequency {
 	return v.inst.SampleRate
+}
+
+func (v *s3mVoice) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoStage, bool) {
+	source, ok := v.voicer.(mixing.MonoSource)
+	if !ok {
+		return nil, mixing.MonoStage{}, false
+	}
+
+	stage, ok := mixing.NewMonoStage(nil, v.GetFinalVolume(), v.voiceFilter)
+	return source, stage, ok
 }

@@ -61,7 +61,7 @@ func ExamplePlayBufferToStdout() {
 	// effectively represent it. See `ExamplePlayFileToStdout` (./internal/examples/fileload) for an
 	// example of the file loader version of this call. In this example, we know the format, so we can
 	// pass in the specific format loader we want to use.
-	songData, songFormat, err := format.LoadFromReader("mod", bytes.NewReader(modfile), features)
+	songData, songFormat, err := format.LoadFromReader("mod", bytes.NewReader(modfile), features...)
 	if err != nil {
 		panic(err)
 	}

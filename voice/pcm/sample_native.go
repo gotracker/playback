@@ -17,7 +17,8 @@ var (
 
 type NativeSampleData struct {
 	baseSampleData
-	data []volume.Matrix
+	data   []volume.Matrix
+	packed []volume.Volume
 }
 
 // SampleReaderNative is a native (pre-converted) PCM sample reader
@@ -58,7 +59,7 @@ func (s *NativeSampleData) readData() (volume.Matrix, error) {
 	if s.pos >= s.length {
 		return volume.Matrix{}, ErrIndexOutOfRange
 	}
-	samp := s.data[s.pos]
+	samp := s.frame(s.pos)
 	s.pos++
 
 	return samp, nil
@@ -70,13 +71,51 @@ func (s NativeSampleData) Format() SampleDataFormat {
 
 func (s NativeSampleData) Base64() string {
 	var src bytes.Buffer
-	for _, d := range s.data {
-		for c := 0; c < s.channels; c++ {
-			binary.Write(&src, binary.LittleEndian, math.Float64bits(float64(d.StaticMatrix[c])))
+	frames := len(s.data)
+	if s.packed != nil {
+		frames = s.length
+	}
+	for idx := range frames {
+		frame := s.frame(idx)
+		for _, sample := range frame.StaticMatrix[:s.channels] {
+			binary.Write(&src, binary.LittleEndian, math.Float64bits(float64(sample)))
 		}
 	}
 
 	return base64.StdEncoding.EncodeToString(src.Bytes())
+}
+
+func (s *NativeSampleData) frame(idx int) volume.Matrix {
+	if s.packed == nil {
+		return s.data[idx]
+	}
+
+	offset := idx * s.channels
+	var frame volume.Matrix
+	frame.Assign(s.channels, s.packed[offset:offset+s.channels])
+	return frame
+}
+
+func DecodeNative(src Sample) (Sample, error) {
+	length, channels := src.Length(), src.Channels()
+	if channels < 1 || channels > len(volume.StaticMatrix{}) || length < 0 || length > math.MaxInt/channels {
+		return nil, ErrIndexOutOfRange
+	}
+
+	packed := make([]volume.Volume, length*channels)
+	for idx := range length {
+		frame, err := src.Read()
+		if err != nil {
+			return nil, err
+		}
+
+		copy(packed[idx*channels:], frame.StaticMatrix[:channels])
+	}
+
+	return &SampleReaderNative{NativeSampleData{
+		baseSampleData: baseSampleData{length: length, channels: channels},
+		packed:         packed,
+	}}, nil
 }
 
 func NewSampleNative(data []volume.Matrix, length int, channels int) Sample {

@@ -6,8 +6,13 @@ func TestSamplerMixerAccessors(t *testing.T) {
 	s := NewSampler(44100, 2, 0.5, nil)
 
 	m := s.Mixer()
+	if m.DisableBlockVoices {
+		t.Fatal("premix should use block rendering by default")
+	}
+
 	if m.Channels != 2 {
-		t.Fatalf("expected mixer channels 2, got %d", m.Channels)
+		t.Fatalf("expected mixer channels 2, got %d",
+			m.Channels)
 	}
 
 	// mutating through Mixer pointer updates internal mixer
@@ -17,7 +22,12 @@ func TestSamplerMixerAccessors(t *testing.T) {
 	}
 
 	// modifying returned config copy should not alter stored mixer
+	m.DisableBlockVoices = true
 	cfg := s.MixerConfig()
+	if !cfg.DisableBlockVoices {
+		t.Fatal("mixer config lost scalar opt-out")
+	}
+
 	cfg.Channels = 1
 	if s.Mixer().Channels != 4 {
 		t.Fatalf("expected internal mixer to remain 4, got %d", s.Mixer().Channels)

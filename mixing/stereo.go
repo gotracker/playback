@@ -28,8 +28,10 @@ type StereoMixer struct {
 	// Virtual slots can be reused. A zero matrix mutes without stopping time.
 	Route func(slot int, defaults StereoMatrix) StereoMatrix
 
-	center StereoFrame
-	width  stereoWidth
+	DisableBlockVoices bool
+	mono               monoBuffer
+	center             StereoFrame
+	width              stereoWidth
 }
 
 // Begin resets the bus for one tick. Separation uses the built-in stereo law.
@@ -69,6 +71,12 @@ type SampleFilter interface {
 func (m *StereoMixer) MixVoice(slot int, pan panning.Position, src sampling.SampleStream,
 	filter SampleFilter, pos sampling.Pos, step float32) sampling.Pos {
 	a := m.matrix(slot, pan)
+	if !m.DisableBlockVoices {
+		if next, ok := m.mixMono(src, filter, a, pos, step); ok {
+			return next
+		}
+	}
+
 	dst, center, width := m.Frames, m.center, m.width
 	if a[0][1] == 0 && a[1][0] == 0 {
 		l, r := a[0][0], a[1][1]

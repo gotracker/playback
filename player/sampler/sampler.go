@@ -45,7 +45,7 @@ func (s *Sampler) Mixer() *mixing.Mixer {
 
 // MixerConfig returns a copy of the current mixer settings without exposing mutability.
 func (s *Sampler) MixerConfig() mixing.Mixer {
-	return s.mixer
+	return mixing.Mixer{Channels: s.mixer.Channels, DisableBlockVoices: s.mixer.DisableBlockVoices}
 }
 
 // GetPanMixer returns the panning mixer that can generate a matrix
