@@ -8,19 +8,24 @@ import (
 )
 
 func RenderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod], centerAheadPan panning.PanMixer, details mixer.Details, out mixer.ApplyFilter) (*mixing.Data, error) {
-	return renderAndTick(in, pc, centerAheadPan, details, out, nil, 0)
+	return renderAndTick(in, pc, centerAheadPan, details, out, nil, 0, false)
 }
 
 // RenderStereoAndTick shares the premix path's voice lifetime and position updates.
 func RenderStereoAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	details mixer.Details, out mixer.ApplyFilter, bus *mixing.StereoMixer, slot int) error {
-	_, err := renderAndTick(in, pc, nil, details, out, bus, slot)
+	_, err := renderAndTick(in, pc, nil, details, out, bus, slot, false)
+	return err
+}
+
+func AdvanceAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod], details mixer.Details) error {
+	_, err := renderAndTick(in, pc, nil, details, nil, nil, 0, true)
 	return err
 }
 
 func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	centerAheadPan panning.PanMixer, details mixer.Details, out mixer.ApplyFilter,
-	bus *mixing.StereoMixer, slot int) (*mixing.Data, error) {
+	bus *mixing.StereoMixer, slot int, virtual bool) (*mixing.Data, error) {
 	if in.IsDone() {
 		return nil, nil
 	}
@@ -36,7 +41,7 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 		return nil, nil
 	}
 
-	if stats := details.Telemetry; stats != nil {
+	if stats := details.Telemetry; !virtual && stats != nil {
 		if source, ok := in.(interface{ Underruns() uint64 }); ok {
 			before := source.Underruns()
 			defer func() { stats.Underruns += source.Underruns() - before }()
@@ -58,6 +63,13 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	}
 
 	samplerAdd := float32(pc.GetSamplerAdd(p, rs.GetSampleRate(), details.SampleRate))
+	if virtual {
+		for range details.Samples {
+			pos.Add(samplerAdd)
+		}
+
+		return nil, rs.SetPos(pos)
+	}
 
 	pan := rs.GetFinalPan()
 	if bus != nil {

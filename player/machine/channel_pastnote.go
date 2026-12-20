@@ -1,9 +1,6 @@
 package machine
 
 import (
-	"slices"
-
-	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/voice"
@@ -15,14 +12,24 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 		return
 	}
 
-	var lowest index.Channel
+	var lowest int
 	var quietest volume.Volume
+	draining := -1
 	stealing := true
 	for slot := range m.virtualOutputs {
-		current := m.virtualOutputs[slot].GetVoice()
+		output := &m.virtualOutputs[slot]
+		current := output.GetVoice()
 		if current == nil || current.IsDone() {
+			if output.TailFrames() > 0 {
+				if draining < 0 || output.TailFrames() < m.virtualOutputs[draining].TailFrames() {
+					draining = slot
+				}
+
+				continue
+			}
+
 			stealing = false
-			lowest = index.Channel(slot)
+			lowest = slot
 			break
 		}
 
@@ -32,39 +39,34 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 		}
 
 		if slot == 0 || gain < quietest {
-			lowest, quietest = index.Channel(slot), gain
+			lowest, quietest = slot, gain
 		}
 	}
 
 	if stealing {
+		if draining >= 0 {
+			lowest = draining
+		}
+
 		m.voiceSteals++
 	}
 
-	rc := &m.virtualOutputs[lowest]
-
-	rc.StartVoice(pn, func() {
-		c.removePastNote(lowest)
-	})
-	c.pastNotes = append(c.pastNotes, lowest)
-}
-
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) removePastNote(ch index.Channel) {
-	c.pastNotes = slices.DeleteFunc(c.pastNotes, func(i index.Channel) bool {
-		return i == ch
-	})
+	entry := &m.pastNotes[lowest]
+	m.virtualOutputs[lowest].StartVoice(pn, entry.onStop)
+	c.pastNotes.append(entry)
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doPastNoteAction(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], na note.Action) {
 	if na == note.ActionCut {
-		for idx := len(c.pastNotes) - 1; idx >= 0; idx-- {
-			m.virtualOutputs[c.pastNotes[idx]].StopVoice()
+		for c.pastNotes.last != nil {
+			m.virtualOutputs[c.pastNotes.last.slot].StopVoice()
 		}
 
-		c.pastNotes = c.pastNotes[:0]
 		return
 	}
 
-	for _, slot := range c.pastNotes {
+	for entry := c.pastNotes.first; entry != nil; entry = entry.next {
+		slot := entry.slot
 		v := m.virtualOutputs[slot].GetVoice()
 		if v == nil {
 			continue
@@ -78,6 +80,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doPa
 			v.Fadeout()
 		case note.ActionRetrigger:
 			v.Release()
+			m.virtualOutputs[slot].BeginNote()
 			v.Attack()
 
 		case note.ActionContinue:
@@ -89,12 +92,15 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doPa
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) updatePastNotes(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) {
-	for idx := len(c.pastNotes) - 1; idx >= 0; idx-- {
-		rc := &m.virtualOutputs[c.pastNotes[idx]]
+	for entry := c.pastNotes.last; entry != nil; {
+		previous := entry.prev
+		rc := &m.virtualOutputs[entry.slot]
 		if current := rc.GetVoice(); current == nil {
-			c.pastNotes = slices.Delete(c.pastNotes, idx, idx+1)
+			entry.detach()
 		} else if current.IsDone() {
 			rc.StopVoice()
 		}
+
+		entry = previous
 	}
 }

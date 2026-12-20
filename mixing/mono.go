@@ -85,6 +85,10 @@ func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, p
 		return pos, FallbackChannelStage
 	}
 
+	if frames > 0 {
+		recordBlockLayout(out, 1)
+	}
+
 	for offset := 0; offset < frames; {
 		start := stats.startBlock()
 		size := min(frames-offset, len(scratch))

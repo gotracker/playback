@@ -61,6 +61,32 @@ func (r *privateReader) ReadFrame(index int) (volume.Matrix, error) {
 	return r.source.ReadFrame(index)
 }
 
+func TestSamplerSkipEligibility(t *testing.T) {
+	raw := pcm.NewSample([]byte{10, 20}, 2, 1, pcm.SampleDataFormat8BitSigned)
+	native, err := pcm.DecodeNative(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		sample pcm.Sample
+		safe   bool
+	}{
+		{raw, true},
+		{native, true},
+		{seekOnlySample{raw}, false},
+		{&privateSample{Sample: raw}, false},
+	} {
+		current := makePCMSampler(test.sample, nil, nil)
+		past := current.Clone().(*Sampler[types.Period, testVolume, testVolume])
+		if current.CanSkipSamples() != test.safe || past.CanSkipSamples() != test.safe {
+			t.Fatalf("reader %T: expected skip eligibility %v on original and clone",
+				current.reader,
+				test.safe)
+		}
+	}
+}
+
 func TestSamplerCloneReaders(t *testing.T) {
 	asset := pcm.NewSample([]byte{10, 20, 30, 40, 50}, 5, 1, pcm.SampleDataFormat8BitSigned)
 	factory := &privateSample{Sample: asset}

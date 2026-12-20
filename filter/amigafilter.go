@@ -29,6 +29,8 @@ func NewAmigaLPF(instrument frequency.Frequency) *AmigaLPF {
 	return &f
 }
 
+func (f *AmigaLPF) ResetHistory() { clear(f.channels[:]) }
+
 func (f *AmigaLPF) Clone() Filter {
 	clone := *f
 	return &clone

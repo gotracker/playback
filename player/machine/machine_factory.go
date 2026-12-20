@@ -123,6 +123,11 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		mpnpc := sys.GetMaxPastNotesPerChannel()
 		if mpnpc > 0 {
 			m.virtualOutputs = make([]render.Channel[TPeriod], channels*mpnpc)
+			m.pastNotes = newPastNotes(len(m.virtualOutputs))
+		}
+
+		if err := m.pool.prepare(m.VoiceSlots(), us.VoiceBudget); err != nil {
+			return nil, err
 		}
 
 		for i := 0; i < channels; i++ {

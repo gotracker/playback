@@ -79,6 +79,8 @@ func (f *ResonantFilter) SetPlaybackRate(playback frequency.Frequency) {
 	f.recalculate(c)
 }
 
+func (f *ResonantFilter) ResetHistory() { clear(f.channels[:]) }
+
 func (f *ResonantFilter) Clone() Filter {
 	clone := *f
 	return &clone

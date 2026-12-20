@@ -177,16 +177,55 @@ func (v *pastNoteVoice) GetFinalVolume() volume.Volume { return v.level }
 func (v *pastNoteVoice) IsDone() bool                  { return v.done }
 func (v *pastNoteVoice) Stop()                         { v.stopped++ }
 
+func TestVoiceHandles(t *testing.T) {
+	engine := premixFixture(1)
+	var pool VoiceController = engine
+	var owner channel[stubPeriod, stubGV, stubGV, stubGV, stubPan]
+	if pool.VoiceSlots() != 2 {
+		t.Fatal("unexpected slot capacity")
+	}
+
+	for _, slot := range []int{-1, 1, 2} {
+		if _, ok := pool.VoiceAt(slot); ok {
+			t.Fatal("handle for unassigned slot", slot)
+		}
+	}
+
+	foreground, ok := pool.VoiceAt(0)
+	engine.actualOutputs[0].BeginNote()
+	if !ok || pool.ApplyVoiceAction(foreground, note.ActionCut) {
+		t.Fatal("old foreground handle survived retrigger")
+	}
+
+	var first, replacement pastNoteVoice
+	owner.addPastNote(engine, &first)
+	stale, ok := pool.VoiceAt(1)
+	owner.addPastNote(engine, &replacement)
+	if !ok || pool.ApplyVoiceAction(stale, note.ActionCut) || replacement.stopped != 0 || first.stopped != 1 {
+		t.Fatal("delayed cut affected the replacement")
+	}
+
+	live, ok := pool.VoiceAt(1)
+	if !ok || live.Generation == stale.Generation || !pool.ApplyVoiceAction(live, note.ActionCut) || replacement.stopped != 1 || owner.pastNotes.first != nil {
+		t.Fatal("live handle did not release exactly one slot")
+	}
+
+	if pool.ApplyVoiceAction(live, note.ActionRelease) {
+		t.Fatal("free slot accepted a command")
+	}
+}
+
 func TestPastNoteSlots(t *testing.T) {
 	var machine machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]
 	var first, second channel[stubPeriod, stubGV, stubGV, stubGV, stubPan]
 	var rejected pastNoteVoice
 	first.addPastNote(&machine, &rejected)
-	if rejected.stopped != 1 || len(first.pastNotes) != 0 {
+	if rejected.stopped != 1 || first.pastNotes.first != nil {
 		t.Fatal("voice survived a zero-capacity pool")
 	}
 
 	machine.virtualOutputs = make([]render.Channel[stubPeriod], 3)
+	machine.pastNotes = newPastNotes(3)
 	voices := []pastNoteVoice{
 		{level: 1},
 		{level: 0.2},
@@ -210,7 +249,8 @@ func TestPastNoteSlots(t *testing.T) {
 			machine.voiceSteals)
 	}
 
-	if voices[1].stopped != 1 || len(first.pastNotes) != 2 || len(second.pastNotes) != 1 || second.pastNotes[0] != 1 {
+	if voices[1].stopped != 1 || first.pastNotes.first != &machine.pastNotes[0] || first.pastNotes.first.next != &machine.pastNotes[2] ||
+		first.pastNotes.last != &machine.pastNotes[2] || second.pastNotes.first != &machine.pastNotes[1] || second.pastNotes.first != second.pastNotes.last {
 		t.Fatal("expected ownership transfer of first quietest slot")
 	}
 
@@ -220,21 +260,33 @@ func TestPastNoteSlots(t *testing.T) {
 		t.Fatal("reclaiming a completed note counted as a steal")
 	}
 
-	if len(second.pastNotes) != 0 || machine.virtualOutputs[1].GetVoice() != &voices[4] {
+	if second.pastNotes.first != nil || machine.virtualOutputs[1].GetVoice() != &voices[4] {
 		t.Fatal("completed slot was not reclaimed")
 	}
 
 	voices[0].done, voices[2].done = true, true
 	first.updatePastNotes(&machine)
-	if len(first.pastNotes) != 1 || first.pastNotes[0] != 1 {
-		t.Fatalf("unexpected survivors: %v", first.pastNotes)
+	if first.pastNotes.first != &machine.pastNotes[1] || first.pastNotes.last != first.pastNotes.first {
+		t.Fatalf("unexpected survivors: %v",
+			first.pastNotes)
 	}
 
 	second.addPastNote(&machine, &pastNoteVoice{})
 	second.addPastNote(&machine, &pastNoteVoice{})
 	second.doPastNoteAction(&machine, note.ActionCut)
-	if len(second.pastNotes) != 0 || machine.virtualOutputs[0].GetVoice() != nil || machine.virtualOutputs[2].GetVoice() != nil || voices[4].stopped != 0 {
+	if second.pastNotes.first != nil || second.pastNotes.last != nil || machine.virtualOutputs[0].GetVoice() != nil || machine.virtualOutputs[2].GetVoice() != nil || voices[4].stopped != 0 {
 		t.Fatal("cut failed to release exactly the reused slots")
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		first.addPastNote(&machine, &voices[0])
+		first.addPastNote(&machine, &voices[1])
+		second.addPastNote(&machine, &voices[2])
+		first.doPastNoteAction(&machine, note.ActionCut)
+		second.doPastNoteAction(&machine, note.ActionCut)
+	}); allocs != 0 {
+		t.Fatalf("past-note assignment and removal allocated %g objects",
+			allocs)
 	}
 }
 

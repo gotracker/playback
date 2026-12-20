@@ -48,10 +48,22 @@ type busTap struct {
 
 type busNode struct {
 	channels int
+	levels   [4]busLevel
 	taps     []busTap
 	effects  []BusProcessor
 	tail     int
 	frames   []volume.StaticMatrix
+}
+
+type busLevel struct {
+	dry float64
+	wet float64
+}
+
+func (level *busLevel) add(next busLevel, gain volume.Volume) {
+	scale := math.Abs(float64(gain))
+	level.dry += next.dry * scale
+	level.wet += next.wet * scale
 }
 
 type BusGraph struct {
@@ -183,14 +195,14 @@ func NewBusGraph(buses []Bus, maxFrames int) (*BusGraph, error) {
 		}
 	}
 
-	if err := graph.prepareTails(); err != nil {
+	if err := graph.preparePaths(buses); err != nil {
 		return nil, err
 	}
 
 	return graph, nil
 }
 
-func (graph *BusGraph) prepareTails() error {
+func (graph *BusGraph) preparePaths(buses []Bus) error {
 	lengths := make([]int, len(graph.nodes))
 	for cursor := len(graph.order) - 1; cursor >= 0; cursor-- {
 		index := graph.order[cursor]
@@ -198,10 +210,22 @@ func (graph *BusGraph) prepareTails() error {
 		downstream := -1
 		if index == graph.master {
 			downstream = 0
+			for channel := range node.channels {
+				node.levels[channel].dry = 1
+			}
 		}
 
 		for _, tap := range node.taps {
 			downstream = max(downstream, lengths[tap.to])
+			node.levels[tap.input].add(graph.nodes[tap.to].levels[tap.output], tap.gain)
+		}
+
+		if buses[index].Kind == AuxiliaryBus {
+			for channel := range node.channels {
+				level := &node.levels[channel]
+				level.wet += level.dry
+				level.dry = 0
+			}
 		}
 
 		if downstream < 0 {
@@ -302,6 +326,24 @@ func (plan *SourcePlan) lookup(slot int, source any) ([]busTap, bool) {
 	}
 
 	return taps, found
+}
+
+func (graph *BusGraph) SourceLevels(slot int, source any) (dry, wet float64) {
+	if graph == nil || graph.sources == nil {
+		return 1, 0
+	}
+
+	taps, found := graph.sources.lookup(slot, source)
+	if !found {
+		return 1, 0
+	}
+
+	var levels [2]busLevel
+	for _, tap := range taps {
+		levels[tap.input].add(graph.nodes[tap.to].levels[tap.output], tap.gain)
+	}
+
+	return max(levels[0].dry, levels[1].dry), max(levels[0].wet, levels[1].wet)
 }
 
 func (graph *BusGraph) SetSources(plan *SourcePlan) error {

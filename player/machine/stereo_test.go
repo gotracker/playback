@@ -38,6 +38,7 @@ func premixFixture(silent int) *machine[stubPeriod, stubGV, stubGV, stubGV, stub
 		songData:       stubSongData{},
 		actualOutputs:  make([]render.Channel[stubPeriod], 1),
 		virtualOutputs: make([]render.Channel[stubPeriod], silent),
+		pastNotes:      newPastNotes(silent),
 	}
 
 	engine.actualOutputs[0].StartVoice(&stereoTestVoice{}, nil)
@@ -118,7 +119,13 @@ func TestRenderTelemetry(t *testing.T) {
 		}
 
 		renderTick()
-		if stats.Voices != (mixing.VoiceCounts{Physical: 1, Virtual: 1, Draining: 1, Free: 1}) || stats.VoiceSteals != 2 || stats.Fallbacks[mixing.FallbackVoice] != 3 || stats.Underruns != 129 || stats.OutputBlocks.Count() != 1 {
+		if stats.Voices != (mixing.VoiceCounts{
+			Physical:   3,
+			Free:       1,
+			Foreground: 1,
+			PastNotes:  2,
+			Fading:     1,
+		}) || stats.VoiceSteals != 2 || stats.Fallbacks[mixing.FallbackVoice] != 3 || stats.Underruns != 129 || stats.OutputBlocks.Count() != 1 {
 			t.Fatalf("direct=%v counts %+v steals %d fallback %v misses %d",
 				direct,
 				stats.Voices,

@@ -227,6 +227,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		traceChannelValueChangeWithComment(m, ch, "filter", c.filter, f, "SetChannelFilter")
 		c.filter = f
+		m.actualOutputs[ch].OutputFilter = f
 		return nil
 	})
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
@@ -147,6 +148,17 @@ func (work itWorkload) player(tb testing.TB) machine.MachineTicker {
 }
 
 func TestITStreamTelemetry(t *testing.T) {
+	testITStreamTelemetry(t, settings.VoiceBudget{})
+}
+
+func TestITStreamVoiceBudget(t *testing.T) {
+	testITStreamTelemetry(t, settings.VoiceBudget{
+		MaxPhysical:        1,
+		ResetAndFadeFrames: 8,
+	})
+}
+
+func testITStreamTelemetry(t *testing.T, budget settings.VoiceBudget) {
 	data := (itWorkload{channels: 2, speed: 4, noteRows: 1}).song()
 	resume := make(chan struct{})
 	stream, err := pcm.NewStream(257, 2, pcm.StreamConfig{}, func(ctx context.Context, first int, dst []volume.Matrix) error {
@@ -171,7 +183,9 @@ func TestITStreamTelemetry(t *testing.T) {
 		inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning]).Sample = stream
 	}
 
-	player, err := machine.NewMachine(data, settings.UserSettings{})
+	player, err := machine.NewMachine(data, settings.UserSettings{
+		VoiceBudget: budget,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +199,11 @@ func TestITStreamTelemetry(t *testing.T) {
 
 	if err := player.Tick(out); err != nil {
 		t.Fatal(err)
+	}
+
+	if stats.Voices.Physical != 2 || stats.Voices.Virtual != 0 {
+		t.Fatalf("both streaming voices must keep reading pages: %+v",
+			stats.Voices)
 	}
 
 	misses := uint64(2 * len(out.Stereo.Frames))
@@ -212,6 +231,150 @@ func TestITStreamTelemetry(t *testing.T) {
 
 	if stats.Underruns != misses || out.Stereo.Frames[0] == (mixing.StereoFrame{}) {
 		t.Fatal("playback did not recover cleanly")
+	}
+}
+
+func TestITChannelTail(t *testing.T) {
+	player := itWorkload{channels: 1, speed: 4, noteRows: 4}.player(t)
+	controller := player.(machine.VoiceController)
+	stage := filter.WithTail(filter.NewAmigaLPF(8000), 6)
+	if err := controller.SetChannelFilter(0, stage.Clone()); err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(8000)
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	handle, ok := controller.VoiceAt(0)
+	if !ok || !controller.ApplyVoiceAction(handle, note.ActionCut) {
+		t.Fatal("could not cut foreground note")
+	}
+
+	if err := controller.SetChannelFilter(0, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if !out.Stereo.Drain() || len(out.Stereo.Frames) != 6 || out.Stereo.Frames[0] == (mixing.StereoFrame{}) || out.Stereo.Drain() {
+		t.Fatal("expected six low-pass filter tail frames after the cut")
+	}
+}
+
+func TestITVoiceBudget(t *testing.T) {
+	const channels = 4
+	work := itWorkload{channels: channels, speed: 4, noteRows: 4, envelopes: true}
+	for _, limit := range []int{1, 2 * channels} {
+		var user settings.UserSettings
+		user.Reset()
+		user.EnableNewNoteActions = limit > 1
+		user.CubicInterpolation = true
+		makePlayer := func(user settings.UserSettings) machine.MachineTicker {
+			data := work.song()
+			for _, inst := range data.Instruments {
+				inst.Static.VoiceFilter = filter.Info{}
+			}
+
+			player, err := machine.NewMachine(data, user)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return player
+		}
+
+		baseline := makePlayer(user)
+		winner := 0
+		user.VoiceBudget = settings.VoiceBudget{
+			MaxPhysical: limit,
+			HoldTicks:   1,
+			Priority: func(slot int) int {
+				if slot == winner {
+					return 1
+				}
+				return 0
+			},
+		}
+
+		player := makePlayer(user)
+		ref, out := pullOutput(8000), pullOutput(8000)
+		ref.Stereo.DisableBlockVoices = true
+		if limit == 1 {
+			ref.Stereo.Route = func(slot int, matrix mixing.StereoMatrix) mixing.StereoMatrix {
+				if slot == winner {
+					return matrix
+				}
+
+				return mixing.StereoMatrix{}
+			}
+		}
+
+		var stats mixing.Telemetry
+		out.Stereo.Telemetry = &stats
+		peak := 0
+		for tick := range 256 {
+			winner = tick % channels
+			if err := baseline.Tick(ref); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if !slices.Equal(out.Stereo.Frames, ref.Stereo.Frames) {
+				t.Fatalf("limit %d tick %d: promoted audio differs from the always-sampled reference",
+					limit,
+					tick)
+			}
+
+			counts := stats.Voices
+			if counts.Physical > limit || counts.Virtual != max(0, channels-limit) {
+				t.Fatalf("limit %d tick %d: %+v",
+					limit,
+					tick,
+					counts)
+			}
+
+			peak = max(peak, counts.Physical)
+		}
+
+		if peak != limit || !errors.Is(player.Tick(out), song.ErrStopSong) || !errors.Is(baseline.Tick(ref), song.ErrStopSong) {
+			t.Fatal("did not reach the expected physical count and song end", limit, peak)
+		}
+	}
+}
+
+func BenchmarkITVoiceBudget(b *testing.B) {
+	work := itWorkload{channels: 48, speed: 4, noteRows: 4}
+	for _, mode := range []struct {
+		name  string
+		limit int
+	}{
+		{"Unlimited", 0},
+		{"Physical16", 16},
+	} {
+		b.Run(mode.name, func(b *testing.B) {
+			var user settings.UserSettings
+			user.Reset()
+			user.VoiceBudget.MaxPhysical = mode.limit
+			out := pullOutput(48000)
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				player, err := machine.NewMachine(work.song(), user)
+				if err != nil {
+					b.Fatal(err)
+				}
+
+				b.StartTimer()
+				for range 256 {
+					if err := player.Tick(out); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -263,7 +426,7 @@ func TestITStereoStress(t *testing.T) {
 	work := itWorkload{channels: 32, speed: 4, noteRows: 2, envelopes: true, retrigger: true}
 	for _, width := range []float32{1, .5} {
 		result := compareStereo(t, func() machine.MachineTicker { return work.player(t) }, width, true)
-		if !result.stereo || result.peakPast == 0 || result.peakDraining == 0 || result.steals == 0 || result.blocks == 0 {
+		if !result.stereo || result.peakPast == 0 || result.peakFading == 0 || result.steals == 0 || result.blocks == 0 {
 			t.Fatalf("missing stereo, past notes, fading voices, replacements or blocks: %+v", result)
 		}
 	}

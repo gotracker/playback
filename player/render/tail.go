@@ -1,0 +1,132 @@
+package render
+
+import (
+	"math"
+
+	"github.com/gotracker/playback/filter"
+	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/mixing/volume"
+	"github.com/gotracker/playback/voice"
+	"github.com/gotracker/playback/voice/mixer"
+)
+
+type voiceTail struct {
+	remaining  int
+	channels   int
+	instrument int
+	pan        panning.Position
+	insert     filter.Filter
+	plugin     filter.Filter
+	gain       volume.Volume
+	output     filter.Filter
+}
+
+func tailFrames(stage filter.Filter) int {
+	if effect, ok := stage.(interface{ TailFrames() int }); ok {
+		return max(0, effect.TailFrames())
+	}
+
+	return 0
+}
+
+func (c *Channel[TPeriod]) prepareTail(samples int) {
+	var channels int
+	var insert filter.Filter
+	if source, ok := c.v.(VirtualSource); ok {
+		channels, insert = source.VirtualSample()
+	}
+
+	remaining := 0
+	for _, stage := range [...]filter.Filter{insert, c.PluginFilter, c.OutputFilter} {
+		remaining += min(tailFrames(stage), math.MaxInt-remaining)
+	}
+
+	if remaining == 0 {
+		if c.tail.remaining != 0 {
+			c.tail = voiceTail{}
+		}
+
+		return
+	}
+
+	source, ok := c.v.(voice.RenderSampler[TPeriod])
+	if !ok || !source.IsActive() || samples == 0 {
+		return
+	}
+
+	c.tail = voiceTail{
+		remaining: remaining,
+		channels:  channels,
+		pan:       source.GetFinalPan(),
+		insert:    insert,
+		plugin:    c.PluginFilter,
+		gain:      c.GlobalVolume,
+		output:    c.OutputFilter,
+	}
+
+	if numbered, ok := c.v.(interface{ InstrumentNumber() int }); ok {
+		c.tail.instrument = numbered.InstrumentNumber()
+	}
+}
+
+func (c *Channel[TPeriod]) RecordSampleChannels(channels int) {
+	if c.tail.remaining > 0 && channels > 0 {
+		c.tail.channels = channels
+	}
+}
+
+func (c *Channel[TPeriod]) TailFrames() int {
+	if c.tail.channels <= 0 {
+		return 0
+	}
+
+	return c.tail.remaining
+}
+
+func (tail *voiceTail) InstrumentNumber() int { return tail.instrument }
+
+func (tail *voiceTail) GetSample(sampling.Pos) volume.Matrix {
+	silent := volume.Matrix{Channels: tail.channels}
+	if tail.remaining > 0 && tail.insert != nil {
+		return tail.insert.Filter(silent)
+	}
+
+	return silent
+}
+
+func (tail *voiceTail) ApplyFilter(input volume.Matrix) volume.Matrix {
+	if tail.remaining == 0 {
+		return input
+	}
+
+	wet := applyFilters(input, tail.plugin, tail.gain, tail.output)
+	tail.remaining--
+	if tail.remaining == 0 {
+		tail.insert, tail.plugin, tail.output = nil, nil, nil
+	}
+
+	return wet
+}
+
+func (c *Channel[TPeriod]) DrainStereo(bus *mixing.StereoMixer, slot int) {
+	bus.MixVoice(slot, c.tail.pan, &c.tail, &c.tail, sampling.Pos{}, 0)
+}
+
+func (c *Channel[TPeriod]) DrainPremix(center panning.PanMixer, details mixer.Details) *mixing.Data {
+	data := details.PrepareData()
+	for index := range min(c.tail.remaining, details.Samples) {
+		sample := c.tail.ApplyFilter(c.tail.GetSample(sampling.Pos{})).Apply(1)
+		data.Data[index].Accumulate(center.ApplyToMatrix(sample))
+	}
+
+	data.Volume = 1
+	if details.Buffer != nil {
+		data.PanMatrix = details.Buffer.Pan.Set(details.Panmixer, c.tail.pan, details.StereoSeparation)
+	} else {
+		data.PanMatrix = details.Panmixer.GetMixingMatrix(c.tail.pan, details.StereoSeparation)
+	}
+
+	return data
+}

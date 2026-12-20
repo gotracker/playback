@@ -77,9 +77,11 @@ func TestStereoCorpus(t *testing.T) {
 }
 
 type corpusResult struct {
-	peakPast, peakDraining int
-	steals, blocks         uint64
-	stereo                 bool
+	peakPast   int
+	peakFading int
+	steals     uint64
+	blocks     uint64
+	stereo     bool
 }
 
 func compareStereo(t *testing.T, makePlayer func() machine.MachineTicker, width float32, full bool) corpusResult {
@@ -168,8 +170,8 @@ func compareStereo(t *testing.T, makePlayer func() machine.MachineTicker, width 
 			return result
 		}
 
-		result.peakPast = max(result.peakPast, stats.Voices.Virtual)
-		result.peakDraining = max(result.peakDraining, stats.Voices.Draining)
+		result.peakPast = max(result.peakPast, stats.Voices.PastNotes)
+		result.peakFading = max(result.peakFading, stats.Voices.Fading)
 		frames += len(pcm[0]) / 4
 		if !result.stereo {
 			for _, frame := range outputs[0].Stereo.Frames {
