@@ -74,6 +74,38 @@ func TestAutomation(t *testing.T) {
 	}
 }
 
+func TestBalanceAtMaxGain(t *testing.T) {
+	const gain = math.MaxFloat32
+	for _, test := range []struct {
+		balance float32
+		input   mixing.StereoFrame
+		want    mixing.StereoFrame
+	}{
+		{1, mixing.StereoFrame{2, 1}, mixing.StereoFrame{0, gain}},
+		{-1, mixing.StereoFrame{1, 2}, mixing.StereoFrame{gain, 0}},
+		{0.5, mixing.StereoFrame{2, 1}, mixing.StereoFrame{gain, gain}},
+		{-0.5, mixing.StereoFrame{1, 2}, mixing.StereoFrame{gain, gain}},
+	} {
+		player := renderer(t, repeatedTick{test.input})
+		if err := player.Schedule(pull.Command{Parameter: pull.Gain, Value: gain}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Schedule(pull.Command{Parameter: pull.Balance, Value: test.balance}); err != nil {
+			t.Fatal(err)
+		}
+
+		var dst [1]mixing.StereoFrame
+		if count, err := player.Render(dst[:]); count != 1 || err != nil {
+			t.Fatal(count, err)
+		}
+
+		if dst[0] != test.want {
+			t.Errorf("balance %g: got %v, want %v", test.balance, dst[0], test.want)
+		}
+	}
+}
+
 func TestRampRetarget(t *testing.T) {
 	player := renderer(t, repeatedTick{{1, 1}, {1, 1}})
 	if err := player.Schedule(pull.Command{Value: 0, RampFrames: 4}); err != nil {

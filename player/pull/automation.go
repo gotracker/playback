@@ -153,7 +153,7 @@ func (host *automation) apply(dst, src []mixing.StereoFrame) {
 
 	for idx, sample := range src {
 		gain, balance := host.gain.advance(), host.balance.advance()
-		dst[idx][0] = sample[0] * gain * (1 - max(0, balance))
-		dst[idx][1] = sample[1] * gain * (1 + min(0, balance))
+		dst[idx][0] = sample[0] * (gain * (1 - max(0, balance)))
+		dst[idx][1] = sample[1] * (gain * (1 + min(0, balance)))
 	}
 }
