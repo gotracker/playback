@@ -2,6 +2,7 @@ package mixing
 
 import (
 	"testing"
+	"time"
 
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
@@ -20,16 +21,41 @@ func (src *stereoBlockSource) RenderStereo(left, right []volume.Volume, pos samp
 		right[idx] = -left[idx]
 		pos.Add(step)
 	}
+
 	return pos
+}
+
+func TestBlockTimes(t *testing.T) {
+	var times BlockTimes
+	if times.Summary() != (TimingSummary{}) {
+		t.Fatal("nonempty initial window")
+	}
+
+	for sample := 100; sample > 0; sample-- {
+		times.Record(time.Duration(sample) * time.Microsecond)
+	}
+
+	if got := times.Summary(); got.Median != 50500 || got.P99 != 99000 || got.Max != 100000 {
+		t.Fatalf("percentiles: %+v", got)
+	}
+
+	for range len(times.samples) {
+		times.Record(17)
+	}
+
+	if times.Count() != 1124 || times.Summary() != (TimingSummary{17, 17, 17}) {
+		t.Fatal("old samples survived wraparound")
+	}
 }
 
 func TestStereoBlockScratch(t *testing.T) {
 	var scratch blockBuffer
+	var stats Telemetry
 	source := &stereoBlockSource{}
 	run := func() {
 		source.blocks = 0
 		frames := 0
-		next, ok := scratch.render(source, sampling.Pos{}, 1, 129, func(offset, size int, lanes blockBuffer) {
+		next, ok := scratch.render(source, sampling.Pos{}, 1, 129, &stats, func(offset, size int, lanes blockBuffer) {
 			for idx := range size {
 				want := volume.Volume(offset + idx + 1)
 				if lanes[0][idx] != want || lanes[1][idx] != -want {

@@ -9,6 +9,7 @@ import (
 type Mixer struct {
 	Channels           int
 	DisableBlockVoices bool
+	Telemetry          *Telemetry
 	scratch            *mixerScratch
 }
 
@@ -19,6 +20,10 @@ type mixerScratch struct {
 
 func (m *Mixer) blockScratch() *mixerScratch {
 	if m.scratch == nil {
+		if m.Telemetry != nil {
+			m.Telemetry.BufferGrowth++
+		}
+
 		m.scratch = new(mixerScratch)
 	}
 	return m.scratch
@@ -43,6 +48,7 @@ func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 			if cdata.Flush != nil {
 				cdata.Flush()
 			}
+
 			if len(cdata.Data) > 0 {
 				volMtx := cdata.PanMatrix.Apply(cdata.Volume)
 				data.Add(cdata.Pos, cdata.Data, volMtx)

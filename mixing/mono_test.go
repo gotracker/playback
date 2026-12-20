@@ -77,7 +77,8 @@ func (v *stereoTestSource) RenderStereo(left, right []volume.Volume, pos samplin
 }
 
 func TestPremixDeclinesBeforeRendering(t *testing.T) {
-	mix := mixing.Mixer{Channels: 2}
+	stats := &mixing.Telemetry{}
+	mix := mixing.Mixer{Channels: 2, Telemetry: stats}
 	pan := mixing.PanMixerStereo.GetMixingMatrix(panning.CenterAhead, .5)
 	voice := &stereoTestSource{insert: filter.NewAmigaLPF(48000)}
 	ref := &stereoTestSource{insert: voice.insert.Clone(), channels: 2}
@@ -110,13 +111,28 @@ func TestPremixDeclinesBeforeRendering(t *testing.T) {
 	voice.insert = onlyScalar{voice.insert}
 	decline()
 	voice.insert = voice.insert.(onlyScalar).scalarInterface
+	mix.MixBlocks(dst, pan, struct{ sampling.SampleStream }{voice}, out, pos, .25)
+	mix.MixBlocks(dst, pan, voice, struct{ mixing.SampleFilter }{out}, pos, .25)
 	next, ok := mix.MixBlocks(dst, pan, voice, out, pos, .25)
 	for idx := range want {
 		want[idx].Accumulate(pan.ApplyToMatrix(refOut.ApplyFilter(ref.GetSample(pos)).Apply(1)))
 		pos.Add(.25)
 	}
+
 	if !ok || next != pos || voice.blocks != 2 || !slices.Equal(dst, want) {
 		t.Fatal("filter history or accumulation changed after a declined block")
+	}
+
+	wantFallbacks := mixing.FallbackCounts{
+		mixing.FallbackDisabled: 1, mixing.FallbackOutput: 1, mixing.FallbackSource: 3,
+		mixing.FallbackChannel: 1, mixing.FallbackVoice: 1, mixing.FallbackChannelStage: 1, mixing.FallbackVoiceStage: 1,
+	}
+
+	if stats.VoiceBlocks.Count() != 2 || stats.BufferGrowth != 2 || stats.Fallbacks != wantFallbacks {
+		t.Fatalf("unexpected premix counters: %v, %d blocks, %d growths",
+			stats.Fallbacks,
+			stats.VoiceBlocks.Count(),
+			stats.BufferGrowth)
 	}
 }
 
@@ -127,7 +143,7 @@ func TestStereoBlockOrderAndFallback(t *testing.T) {
 	ref := &stereoTestSource{insert: insert.Clone(), channels: 2}
 	out := &render.Channel[period.Amiga]{PluginFilter: filter.NewAmigaLPF(48000), GlobalVolume: 0.53, OutputFilter: filter.NewAmigaLPF(48000)}
 	refOut := &render.Channel[period.Amiga]{PluginFilter: out.PluginFilter.Clone(), GlobalVolume: out.GlobalVolume, OutputFilter: out.OutputFilter.Clone()}
-	var bus mixing.StereoMixer
+	bus := mixing.StereoMixer{Telemetry: &mixing.Telemetry{}}
 	scalar := mixing.StereoMixer{DisableBlockVoices: true}
 	pos := sampling.Pos{Frac: 0.25}
 	for tick, size := range []int{1, 127, 128, 129, 513} {
@@ -165,6 +181,10 @@ func TestStereoBlockOrderAndFallback(t *testing.T) {
 				got,
 				pos)
 		}
+	}
+
+	if bus.Telemetry.Fallbacks[mixing.FallbackChannelStage] != 1 || bus.Telemetry.VoiceBlocks.Count() != 8 {
+		t.Fatal("wrong filter fallback or partial block count")
 	}
 }
 
@@ -255,7 +275,7 @@ func TestPremixBlockDefaultAndOptOut(t *testing.T) {
 }
 
 func TestMonoSteadyStateAllocs(t *testing.T) {
-	bus := &mixing.StereoMixer{}
+	bus := &mixing.StereoMixer{Telemetry: &mixing.Telemetry{}}
 	voice := &monoTestVoice{insert: filter.NewAmigaLPF(48000)}
 	out := &render.Channel[period.Amiga]{GlobalVolume: 1, OutputFilter: filter.NewAmigaLPF(48000)}
 	run := func() {

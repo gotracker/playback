@@ -278,6 +278,55 @@ their matrices; custom panners and callbacks control their own allocations.
   several destinations, benchmark a short reusable source block against
   an inner loop over sends. Preserve the single-bus fast path.
 
+## Render telemetry
+
+Telemetry is optional. Attach one zero-valued collector to the active mixer
+before rendering. For direct stereo:
+
+```go
+var stats mixing.Telemetry
+s.Stereo.Telemetry = &stats
+```
+
+For premix, use `s.Mixer().Telemetry = &stats` instead. A collector has the
+same single owner as its mixer. Inspect or reset it between renders, never
+from a concurrent reader. For example, after playback:
+
+```go
+output := stats.OutputBlocks.Summary()
+voices := stats.VoiceBlocks.Summary()
+fmt.Println(stats.OutputBlocks.Count(), output.Median, output.P99, output.Max)
+fmt.Println(stats.VoiceBlocks.Count(), voices.Median, voices.P99, voices.Max)
+```
+
+Each `Count()` is cumulative. `Summary()` sorts a copy of the latest 1024
+durations, returning the median, nearest-rank p99 and maximum of that window.
+An empty window returns zeros. Read summaries outside the audio callback.
+Recording uses fixed arrays and no per-block allocations. Timing calls add
+overhead only when telemetry is attached.
+
+- `OutputBlocks` times a successful machine render from frame preparation
+  through software voices, hardware and final mix preparation. One output
+  block is a tracker tick. It excludes sequencing, the user's callbacks,
+  premix flattening in the consumer, PCM encoding and device I/O.
+- `VoiceBlocks` times individual mono, stereo or quad chunks of up to 128
+  frames, including gain, effects and routing. A multichannel chunk counts
+  once. Scalar work contributes only to the output timing.
+- `Voices` is the latest pre-render slot census. `Physical` counts occupied
+  foreground slots, `Virtual` counts occupied past-note slots (still mixed),
+  `Draining` counts fading voices in either pool instead, and `Free` counts
+  empty or finished slots. Hardware synths are separate. `VoiceSteals` is
+  the current machine's lifetime count of replaced live past notes.
+- `Fallbacks` counts one final decline per voice, not intermediate mono
+  probes. Index it with `mixing.FallbackDisabled`, `FallbackOutput` (layout
+  or panner), `FallbackVoice` or `FallbackChannel` (missing interface),
+  `FallbackVoiceStage` or `FallbackChannelStage` (declined preparation), or
+  `FallbackSource` (unsupported reader, loop or source layout).
+- `BufferGrowth` counts creation or growth of reusable output, mixer scratch,
+  slot storage, sample and hardware buffers. It is not a heap allocation
+  count. `Underruns` counts missing PCM reads by these voices, including
+  interpolation taps, not unrelated reads on a shared asset or device stalls.
+
 ## Reproduce
 
 Run from the module root using the repository's Go toolchain. The full
@@ -292,10 +341,28 @@ creation, flattening and PCM conversion. `BenchmarkPremixBuffers` measures
 render storage after warm-up without sequencing or device I/O. Its OPL2
 case measures buffer management without chip emulation.
 
+`TestStereoCorpus` compares direct scalar, block and alternating ticks at
+8 kHz, widths 1 and 0.5. It checks floating-point frames, PCM16, position
+and termination. It uses the bundled MOD and runs up to 64 ticks by default.
+Set `GOTRACKER_TEST_FULL_CORPUS=1` to play each selected song to completion.
+Neither mode requires another checkout.
+
+To add the extended corpus, set `GOTRACKER_TEST_CORPUS_DIR` to the absolute
+path of a directory containing `zeta_force_level_2.xm`, `adlib.s3m`,
+`RetrigAfterNoteCut.s3m` and `fq-hypno.it`. All four files are required
+when this option is set.
+
+`TestITStereoStress` always runs a complete generated
+stereo IT song and requires no external samples. `BenchmarkITStress` measures
+sequencing and direct stereo rendering with telemetry at 48 kHz, excluding
+song construction, PCM conversion and device I/O. One pattern is 256 ticks.
+
 ```sh
 export CGO_ENABLED=0
 go test ./...
 GOTRACKER_TEST_FULL_MOD=1 go test ./internal/examples/fileload -run '^TestMODStereo$' -count=1 -v
+GOTRACKER_TEST_FULL_CORPUS=1 go test ./internal/examples/fileload -run '^Test(StereoCorpus|ITStereoStress)$' -count=1 -v
+go test ./internal/examples/fileload -run '^$' -bench '^BenchmarkITStress$' -benchtime=256x -benchmem -count=1
 go test ./internal/examples/fileload -run '^$' -bench BenchmarkMODStereo -cpu=1 -benchtime=4077x -benchmem -count=3
 go test ./player/machine -run '^TestPremixReuse$' -bench BenchmarkPremixBuffers -cpu=1 -benchtime=100x -benchmem -v
 go test ./format/s3m/voice -run '^$' -bench BenchmarkPolyphony -cpu=1 -benchmem

@@ -16,6 +16,7 @@ import (
 type Sampler[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 	settings SamplerSettings[TPeriod, TMixingVolume, TVolume]
 	reader   pcm.FrameReader
+	misses   uint64
 
 	unkeyed struct {
 		pos    sampling.Pos
@@ -49,6 +50,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Setup(settings SamplerSetting
 
 	s.settings = settings
 	s.reader = pcm.NewFrameReader(settings.Sample)
+	s.misses = 0
 	s.unkeyed.pos = sampling.Pos{}
 	s.unkeyed.mixVol = settings.MixVolume.ToVolume()
 	s.Reset()
@@ -61,8 +63,11 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Reset() {
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixingVolume, TVolume] {
 	m := s
 	m.reader = pcm.NewFrameReader(s.settings.Sample)
+	m.misses = 0
 	return &m
 }
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Underruns() uint64 { return s.misses }
 
 // SetPos sets the current position of the sampler in the pcm data (and loops)
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetPos(pos sampling.Pos) {
@@ -106,6 +111,7 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetNumChannels() int {
 	if s.settings.Sample == nil {
 		return 0
 	}
+
 	return s.settings.Sample.Channels()
 }
 
@@ -140,6 +146,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 			return v0.Apply(s.unkeyed.mixVol)
 		}
 	}
+
 	lerped := v0.Lerp(v1, pos.Frac)
 	return lerped.Apply(s.unkeyed.mixVol)
 }
@@ -155,6 +162,7 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) canLoop() bool {
 	if s.keyed.loopsEnabled {
 		return (s.keyOn && s.settings.SustainLoop.Enabled()) || s.settings.WholeLoop.Enabled()
 	}
+
 	return false
 }
 
@@ -162,6 +170,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos int) v
 	if s.settings.Sample == nil {
 		return volume.Matrix{}
 	}
+
 	sl := s.settings.Sample.Length()
 	looped := false
 	if s.canLoop() {
@@ -177,12 +186,17 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos int) v
 		pos = sl - 1
 		fadeout = true
 	}
+
 	if pos < 0 || pos >= sl {
 		return volume.Matrix{}
 	}
 
 	data, err := s.reader.ReadFrame(pos)
 	if err != nil {
+		if err == pcm.ErrUnderrun {
+			s.misses++
+		}
+
 		return volume.Matrix{}
 	}
 

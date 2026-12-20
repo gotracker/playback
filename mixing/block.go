@@ -69,28 +69,32 @@ type BlockChannel interface {
 type blockBuffer []monoBuffer
 
 func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos sampling.Pos, step float32, frames int,
-	write func(offset, size int, lanes blockBuffer)) (sampling.Pos, bool) {
+	stats *Telemetry, monoReason FallbackReason, write func(offset, size int, lanes blockBuffer)) (sampling.Pos, bool) {
 	voice, ok := src.(BlockVoice)
 	if !ok {
+		stats.fallback(monoReason)
 		return pos, false
 	}
 
 	channel, ok := out.(BlockChannel)
 	if !ok {
+		stats.fallback(FallbackChannel)
 		return pos, false
 	}
 
 	source, voiceStage, ok := voice.PrepareBlockVoice()
 	if !ok || source == nil {
+		stats.fallback(FallbackVoiceStage)
 		return pos, false
 	}
 
 	channelStage, ok := channel.PrepareBlockChannel()
 	if !ok {
+		stats.fallback(FallbackChannelStage)
 		return pos, false
 	}
 
-	return scratch.render(source, pos, step, frames, func(offset, size int, lanes blockBuffer) {
+	return scratch.render(source, pos, step, frames, stats, func(offset, size int, lanes blockBuffer) {
 		for lane := range lanes {
 			buf := lanes[lane][:size:size]
 			voiceStage.process(lane, buf)
@@ -102,7 +106,7 @@ func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos
 }
 
 func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step float32, frames int,
-	write func(offset, size int, lanes blockBuffer)) (sampling.Pos, bool) {
+	stats *Telemetry, write func(offset, size int, lanes blockBuffer)) (sampling.Pos, bool) {
 	channels := source.BlockChannels()
 	var stereo StereoSource
 	var quad QuadSource
@@ -114,15 +118,21 @@ func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step fl
 	}
 
 	if stereo == nil && quad == nil {
+		stats.fallback(FallbackSource)
 		return pos, false
 	}
 
 	if len(*scratch) < channels {
+		if stats != nil {
+			stats.BufferGrowth++
+		}
+
 		*scratch = make(blockBuffer, channels)
 	}
 
 	lanes := (*scratch)[:channels]
 	for offset := 0; offset < frames; {
+		start := stats.startBlock()
 		size := min(frames-offset, len(lanes[0]))
 		if stereo != nil {
 			pos = stereo.RenderStereo(lanes[0][:size:size], lanes[1][:size:size], pos, step)
@@ -136,6 +146,7 @@ func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step fl
 		}
 
 		write(offset, size, lanes)
+		stats.finishBlock(start)
 		offset += size
 	}
 
@@ -144,15 +155,22 @@ func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step fl
 
 func (m *Mixer) MixBlocks(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
 	pos sampling.Pos, step float32) (sampling.Pos, bool) {
-	if m.DisableBlockVoices || pan == nil || (m.Channels != 1 && m.Channels != 2 && m.Channels != 4) {
+	if m.DisableBlockVoices {
+		m.Telemetry.fallback(FallbackDisabled)
 		return pos, false
 	}
 
-	if next, ok := m.MixMono(dst, pan, src, out, pos, step); ok {
+	if pan == nil || (m.Channels != 1 && m.Channels != 2 && m.Channels != 4) {
+		m.Telemetry.fallback(FallbackOutput)
+		return pos, false
+	}
+
+	next, reason := m.mixMono(dst, pan, src, out, pos, step)
+	if reason == noFallback {
 		return next, true
 	}
 
-	return m.blockScratch().multi.mix(src, out, pos, step, len(dst), func(offset, size int, lanes blockBuffer) {
+	return m.blockScratch().multi.mix(src, out, pos, step, len(dst), m.Telemetry, reason, func(offset, size int, lanes blockBuffer) {
 		for idx := range size {
 			dry := volume.Matrix{Channels: len(lanes)}
 			for channel := range lanes {

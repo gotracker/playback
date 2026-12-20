@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/gotracker/playback/format"
@@ -17,6 +19,8 @@ import (
 	"github.com/gotracker/playback/song"
 )
 
+const modFixture = "../../../test/ode_to_protracker.mod"
+
 func modPlayer(t testing.TB, native bool) machine.MachineTicker {
 	t.Helper()
 	return modPlayerWithInterpolation(t, native, false)
@@ -24,11 +28,20 @@ func modPlayer(t testing.TB, native bool) machine.MachineTicker {
 
 func modPlayerWithInterpolation(t testing.TB, native, cubic bool) machine.MachineTicker {
 	t.Helper()
+	return fixturePlayer(t, modFixture, native, cubic)
+}
+
+func fixturePlayer(t testing.TB, path string, native, cubic bool) machine.MachineTicker {
+	t.Helper()
 	features := []feature.Feature{feature.UseNativeSampleFormat(native),
 		feature.IgnoreUnknownEffect{Enabled: true}, feature.SongLoop{Count: 0}}
-	data, f, err := format.Load("../../../test/ode_to_protracker.mod", features...)
+	data, f, err := format.Load(path, features...)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if filepath.Base(path) == "adlib.s3m" && !data.IsOPL2Enabled() {
+		t.Fatal("expected an active OPL2 channel")
 	}
 
 	var u settings.UserSettings
@@ -43,6 +56,133 @@ func modPlayerWithInterpolation(t testing.TB, native, cubic bool) machine.Machin
 	}
 
 	return p
+}
+
+func TestStereoCorpus(t *testing.T) {
+	full := os.Getenv("GOTRACKER_TEST_FULL_CORPUS") == "1"
+	paths := []string{modFixture}
+	if dir := os.Getenv("GOTRACKER_TEST_CORPUS_DIR"); dir != "" {
+		for _, name := range []string{"zeta_force_level_2.xm", "adlib.s3m", "RetrigAfterNoteCut.s3m", "fq-hypno.it"} {
+			paths = append(paths, filepath.Join(dir, name))
+		}
+	}
+
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			for _, width := range []float32{1, 0.5} {
+				compareStereo(t, func() machine.MachineTicker { return fixturePlayer(t, path, false, false) }, width, full)
+			}
+		})
+	}
+}
+
+type corpusResult struct {
+	peakPast, peakDraining int
+	steals, blocks         uint64
+	stereo                 bool
+}
+
+func compareStereo(t *testing.T, makePlayer func() machine.MachineTicker, width float32, full bool) corpusResult {
+	t.Helper()
+	type player interface {
+		machine.MachineTicker
+		GetPosition() machine.Position
+	}
+
+	var players [3]player
+	var outputs [3]*sampler.Sampler
+	var pcm [3][]byte
+	var result corpusResult
+	var stats mixing.Telemetry
+	for idx := range players {
+		players[idx] = makePlayer().(player)
+		outputs[idx] = sampler.NewSampler(8000, 2, width, nil)
+		outputs[idx].Stereo = &mixing.StereoMixer{DisableBlockVoices: idx == 0}
+	}
+
+	outputs[1].Stereo.Telemetry = &stats
+
+	frames := 0
+	audible := false
+	for tick := 0; tick < 64 || full; tick++ {
+		if tick >= 100000 {
+			t.Fatal("expected end of song")
+		}
+
+		outputs[2].Stereo.DisableBlockVoices = tick%2 != 0
+		var stopped bool
+		for idx, current := range players {
+			err := current.Tick(outputs[idx])
+			if err != nil && !errors.Is(err, song.ErrStopSong) {
+				t.Fatalf("tick %d mode %d: %v",
+					tick,
+					idx,
+					err)
+			}
+
+			if idx == 0 {
+				stopped = errors.Is(err, song.ErrStopSong)
+			}
+
+			if stopped != errors.Is(err, song.ErrStopSong) || current.GetPosition() != players[0].GetPosition() {
+				t.Fatalf("width %g tick %d mode %d: position %v (%v), reference %v (stopped %t)",
+					width,
+					tick,
+					idx,
+					current.GetPosition(),
+					err,
+					players[0].GetPosition(),
+					stopped)
+			}
+
+			if !stopped {
+				pcm[idx] = outputs[idx].Stereo.AppendPCM16LE(pcm[idx][:0])
+				if idx != 0 && (!bytes.Equal(pcm[idx], pcm[0]) || !slices.Equal(outputs[idx].Stereo.Frames, outputs[0].Stereo.Frames)) {
+					t.Fatalf("width %g tick %d mode %d: PCM mismatch at %v",
+						width,
+						tick,
+						idx,
+						current.GetPosition())
+				}
+			}
+		}
+
+		if stopped {
+			if !audible {
+				t.Fatal("silent fixture")
+			}
+
+			if stats.OutputBlocks.Count() != uint64(tick) {
+				t.Fatalf("rendered %d output blocks for %d ticks",
+					stats.OutputBlocks.Count(),
+					tick)
+			}
+
+			result.steals, result.blocks = stats.VoiceSteals, stats.VoiceBlocks.Count()
+			t.Logf("width %g: %d ticks, %d frames, end %v, %+v",
+				width,
+				tick,
+				frames,
+				players[0].GetPosition(),
+				result)
+			return result
+		}
+
+		result.peakPast = max(result.peakPast, stats.Voices.Virtual)
+		result.peakDraining = max(result.peakDraining, stats.Voices.Draining)
+		frames += len(pcm[0]) / 4
+		if !result.stereo {
+			for _, frame := range outputs[0].Stereo.Frames {
+				audible = audible || frame[0] != 0 || frame[1] != 0
+				if frame[0] != frame[1] {
+					result.stereo = true
+					break
+				}
+			}
+		}
+	}
+
+	return result
 }
 
 func TestMODCubic(t *testing.T) {

@@ -36,6 +36,13 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 		return nil, nil
 	}
 
+	if stats := details.Telemetry; stats != nil {
+		if source, ok := in.(interface{ Underruns() uint64 }); ok {
+			before := source.Underruns()
+			defer func() { stats.Underruns += source.Underruns() - before }()
+		}
+	}
+
 	pos, err := rs.GetPos()
 	if err != nil {
 		return nil, err

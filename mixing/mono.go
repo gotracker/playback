@@ -60,47 +60,63 @@ func (stage MonoStage) process(buf []volume.Volume) {
 type monoBuffer [128]volume.Volume
 
 func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, pos sampling.Pos, step float32,
-	frames int, write func(int, []volume.Volume)) (sampling.Pos, bool) {
+	frames int, stats *Telemetry, write func(int, []volume.Volume)) (sampling.Pos, FallbackReason) {
 	voice, ok := src.(MonoVoice)
 	if !ok {
-		return pos, false
+		return pos, FallbackVoice
 	}
 
 	channel, ok := out.(MonoChannel)
 	if !ok {
-		return pos, false
+		return pos, FallbackChannel
 	}
 
 	source, voiceStage, ok := voice.PrepareMonoVoice()
-	if !ok || source == nil || !source.SupportsMono() {
-		return pos, false
+	if !ok || source == nil {
+		return pos, FallbackVoiceStage
+	}
+
+	if !source.SupportsMono() {
+		return pos, FallbackSource
 	}
 
 	channelStage, ok := channel.PrepareMonoChannel()
 	if !ok {
-		return pos, false
+		return pos, FallbackChannelStage
 	}
 
 	for offset := 0; offset < frames; {
+		start := stats.startBlock()
 		size := min(frames-offset, len(scratch))
 		buf := scratch[:size:size]
 		pos = source.RenderMono(buf, pos, step)
 		voiceStage.process(buf)
 		channelStage.process(buf)
 		write(offset, buf)
+		stats.finishBlock(start)
 		offset += size
 	}
 
-	return pos, true
+	return pos, noFallback
 }
 
 func (m *Mixer) MixMono(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
 	pos sampling.Pos, step float32) (sampling.Pos, bool) {
-	if m.DisableBlockVoices {
-		return pos, false
+	next, reason := m.mixMono(dst, pan, src, out, pos, step)
+	if reason != noFallback {
+		m.Telemetry.fallback(reason)
 	}
 
-	return m.blockScratch().mono.render(src, out, pos, step, len(dst), func(offset int, buf []volume.Volume) {
+	return next, reason == noFallback
+}
+
+func (m *Mixer) mixMono(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
+	pos sampling.Pos, step float32) (sampling.Pos, FallbackReason) {
+	if m.DisableBlockVoices {
+		return pos, FallbackDisabled
+	}
+
+	return m.blockScratch().mono.render(src, out, pos, step, len(dst), m.Telemetry, func(offset int, buf []volume.Volume) {
 		for idx, sample := range buf {
 			dry := volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{sample.ApplySingle(1)}}
 			dst[offset+idx].Accumulate(pan.ApplyToMatrix(dry))
@@ -109,8 +125,8 @@ func (m *Mixer) MixMono(dst MixBuffer, pan panning.PanMixer, src sampling.Sample
 }
 
 func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route StereoMatrix,
-	pos sampling.Pos, step float32) (sampling.Pos, bool) {
-	return m.mono.render(src, out, pos, step, len(m.Frames), func(offset int, buf []volume.Volume) {
+	pos sampling.Pos, step float32) (sampling.Pos, FallbackReason) {
+	return m.mono.render(src, out, pos, step, len(m.Frames), m.Telemetry, func(offset int, buf []volume.Volume) {
 		m.addMono(m.Frames[offset:offset+len(buf)], buf, route)
 	})
 }
