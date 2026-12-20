@@ -17,9 +17,11 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 
 	var lowest index.Channel
 	var quietest volume.Volume
+	stealing := true
 	for slot := range m.virtualOutputs {
 		current := m.virtualOutputs[slot].GetVoice()
 		if current == nil || current.IsDone() {
+			stealing = false
 			lowest = index.Channel(slot)
 			break
 		}
@@ -32,6 +34,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 		if slot == 0 || gain < quietest {
 			lowest, quietest = index.Channel(slot), gain
 		}
+	}
+
+	if stealing {
+		m.voiceSteals++
 	}
 
 	rc := &m.virtualOutputs[lowest]
@@ -53,6 +59,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doPa
 		for idx := len(c.pastNotes) - 1; idx >= 0; idx-- {
 			m.virtualOutputs[c.pastNotes[idx]].StopVoice()
 		}
+
 		c.pastNotes = c.pastNotes[:0]
 		return
 	}

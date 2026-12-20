@@ -143,6 +143,7 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	opl2Enabled    bool
 	hardwareSynths []hardwareSynth
 	buffers        renderBuffers
+	voiceSteals    uint64
 
 	rowStringer render.RowStringer
 	// 1:1 with channels

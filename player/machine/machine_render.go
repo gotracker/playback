@@ -3,6 +3,7 @@ package machine
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
@@ -11,13 +12,32 @@ import (
 	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/mixer"
 )
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) render(s *sampler.Sampler) (*output.PremixData, error) {
+	stats := s.Mixer().Telemetry
+	if s.Stereo != nil {
+		stats = s.Stereo.Telemetry
+	}
+
+	var start time.Time
+	if stats != nil {
+		start = time.Now()
+		stats.Voices = mixing.VoiceCounts{}
+		stats.VoiceSteals = m.voiceSteals
+	}
+
+	oldSlots := cap(m.buffers.slots)
 	frame, err := m.prepareRenderFrame(s)
 	if err != nil {
 		return nil, err
+	}
+
+	frame.details.Telemetry = stats
+	if stats != nil && cap(m.buffers.slots) > oldSlots {
+		stats.BufferGrowth++
 	}
 
 	mixData, err := m.renderVoices(frame)
@@ -35,6 +55,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 
 	if frame.stereo != nil {
 		frame.stereo.ApplyMaster(frame.premix.MixerVolume)
+		if stats != nil {
+			stats.OutputBlocks.Record(time.Since(start))
+		}
+
 		if s.OnStereo != nil {
 			s.OnStereo(frame.renderRow, frame.stereo)
 		}
@@ -43,6 +67,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	}
 
 	m.normalizePremix(&frame)
+	if stats != nil {
+		stats.OutputBlocks.Record(time.Since(start))
+	}
+
 	if frame.buffers != nil {
 		frame.buffers.result = frame.premix
 		return &frame.buffers.result, nil
@@ -147,6 +175,18 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 	return frame, nil
 }
 
+func countVoice(counts *mixing.VoiceCounts, current voice.Voice, virtual bool) {
+	if current == nil || current.IsDone() {
+		counts.Free++
+	} else if fading, ok := current.(interface{ IsFadeout() bool }); ok && fading.IsFadeout() {
+		counts.Draining++
+	} else if virtual {
+		counts.Virtual++
+	} else {
+		counts.Physical++
+	}
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderVoices(frame renderFrame) ([]mixing.Data, error) {
 	var mixData []mixing.Data
 	actual := len(m.actualOutputs)
@@ -172,7 +212,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		}
 
 		var data *mixing.Data
-		if v := rc.GetVoice(); v != nil {
+		v := rc.GetVoice()
+		if stats := frame.details.Telemetry; stats != nil {
+			countVoice(&stats.Voices, v, slot >= actual)
+		}
+
+		if v != nil {
 			rc.GlobalVolume = m.gv.ToVolume()
 			if slot < actual {
 				v.DumpState(index.Channel(slot), m.us.Tracer)

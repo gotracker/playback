@@ -91,6 +91,58 @@ func BenchmarkPremixBuffers(b *testing.B) {
 	}
 }
 
+type fadingTestVoice struct{ stereoTestVoice }
+
+func (*fadingTestVoice) IsFadeout() bool     { return true }
+func (v *fadingTestVoice) Underruns() uint64 { return uint64(v.samples) }
+
+func TestRenderTelemetry(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		engine := premixFixture(3)
+		engine.virtualOutputs[0].StartVoice(&stereoTestVoice{}, nil)
+		engine.virtualOutputs[1].StartVoice(&fadingTestVoice{}, nil)
+		engine.voiceSteals = 2
+		var stats mixing.Telemetry
+		out := sampler.NewSampler(129, 2, 1, nil)
+		out.ReusePremix = true
+		if direct {
+			out.Stereo = &mixing.StereoMixer{Telemetry: &stats}
+		} else {
+			out.Mixer().Telemetry = &stats
+		}
+
+		renderTick := func() {
+			if err := engine.Render(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		renderTick()
+		if stats.Voices != (mixing.VoiceCounts{Physical: 1, Virtual: 1, Draining: 1, Free: 1}) || stats.VoiceSteals != 2 || stats.Fallbacks[mixing.FallbackVoice] != 3 || stats.Underruns != 129 || stats.OutputBlocks.Count() != 1 {
+			t.Fatalf("direct=%v counts %+v steals %d fallback %v misses %d",
+				direct,
+				stats.Voices,
+				stats.VoiceSteals,
+				stats.Fallbacks,
+				stats.Underruns)
+		}
+
+		initial := stats.BufferGrowth
+		out.SampleRate = 2049
+		renderTick()
+		grown := stats.BufferGrowth
+		out.SampleRate = 129
+		if allocs := testing.AllocsPerRun(50, renderTick); allocs != 0 || initial == 0 || grown <= initial || stats.BufferGrowth != grown {
+			t.Fatalf("direct=%v allocations %g growth %d -> %d -> %d",
+				direct,
+				allocs,
+				initial,
+				grown,
+				stats.BufferGrowth)
+		}
+	}
+}
+
 func TestPremixReuse(t *testing.T) {
 	for _, channels := range []int{1, 2, 4} {
 		engine := premixFixture(2)

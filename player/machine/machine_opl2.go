@@ -57,6 +57,10 @@ func (o opl2Synth) RenderTick(centerAheadPan panning.PanMixer, details mixer.Det
 	data := details.PrepareData()
 	var opl2data []int32
 	if buf := details.Buffer; buf != nil {
+		if details.Telemetry != nil && cap(buf.Hardware) < details.Samples {
+			details.Telemetry.BufferGrowth++
+		}
+
 		buf.Hardware = slices.Grow(buf.Hardware[:0], details.Samples)[:details.Samples]
 		opl2data = buf.Hardware
 		clear(opl2data)

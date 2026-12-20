@@ -205,12 +205,21 @@ func TestPastNoteSlots(t *testing.T) {
 	}
 
 	second.addPastNote(&machine, &voices[3])
+	if machine.voiceSteals != 1 {
+		t.Fatalf("expected one live replacement, got %d",
+			machine.voiceSteals)
+	}
+
 	if voices[1].stopped != 1 || len(first.pastNotes) != 2 || len(second.pastNotes) != 1 || second.pastNotes[0] != 1 {
 		t.Fatal("expected ownership transfer of first quietest slot")
 	}
 
 	voices[3].done = true
 	first.addPastNote(&machine, &voices[4])
+	if machine.voiceSteals != 1 {
+		t.Fatal("reclaiming a completed note counted as a steal")
+	}
+
 	if len(second.pastNotes) != 0 || machine.virtualOutputs[1].GetVoice() != &voices[4] {
 		t.Fatal("completed slot was not reclaimed")
 	}

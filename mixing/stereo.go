@@ -29,6 +29,7 @@ type StereoMixer struct {
 	Route func(slot int, defaults StereoMatrix) StereoMatrix
 
 	DisableBlockVoices bool
+	Telemetry          *Telemetry
 	mono               monoBuffer
 	multi              blockBuffer
 	center             StereoFrame
@@ -38,11 +39,16 @@ type StereoMixer struct {
 // Begin resets the bus for one tick. Separation uses the built-in stereo law.
 func (m *StereoMixer) Begin(frames int, separation float32) {
 	if cap(m.Frames) < frames {
+		if m.Telemetry != nil {
+			m.Telemetry.BufferGrowth++
+		}
+
 		m.Frames = make([]StereoFrame, frames)
 	} else {
 		m.Frames = m.Frames[:frames]
 		clear(m.Frames)
 	}
+
 	m.center = stereoLevels(panning.CenterAhead)
 	m.width = newStereoWidth(separation)
 }
@@ -72,12 +78,15 @@ type SampleFilter interface {
 func (m *StereoMixer) MixVoice(slot int, pan panning.Position, src sampling.SampleStream,
 	filter SampleFilter, pos sampling.Pos, step float32) sampling.Pos {
 	a := m.matrix(slot, pan)
-	if !m.DisableBlockVoices {
-		if next, ok := m.mixMono(src, filter, a, pos, step); ok {
+	if m.DisableBlockVoices {
+		m.Telemetry.fallback(FallbackDisabled)
+	} else {
+		next, reason := m.mixMono(src, filter, a, pos, step)
+		if reason == noFallback {
 			return next
 		}
 
-		if next, ok := m.multi.mix(src, filter, pos, step, len(m.Frames), func(offset, size int, lanes blockBuffer) {
+		if next, ok := m.multi.mix(src, filter, pos, step, len(m.Frames), m.Telemetry, reason, func(offset, size int, lanes blockBuffer) {
 			m.addBlock(offset, size, lanes, a)
 		}); ok {
 			return next

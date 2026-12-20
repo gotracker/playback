@@ -224,7 +224,7 @@ func TestStreamInterpolationUnderrun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := voice.GetSample(sampling.Pos{Pos: 7, Frac: .5}); got.Get(0) <= 0 || got.Get(1) >= 0 || stream.Underruns() != 2 {
+	if got := voice.GetSample(sampling.Pos{Pos: 7, Frac: .5}); got.Get(0) <= 0 || got.Get(1) >= 0 || stream.Underruns() != 2 || voice.Underruns() != 2 {
 		t.Fatalf("recovery across loop: %v (%d misses)",
 			got,
 			stream.Underruns())

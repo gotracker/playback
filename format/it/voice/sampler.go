@@ -16,6 +16,14 @@ type voicerSampler interface {
 	GetSample(pos sampling.Pos) volume.Matrix
 }
 
+func (v *itVoice[TPeriod]) Underruns() uint64 {
+	if source, ok := v.voicer.(interface{ Underruns() uint64 }); ok {
+		return source.Underruns()
+	}
+
+	return 0
+}
+
 func (v *itVoice[TPeriod]) GetPos() (sampling.Pos, error) {
 	if vp, ok := v.voicer.(voicerPos); ok {
 		return vp.GetPos(), nil

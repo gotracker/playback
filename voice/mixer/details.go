@@ -9,6 +9,7 @@ import (
 
 type Details struct {
 	Mix              *mixing.Mixer
+	Telemetry        *mixing.Telemetry
 	Buffer           *Buffer
 	Panmixer         mixing.PanMixer
 	SampleRate       frequency.Frequency
@@ -29,6 +30,10 @@ func (d Details) PrepareData() *mixing.Data {
 	}
 
 	data := &d.Buffer.Data
+	if d.Telemetry != nil && cap(data.Data) < d.Samples {
+		d.Telemetry.BufferGrowth++
+	}
+
 	data.Data.Reset(d.Samples)
 	*data = mixing.Data{Data: data.Data, SamplesLen: d.Samples}
 	return data
