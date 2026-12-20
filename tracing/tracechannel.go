@@ -19,7 +19,7 @@ func (c channelTracer) Trace(op string) {
 }
 
 func (c channelTracer) TraceWithComment(op, comment string) {
-	c.t.TraceChannelWithComment(c.channel, op, comment)
+	c.t.TraceChannelWithComment(c.channel, op, "%s", comment)
 }
 
 func (c channelTracer) TraceValueChange(op string, prev, new any) {
@@ -27,5 +27,5 @@ func (c channelTracer) TraceValueChange(op string, prev, new any) {
 }
 
 func (c channelTracer) TraceValueChangeWithComment(op string, prev, new any, comment string) {
-	c.t.TraceChannelValueChangeWithComment(c.channel, op, prev, new, comment)
+	c.t.TraceChannelValueChangeWithComment(c.channel, op, prev, new, "%s", comment)
 }

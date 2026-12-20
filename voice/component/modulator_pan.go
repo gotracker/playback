@@ -81,7 +81,7 @@ func (p PanModulator[TPanning]) DumpState(ch index.Channel, t tracing.Tracer, co
 	t.TraceChannelWithComment(ch, fmt.Sprintf("pan{%v} delta{%v}",
 		p.unkeyed.pan,
 		p.keyed.delta,
-	), comment)
+	), "%s", comment)
 }
 
 func (p *PanModulator[TPanning]) updateFinal() error {

@@ -71,9 +71,9 @@ The loader retains original PCM by default. Signed and unsigned 8-bit or
 little-endian 16-bit interleaved samples can be read directly. For predecoded samples,
 include `feature.UseNativeSampleFormat(true)` in `format.Load(filename, features...)`.
 The loader stores four bytes per channel per frame. Caller-supplied matrices
-from `pcm.NewSampleNative` still use the scalar reader. Indexed block reads
-leave the sample's `Tell()` unchanged; use the voice's `GetPos()` instead.
-Serialize access to shared samples since scalar fallback can move the reader.
+from `pcm.NewSampleNative` still use the scalar reader. Both scalar and block
+playback leave the built-in sample's `Tell()` unchanged. Use the voice's
+`GetPos()` for playback position.
 
 The built-in panner applies separation to both the centered signal and the
 final gains. Keep these stages in order to preserve rounding and small-value
@@ -93,6 +93,86 @@ Both modes work with scalar and block rendering. Cubic uses the first sample
 for the missing previous tap at the beginning, maps taps through the active
 sustain or whole-sample loop, and follows the normal fade at the end. It costs
 more reads and can overshoot peaks. It is not a band-limited downsampler.
+
+## Sharing samples
+
+Treat the slices passed to `pcm.NewSample` and `pcm.NewSampleNative` as
+read-only for the lifetime of the asset. All encoded formats, native matrices
+and packed native samples support concurrent indexed reads. `pcm.ConvertTo`
+and `pcm.DecodeNative` read from frame zero without consuming the source.
+The sequential `Seek`, `Tell`, `Read` cursor still has a single owner.
+
+Each sampler owns its position, key and loop state. A past-note clone starts
+at the same position and can then seek, release or retrigger independently.
+Sample payloads and loop definitions are shared. Custom loop definitions must
+be immutable and reentrant. Use separate voices for concurrent rendering;
+do not mutate a voice while rendering or cloning that same voice.
+
+For custom `pcm.Sample` implementations, keep the metadata stable and safe
+to read concurrently. `pcm.NewFrameReader` selects the following in order:
+
+1. A `pcm.FrameReaderFactory` returns a private reader for each setup, clone
+  and conversion. Make the factory safe to call concurrently. The reader
+  must accept arbitrary absolute frame indices, including backward jumps.
+  The asset owner manages external resources; readers have no close hook.
+2. If there is no factory or it returns nil, a `pcm.FrameReader` on the
+  asset is shared. Its `ReadFrame` must be safe for concurrent use and
+  return one complete matrix with the declared channel count.
+3. For sequential-only samples, playback serializes `Tell`, `Seek`, `Read`
+  and cursor restoration under one lock shared by all legacy adapters.
+  Do not reenter this fallback or call the underlying cursor directly during
+  playback. This compatibility path can block; use streams for slow sources.
+
+## Streaming samples
+
+Streaming is opt-in. The tracker loaders still load samples as before. Set up
+the source outside the audio callback. For example, given a caller-owned
+`io.ReaderAt` containing interleaved signed stereo PCM, a frame count and an
+`instrument.PCM` named `inst`:
+
+```go
+cfg := pcm.StreamConfig{PageFrames: 4096, Pages: 4}
+stream, err := pcm.NewPCMStream(src, frames, 2, pcm.SampleDataFormat16BitLESigned, cfg)
+if err != nil {
+   return err
+}
+defer stream.Close()
+if err := stream.Prime(ctx, 0); err != nil {
+   return err
+}
+inst.Sample = stream
+// Run playback and finish all users of inst before returning.
+```
+
+For FLAC, import `github.com/gotracker/playback/voice/pcm/flac` and use
+`stream, rate, err := flac.NewStream(src, 0, cfg)`. Use the returned sample
+rate for the instrument. Pass an explicit frame count if the FLAC header does
+not supply one. Header inspection happens during setup. A worker decodes
+audio and restarts from the beginning for seeks before its current codec
+block. This avoids a file-sized seek index but can make backward seeks slow.
+
+`pcm.NewStream` accepts a custom `pcm.PageDecoder` instead. A single worker
+per stream calls it with an absolute first frame and a borrowed slice. Fill
+every matrix, including its channel count, before returning. Do not retain
+the slice. Honor context cancellation. `Close` waits for the worker, so a
+blocking `ReadAt` must return before shutdown can finish. Close the stream
+after the last voice finishes, then close the caller-owned source.
+
+The zero configuration defaults to four 4096-frame pages. Allow at least
+two pages and size the cache for the active playheads and interpolation
+taps. The worker uses one spare page, a bounded request queue and either
+one raw input page or codec working storage. `Prime(ctx, index)` waits for
+the containing page off the audio thread; it does not pin the page. `Seek`
+only moves the sequential cursor. `Base64()` returns an empty string.
+
+Streaming uses scalar indexed playback. `ReadFrame` never waits for decoding
+or I/O. A miss returns channel-shaped silence and `pcm.ErrUnderrun` and
+increments `Underruns()` per missed read, not per output frame. A full queue
+drops the request; later reads retry. If any required tap is unavailable,
+the sampler emits silence for that frame and playback time advances normally.
+Sequential `Read` advances only on success. Decoder errors are terminal and
+reported by `Prime` and `ReadFrame`; closing a healthy stream returns
+`io.ErrClosedPipe` on subsequent valid reads.
 
 ## Extending block playback
 

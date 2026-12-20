@@ -54,7 +54,7 @@ func (s *SampleData) Tell() int {
 	return s.pos
 }
 
-func (s SampleData) Base64() string {
+func (s *SampleData) Base64() string {
 	return base64.StdEncoding.EncodeToString(s.data)
 }
 
@@ -155,8 +155,13 @@ func ConvertTo(from Sample, format SampleDataFormat) (Sample, error) {
 	cvt := &bytes.Buffer{}
 	length := from.Length()
 	channels := from.Channels()
+	reader := NewFrameReader(from)
 	for i := 0; i < length; i++ {
-		samp, _ := from.Read() // ignore error
+		samp, err := reader.ReadFrame(i)
+		if err != nil {
+			return nil, err
+		}
+
 		for c := 0; c < channels; c++ {
 			var vol volume.Volume
 			if samp.Channels > c {

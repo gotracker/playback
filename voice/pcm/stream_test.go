@@ -1,0 +1,205 @@
+package pcm
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"sync"
+	"testing"
+
+	"github.com/gotracker/playback/mixing/volume"
+)
+
+func TestStreamBoundedReads(t *testing.T) {
+	data := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+	stream, err := NewPCMStream(bytes.NewReader(data), 7, 2, SampleDataFormat8BitSigned, StreamConfig{PageFrames: 2, Pages: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	ref := NewFrameReader(NewSample(data, 7, 2, SampleDataFormat8BitSigned))
+	for _, index := range []int{0, 1, 2, 6, 4, 0, 5, 3} {
+		if err := stream.Prime(t.Context(), index); err != nil {
+			t.Fatal(err)
+		}
+
+		stream.Seek(index)
+		got, err := stream.Read()
+		want, _ := ref.ReadFrame(index)
+		if err != nil || got != want || stream.Tell() != index+1 {
+			t.Fatalf("frame %d: %v, %v; want %v",
+				index,
+				got,
+				err,
+				want)
+		}
+	}
+
+	if len(stream.pages) != 2 || cap(stream.requests) != 2 || stream.Underruns() != 0 {
+		t.Fatal("unexpected cache growth or underrun")
+	}
+
+	if _, err := stream.ReadFrame(7); err != ErrIndexOutOfRange {
+		t.Fatal(err)
+	}
+}
+
+func TestStreamReadAheadAfterSeek(t *testing.T) {
+	data := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	stream, err := NewPCMStream(bytes.NewReader(data), 12, 1, SampleDataFormat8BitSigned, StreamConfig{PageFrames: 4, Pages: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	if err := stream.Prime(t.Context(), 8); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := stream.ReadFrame(3); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := stream.Prime(t.Context(), 4); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := stream.ReadFrame(3); err != nil {
+		t.Fatalf("next page displaced current interpolation tap: %v",
+			err)
+	}
+}
+
+func TestStreamUnderrunAndRecovery(t *testing.T) {
+	blocked := make(chan struct{})
+	started := make(chan struct{})
+	stream, err := NewStream(1000, 2, StreamConfig{PageFrames: 8, Pages: 2}, func(ctx context.Context, first int, dst []volume.Matrix) error {
+		if first == 0 {
+			close(started)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-blocked:
+			}
+		}
+
+		for idx := range dst {
+			dst[idx] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{.75, -.5}}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	<-started
+	for index := range 1000 {
+		frame, err := stream.ReadFrame(index)
+		if err != ErrUnderrun || frame != (volume.Matrix{Channels: 2}) {
+			t.Fatalf("underrun: %v, %v",
+				frame,
+				err)
+		}
+	}
+
+	if stream.Underruns() != 1000 || len(stream.requests) > 2 {
+		t.Fatal("misses escaped the request bound")
+	}
+
+	close(blocked)
+	if err := stream.Prime(t.Context(), 999); err != nil {
+		t.Fatal(err)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		frame, err := stream.ReadFrame(999)
+		if err != nil || frame.Get(1) != -.5 {
+			t.Fatal("no recovery")
+		}
+	}); allocs != 0 {
+		t.Fatalf("cached read allocated %g objects",
+			allocs)
+	}
+}
+
+func TestStreamConcurrentEviction(t *testing.T) {
+	data := make([]byte, 4096)
+	for idx := range data {
+		data[idx] = byte(idx*23 + idx/64)
+	}
+
+	stream, err := NewPCMStream(bytes.NewReader(data), len(data)/2, 2, SampleDataFormat8BitSigned, StreamConfig{PageFrames: 32, Pages: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	ref := NewFrameReader(NewSample(data, len(data)/2, 2, SampleDataFormat8BitSigned))
+	var workers sync.WaitGroup
+	for worker := range 4 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for idx := range 2048 {
+				index := (idx + worker*389) % stream.Length()
+				if idx%64 == 0 {
+					if err := stream.Prime(t.Context(), index); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+
+				got, err := stream.ReadFrame(index)
+				if err == ErrUnderrun && got == (volume.Matrix{Channels: 2}) {
+					continue
+				}
+
+				want, _ := ref.ReadFrame(index)
+				if err != nil || got != want {
+					t.Errorf("frame %d under eviction: %v, %v; want %v",
+						index,
+						got,
+						err,
+						want)
+					return
+				}
+			}
+		}()
+	}
+
+	workers.Wait()
+}
+
+func TestStreamFailureAndClose(t *testing.T) {
+	broken, err := NewPCMStream(bytes.NewReader([]byte{0}), 4, 1, SampleDataFormat16BitLESigned, StreamConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer broken.Close()
+	if err := broken.Prime(t.Context(), 0); !errors.Is(err, io.EOF) {
+		t.Fatalf("truncated page: %v",
+			err)
+	}
+
+	stream, err := NewStream(1, 1, StreamConfig{}, func(ctx context.Context, first int, dst []volume.Matrix) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := stream.ReadFrame(0); err != io.ErrClosedPipe {
+		t.Fatalf("read after close: %v",
+			err)
+	}
+}

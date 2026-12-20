@@ -58,5 +58,5 @@ func (c Vol0Optimization) DumpState(ch index.Channel, t tracing.Tracer, comment 
 	t.TraceChannelWithComment(ch, fmt.Sprintf("enabled{%v} rowsAt0{%v}",
 		c.unkeyed.enabled,
 		c.keyed.rowsAt0,
-	), comment)
+	), "%s", comment)
 }

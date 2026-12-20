@@ -92,5 +92,5 @@ func (p PitchPanModulator[TPanning]) DumpState(ch index.Channel, t tracing.Trace
 		p.unkeyed.enabled,
 		p.unkeyed.pitch,
 		p.panSep,
-	), comment)
+	), "%s", comment)
 }

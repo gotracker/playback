@@ -48,28 +48,30 @@ func (s *NativeSampleData) Tell() int {
 
 // Read returns the next multichannel sample
 func (s *SampleReaderNative) Read() (volume.Matrix, error) {
-	return s.readData()
-}
-
-func (s *NativeSampleData) readData() (volume.Matrix, error) {
 	if s.pos < 0 {
 		s.pos = 0
 	}
 
-	if s.pos >= s.length {
-		return volume.Matrix{}, ErrIndexOutOfRange
+	frame, err := s.ReadFrame(s.pos)
+	if err == nil {
+		s.pos++
 	}
-	samp := s.frame(s.pos)
-	s.pos++
 
-	return samp, nil
+	return frame, err
 }
 
-func (s NativeSampleData) Format() SampleDataFormat {
+func (s *SampleReaderNative) ReadFrame(index int) (volume.Matrix, error) {
+	if index < 0 || index >= s.length || (s.packed == nil && index >= len(s.data)) {
+		return volume.Matrix{}, ErrIndexOutOfRange
+	}
+	return s.frame(index), nil
+}
+
+func (s *NativeSampleData) Format() SampleDataFormat {
 	return SampleDataFormat64BitLEFloat
 }
 
-func (s NativeSampleData) Base64() string {
+func (s *NativeSampleData) Base64() string {
 	var src bytes.Buffer
 	frames := len(s.data)
 	if s.packed != nil {
@@ -103,8 +105,9 @@ func DecodeNative(src Sample) (Sample, error) {
 	}
 
 	packed := make([]volume.Volume, length*channels)
+	reader := NewFrameReader(src)
 	for idx := range length {
-		frame, err := src.Read()
+		frame, err := reader.ReadFrame(idx)
 		if err != nil {
 			return nil, err
 		}
