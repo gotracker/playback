@@ -265,19 +265,19 @@ func (batch *voiceBatch[TPeriod]) flush(frame *renderFrame) error {
 	}
 
 	frame.workers.Render(batch.queued, frame.stereo, frame.details.Mix, frame.centerAheadPan)
-	var firstErr error
+	var err error
 	for _, job := range batch.jobs[:batch.queued] {
 		source := job.Source.(voice.RenderSampler[TPeriod])
-		if err := source.SetPos(job.Pos); err != nil && firstErr == nil {
-			firstErr = err
-		}
-
+		err = source.SetPos(job.Pos)
 		source.Tick()
+		if err != nil {
+			break
+		}
 	}
 
 	clear(batch.jobs[:batch.queued])
 	batch.queued = 0
-	return firstErr
+	return err
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queueVoice(batch *voiceBatch[TPeriod], frame *renderFrame, slot int, mixData []mixing.Data) (bool, error) {
@@ -289,12 +289,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queu
 
 	pos, step, err := voice.PrepareSample(source, m.ms.PeriodConverter, frame.details)
 	if err != nil {
-		prior := batch.flush(frame)
-		source.Tick()
-		if prior != nil {
+		if prior := batch.flush(frame); prior != nil {
 			return false, prior
 		}
 
+		source.Tick()
 		return false, err
 	}
 

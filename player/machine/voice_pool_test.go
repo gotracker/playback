@@ -418,6 +418,21 @@ func (current *workerVoice) Tick() error {
 	return nil
 }
 
+type workerErrorVoice struct {
+	workerVoice
+	setPosErr error
+	commits   *[]int
+}
+
+func (current *workerErrorVoice) SetPos(pos sampling.Pos) error {
+	*current.commits = append(*current.commits, current.slot)
+	if current.setPosErr != nil {
+		return current.setPosErr
+	}
+
+	return current.errorRenderVoice.SetPos(pos)
+}
+
 func TestWorkerError(t *testing.T) {
 	for _, config := range [][3]int{{0, 1, 1}, {2, 1, 1}, {1, 1, 0}, {1, math.MaxInt, 2}} {
 		if pool, err := mixing.NewVoiceWorkers(config[0], config[1], config[2]); err == nil {
@@ -433,11 +448,11 @@ func TestWorkerError(t *testing.T) {
 
 	defer pool.Close()
 	engine := premixFixture(2)
-	var order []int
-	var voices [3]workerVoice
+	var order, commits []int
+	var voices [3]workerErrorVoice
 	for slot := range voices {
 		current := &voices[slot]
-		current.slot, current.order = slot, &order
+		current.slot, current.order, current.commits = slot, &order, &commits
 		current.source.Setup(component.SamplerSettings[stubPeriod, stubGV, stubGV]{
 			Sample:    pcm.NewSample([]byte{1, 2, 3, 4}, 4, 1, pcm.SampleDataFormat8BitSigned),
 			MixVolume: 1,
@@ -448,15 +463,50 @@ func TestWorkerError(t *testing.T) {
 	out := sampler.NewSampler(4, 2, 1, nil)
 	out.Stereo = &mixing.StereoMixer{Telemetry: &mixing.Telemetry{}}
 	out.Workers = pool
-	voices[1].err = errors.New("invalid period")
-	if err := engine.Render(out); err != voices[1].err || !slices.Equal(order, []int{0, 1}) || out.Stereo.Telemetry.WorkerVoices != 1 {
-		t.Fatal("failed tick did not stop at the first error", err, order)
-	}
+	prepareErr := errors.New("invalid period")
+	commitErr := errors.New("invalid cursor")
+	for _, test := range []struct {
+		name        string
+		firstErr    error
+		laterErr    error
+		wantCommits []int
+		wantJobs    uint64
+	}{
+		{"Prepare", prepareErr, nil, []int{0}, 1},
+		{"SetPos", commitErr, nil, []int{0, 1}, 3},
+		{"SetPosBeforePrepare", commitErr, prepareErr, []int{0, 1}, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			order, commits = nil, nil
+			if test.firstErr == commitErr {
+				voices[1].setPosErr = commitErr
+			} else {
+				voices[1].err = prepareErr
+			}
 
-	order = order[:0]
-	voices[1].err = nil
-	if err := engine.Render(out); err != nil || !slices.Equal(order, []int{0, 1, 2}) || out.Stereo.Telemetry.WorkerVoices != 4 {
-		t.Fatal("pool did not recover after the error", err, order)
+			voices[2].err = test.laterErr
+			before := out.Stereo.Telemetry.WorkerVoices
+			err := engine.Render(out)
+			voices[1].err, voices[1].setPosErr, voices[2].err = nil, nil, nil
+			if err != test.firstErr || !slices.Equal(commits, test.wantCommits) || !slices.Equal(order, []int{0, 1}) || out.Stereo.Telemetry.WorkerVoices-before != test.wantJobs {
+				t.Errorf("error=%v commits=%v ticks=%v jobs=%d",
+					err,
+					commits,
+					order,
+					out.Stereo.Telemetry.WorkerVoices-before)
+			}
+
+			for _, job := range pool.Jobs(4) {
+				if job.Source != nil || job.Filter != nil || job.Stem != nil {
+					t.Fatal("failed batch retained a voice or buffer")
+				}
+			}
+
+			order, commits = nil, nil
+			if err := engine.Render(out); err != nil || !slices.Equal(commits, []int{0, 1, 2}) || !slices.Equal(order, commits) || out.Stereo.Telemetry.WorkerVoices-before != test.wantJobs+3 {
+				t.Fatal("pool did not recover after the error", err, commits, order)
+			}
+		})
 	}
 }
 
