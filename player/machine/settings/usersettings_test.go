@@ -80,6 +80,7 @@ func TestUserSettingsReset(t *testing.T) {
 	s.LongChannelOutput = false
 	s.IgnoreUnknownEffect = true
 	s.EnableNewNoteActions = false
+	s.CubicInterpolation = true
 
 	s.Reset()
 
@@ -112,6 +113,9 @@ func TestUserSettingsReset(t *testing.T) {
 	}
 	if !s.EnableNewNoteActions {
 		t.Fatalf("expected EnableNewNoteActions default true")
+	}
+	if s.CubicInterpolation {
+		t.Fatal("expected default linear interpolation")
 	}
 }
 

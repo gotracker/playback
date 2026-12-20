@@ -60,3 +60,13 @@ func (v *s3mVoice) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoStage, bool
 	stage, ok := mixing.NewMonoStage(nil, v.GetFinalVolume(), v.voiceFilter)
 	return source, stage, ok
 }
+
+func (v *s3mVoice) PrepareBlockVoice() (mixing.BlockSource, mixing.BlockStage, bool) {
+	source, ok := v.voicer.(mixing.BlockSource)
+	if !ok {
+		return nil, mixing.BlockStage{}, false
+	}
+
+	stage, ok := mixing.NewBlockStage(nil, v.GetFinalVolume(), v.voiceFilter)
+	return source, stage, ok
+}

@@ -6,7 +6,9 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 )
 
-type MonoView struct {
+type MonoView = InterleavedView
+
+type InterleavedView struct {
 	raw    []byte
 	native []volume.Volume
 	mask   uint16
@@ -14,7 +16,15 @@ type MonoView struct {
 }
 
 func ViewMono(sample Sample) (MonoView, bool) {
-	var view MonoView
+	return ViewInterleaved(sample, 1)
+}
+
+func ViewInterleaved(sample Sample, channels int) (InterleavedView, bool) {
+	if channels != 1 && channels != 2 && channels != 4 {
+		return InterleavedView{}, false
+	}
+
+	var view InterleavedView
 	var data *SampleData
 	switch reader := sample.(type) {
 	case *PCMReader[Sample8BitSigned]:
@@ -26,36 +36,33 @@ func ViewMono(sample Sample) (MonoView, bool) {
 	case *PCMReader[Sample16BitUnsigned]:
 		data, view.wide, view.mask = &reader.SampleData, true, 0x8000
 	case *SampleReaderNative:
-		if reader.channels == 1 && reader.length > 0 && len(reader.packed) == reader.length {
-			return MonoView{native: reader.packed}, true
+		if reader.channels == channels && reader.length > 0 && len(reader.packed)/channels == reader.length {
+			return InterleavedView{native: reader.packed}, true
 		}
-		return MonoView{}, false
+
+		return InterleavedView{}, false
 	default:
-		return MonoView{}, false
+		return InterleavedView{}, false
 	}
 
-	if data.channels != 1 || data.length <= 0 {
-		return MonoView{}, false
+	if data.channels != channels || data.length <= 0 || data.length > len(data.data)/channels {
+		return InterleavedView{}, false
 	}
 
-	size := data.length
+	size := data.length * channels
 	if view.wide {
 		if data.byteOrder != binary.LittleEndian || size > len(data.data)/2 {
-			return MonoView{}, false
+			return InterleavedView{}, false
 		}
 
 		size *= 2
-	}
-
-	if size > len(data.data) {
-		return MonoView{}, false
 	}
 
 	view.raw = data.data[:size:size]
 	return view, true
 }
 
-func (v *MonoView) At(idx int) volume.Volume {
+func (v *InterleavedView) At(idx int) volume.Volume {
 	if v.native != nil {
 		return v.native[idx]
 	}

@@ -8,17 +8,23 @@ import (
 )
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SupportsMono() bool {
-	if _, ok := pcm.ViewMono(s.settings.Sample); !ok {
-		return false
+	return s.GetNumChannels() == 1 && s.BlockChannels() == 1
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) BlockChannels() int {
+	channels := s.GetNumChannels()
+	if _, ok := pcm.ViewInterleaved(s.settings.Sample, channels); !ok {
+		return 0
 	}
 
-	if !s.keyed.loopsEnabled {
-		return true
+	if s.keyed.loopsEnabled {
+		length := s.settings.Sample.Length()
+		if !supportedLoop(s.settings.WholeLoop, length) || (s.keyOn && !supportedLoop(s.settings.SustainLoop, length)) {
+			return 0
+		}
 	}
 
-	length := s.settings.Sample.Length()
-	return supportedLoop(s.settings.WholeLoop, length) &&
-		(!s.keyOn || supportedLoop(s.settings.SustainLoop, length))
+	return channels
 }
 
 func supportedLoop(candidate loop.Loop, length int) bool {
@@ -40,7 +46,19 @@ func supportedLoop(candidate loop.Loop, length int) bool {
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderMono(dst []volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
-	view, _ := pcm.ViewMono(s.settings.Sample)
+	return s.renderLanes(pos, step, dst)
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderStereo(left, right []volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
+	return s.renderLanes(pos, step, left, right)
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderQuad(dst [4][]volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
+	return s.renderLanes(pos, step, dst[:]...)
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos, step float32, lanes ...[]volume.Volume) sampling.Pos {
+	view, _ := pcm.ViewInterleaved(s.settings.Sample, len(lanes))
 	var active loop.Loop
 	if s.canLoop() {
 		active = s.settings.WholeLoop
@@ -49,11 +67,48 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderMono(dst []volume.Volum
 		}
 	}
 
-	return fillMono(dst, pos, step, &view, s.settings.Sample.Length(), active, s.unkeyed.mixVol)
+	length := s.settings.Sample.Length()
+	next := pos
+	for channel, dst := range lanes {
+		if s.settings.CubicInterpolation {
+			next = fillCubicLane(dst, pos, step, &view, length, active, s.unkeyed.mixVol, channel, len(lanes))
+		} else {
+			next = fillLane(dst, pos, step, &view, length, active, s.unkeyed.mixVol, channel, len(lanes))
+		}
+	}
+
+	return next
 }
 
-func fillMono(dst []volume.Volume, pos sampling.Pos, step float32, src *pcm.MonoView,
-	length int, active loop.Loop, gain volume.Volume) sampling.Pos {
+func fillCubicLane(dst []volume.Volume, pos sampling.Pos, step float32, src *pcm.InterleavedView,
+	length int, active loop.Loop, gain volume.Volume, channel, stride int) sampling.Pos {
+	at := func(frame int) volume.Volume {
+		if active != nil {
+			frame, _ = active.CalcPos(frame, length)
+		} else if frame >= length {
+			return laneTail(src, frame-length, (length-1)*stride+channel)
+		}
+		return src.At(frame*stride + channel)
+	}
+	for idx := range dst {
+		frame := pos.Pos
+		if frame < 0 && active == nil {
+			dst[idx] = 0
+			pos.Add(step)
+			continue
+		}
+		value := at(frame)
+		if pos.Frac > 0 {
+			value = catmullRom(at(max(0, frame-1)), value, at(frame+1), at(frame+2), pos.Frac)
+		}
+		dst[idx] = gain.ApplySingle(value)
+		pos.Add(step)
+	}
+	return pos
+}
+
+func fillLane(dst []volume.Volume, pos sampling.Pos, step float32, src *pcm.InterleavedView,
+	length int, active loop.Loop, gain volume.Volume, channel, stride int) sampling.Pos {
 	end := length
 	switch current := active.(type) {
 	case *loop.Normal:
@@ -62,26 +117,28 @@ func fillMono(dst []volume.Volume, pos sampling.Pos, step float32, src *pcm.Mono
 		end = current.End
 	}
 
+	last := (length-1)*stride + channel
 	for idx := range dst {
 		frame := pos.Pos
 		var value volume.Volume
 		switch {
 		case uint(frame) < uint(end-1):
-			value = src.At(frame)
+			base := frame*stride + channel
+			value = src.At(base)
 			if pos.Frac > 0 {
-				value += volume.Volume(pos.Frac) * (src.At(frame+1) - value)
+				value += volume.Volume(pos.Frac) * (src.At(base+stride) - value)
 			}
 		case active != nil:
 			mapped, _ := active.CalcPos(frame, length)
-			value = src.At(mapped)
+			value = src.At(mapped*stride + channel)
 			if pos.Frac > 0 {
 				next, _ := active.CalcPos(frame+1, length)
-				value += volume.Volume(pos.Frac) * (src.At(next) - value)
+				value += volume.Volume(pos.Frac) * (src.At(next*stride+channel) - value)
 			}
 		case frame >= length-1:
-			value = monoTail(src, frame-length, length)
+			value = laneTail(src, frame-length, last)
 			if pos.Frac > 0 {
-				value += volume.Volume(pos.Frac) * (monoTail(src, frame-length+1, length) - value)
+				value += volume.Volume(pos.Frac) * (laneTail(src, frame-length+1, last) - value)
 			}
 		}
 
@@ -92,8 +149,8 @@ func fillMono(dst []volume.Volume, pos sampling.Pos, step float32, src *pcm.Mono
 	return pos
 }
 
-func monoTail(src *pcm.MonoView, offset, length int) volume.Volume {
-	last := src.At(length - 1)
+func laneTail(src *pcm.InterleavedView, offset, lastIndex int) volume.Volume {
+	last := src.At(lastIndex)
 	if offset >= 32 {
 		return last.ApplySingle(0)
 	}

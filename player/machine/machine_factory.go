@@ -165,13 +165,14 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			c := &m.channels[ch]
 			c.enabled = cs.IsEnabled()
 			c.cv = m.ms.VoiceFactory.NewVoice(voice.VoiceConfig[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]{
-				PC:               ms.PeriodConverter,
-				OPLChannel:       cs.GetOPLChannel(),
-				InitialVolume:    initialVolume,
-				InitialMixing:    initialMixing,
-				PanEnabled:       cs.IsPanEnabled(),
-				InitialPan:       initialPan,
-				Vol0Optimization: cs.GetVol0OptimizationSettings(),
+				PC:                 ms.PeriodConverter,
+				OPLChannel:         cs.GetOPLChannel(),
+				InitialVolume:      initialVolume,
+				InitialMixing:      initialMixing,
+				PanEnabled:         cs.IsPanEnabled(),
+				InitialPan:         initialPan,
+				Vol0Optimization:   cs.GetVol0OptimizationSettings(),
+				CubicInterpolation: us.CubicInterpolation,
 			})
 			c.memory = cs.GetMemory()
 			rc.StartVoice(c.cv, func() {}) // can't remove this channel, as it's hard-wired into actual

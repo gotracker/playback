@@ -94,5 +94,9 @@ func (c *Channel[TPeriod]) PrepareMonoChannel() (mixing.MonoStage, bool) {
 	return mixing.NewMonoStage(c.PluginFilter, c.GlobalVolume, c.OutputFilter)
 }
 
+func (c *Channel[TPeriod]) PrepareBlockChannel() (mixing.BlockStage, bool) {
+	return mixing.NewBlockStage(c.PluginFilter, c.GlobalVolume, c.OutputFilter)
+}
+
 func (Channel[TPeriod]) SetFilterEnvelopeValue(envVal uint8) {
 }

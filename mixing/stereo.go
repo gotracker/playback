@@ -30,6 +30,7 @@ type StereoMixer struct {
 
 	DisableBlockVoices bool
 	mono               monoBuffer
+	multi              blockBuffer
 	center             StereoFrame
 	width              stereoWidth
 }
@@ -73,6 +74,12 @@ func (m *StereoMixer) MixVoice(slot int, pan panning.Position, src sampling.Samp
 	a := m.matrix(slot, pan)
 	if !m.DisableBlockVoices {
 		if next, ok := m.mixMono(src, filter, a, pos, step); ok {
+			return next
+		}
+
+		if next, ok := m.multi.mix(src, filter, pos, step, len(m.Frames), func(offset, size int, lanes blockBuffer) {
+			m.addBlock(offset, size, lanes, a)
+		}); ok {
 			return next
 		}
 	}
