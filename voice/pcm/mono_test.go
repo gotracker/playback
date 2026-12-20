@@ -6,6 +6,22 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 )
 
+func TestLegacyReaderBounds(t *testing.T) {
+	sample := NewSample([]byte{32, 64}, 2, 1, SampleDataFormat8BitSigned)
+	sample.Seek(1)
+	reader := NewFrameReader(struct{ Sample }{sample})
+	for _, index := range []int{-1, sample.Length(), sample.Length() + 1} {
+		got, err := reader.ReadFrame(index)
+		if err != ErrIndexOutOfRange || got != (volume.Matrix{}) || sample.Tell() != 1 {
+			t.Errorf("index %d: got %v, %v, cursor %d",
+				index,
+				got,
+				err,
+				sample.Tell())
+		}
+	}
+}
+
 func TestIndexedReadsDuringLegacySeek(t *testing.T) {
 	frames := []volume.Matrix{
 		{Channels: 1, StaticMatrix: volume.StaticMatrix{.25}},

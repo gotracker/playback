@@ -73,8 +73,16 @@ func (d *decoder) decode(ctx context.Context, first int, dst []volume.Matrix) er
 				d.start += int(d.block.BlockSize)
 			}
 
-			block, err := d.stream.ParseNext()
+			block, err := d.stream.Next()
 			if err != nil {
+				return err
+			}
+
+			if block.BitsPerSample == 0 {
+				block.BitsPerSample = d.stream.Info.BitsPerSample
+			}
+
+			if err := block.Parse(); err != nil {
 				return err
 			}
 
