@@ -142,6 +142,37 @@ tone, err := synth.NewProcedural(1, func(channel int, pos sampling.Pos) volume.V
 })
 ```
 
+## Reusable premix
+
+Use `OnGenerate` for separate stems, custom panning, mono or quad output.
+By default each call receives an independent premix that can be retained.
+Set `ReusePremix` before playback to borrow the machine's storage instead.
+Consume it synchronously: the result, row pointer, channel lists, panners
+and sample buffers can all be reused on the next render by that machine,
+even with a different sampler. Copy anything needed later. Do not render
+recursively from a callback.
+
+The following example keeps a stereo mix and encoded PCM in caller-owned
+storage. Read `pcm` after `player.Tick(s)` succeeds, before the next tick.
+
+```go
+var mixed mixing.MixBuffer
+var pcm []byte
+formatter := sampling.GetFormatter(sampling.Format16BitLESigned)
+s := sampler.NewSampler(48000, 2, 1, func(data *output.PremixData) {
+  mixed.Flatten(data.SamplesLen, data.Data)
+  pcm = mixed.AppendPCM(pcm[:0], 2, data.MixerVolume, formatter)
+})
+s.ReusePremix = true
+```
+
+`MixBuffer.Flatten` clears the destination, honors `Flush`, and accumulates
+the channels in order. Use a separate destination from the source stems.
+For planar integers, use `mixed.WriteInts(planes, bits, data.MixerVolume)`
+with one slice of `data.SamplesLen` elements per output channel. Scratch and
+output slices grow on demand and retain capacity. The built-in panners reuse
+their matrices; custom panners and callbacks control their own allocations.
+
 ## Ownership and limits
 
 - Use one mixer per playback stream. Frames are borrowed until the next render.
@@ -149,11 +180,18 @@ tone, err := synth.NewProcedural(1, func(channel int, pos sampling.Pos) volume.V
 - A stereo frame takes eight bytes. Reserve eight bytes per maximum tick frame
   plus four for PCM16 if needed. The example reserves 2,048 frames. Larger
   ticks grow the slices. The mixer retains the largest capacity.
-- The callback runs once per active software voice, in slot order. A virtual
+- `Stereo.Route` runs once per active software voice, in slot order. A virtual
   slot can be reassigned. A zero route still advances samples and filters.
-- This path uses built-in stereo pan math. Use the original premix callback
-  for separate stems, row metadata, a replacement panner, mono or quad output.
-  Hardware synths still produce their own premix buffers and bypass Route.
+- For row metadata with direct stereo, set `s.OnStereo` to a function taking
+  `(render.RowRender, *mixing.StereoMixer)` and leave `s.OnGenerate` nil.
+  It runs once after hardware and master gain. Row text is present on tick
+  zero only. Hardware bypasses `Route` and uses separate reusable scratch.
+- The GoTracker CLI swaps the mastered stereo frames into an output slot.
+  Mono and quad borrow stems and flatten once into the slot. `--num-buffers`
+  bounds outstanding slots (minimum one). Each device keeps its slot until
+  it has copied, written or finished playing the audio. Row snapshots can
+  outlive the audio slot. `--disable-block-voices` changes voice processing,
+  not the output mode or the ownership rules.
 - For more outputs, keep one stereo pair or mono lane per destination bus.
   Prepare a flat list of nonzero sends per source. Render a source once and
   fan it out to each send, advancing the sample and filter only once. For
@@ -163,19 +201,23 @@ tone, err := synth.NewProcedural(1, func(channel int, pos sampling.Pos) volume.V
 ## Reproduce
 
 Run from the module root using the repository's Go toolchain. The full
-comparison checks default premix, direct scalar, block PCM and block native
-output against scalar premix for the included MOD at separations 0, 0.5 and 1.
+comparison checks owned and borrowed block premix, direct scalar, block PCM
+and block native output against scalar premix with the original PCM writer
+for the included MOD at separations 0, 0.5 and 1.
 `BenchmarkMODStereo` includes sequencing, filters, mixing and PCM16 conversion,
 excluding file load and device I/O. A fixed iteration count gives each run the
 same music. `BenchmarkPCMLayouts` isolates one filtered voice with reused
 destination buffers at 128, 129 and 960 frames. It excludes per-tick buffer
-creation, flattening and PCM conversion.
+creation, flattening and PCM conversion. `BenchmarkPremixBuffers` measures
+render storage after warm-up without sequencing or device I/O. Its OPL2
+case measures buffer management without chip emulation.
 
 ```sh
 export CGO_ENABLED=0
 go test ./...
 GOTRACKER_TEST_FULL_MOD=1 go test ./internal/examples/fileload -run '^TestMODStereo$' -count=1 -v
 go test ./internal/examples/fileload -run '^$' -bench BenchmarkMODStereo -cpu=1 -benchtime=4077x -benchmem -count=3
+go test ./player/machine -run '^TestPremixReuse$' -bench BenchmarkPremixBuffers -cpu=1 -benchtime=100x -benchmem -v
 go test ./format/s3m/voice -run '^$' -bench BenchmarkPolyphony -cpu=1 -benchmem
 go test ./format/s3m/voice -run '^$' -bench BenchmarkPCMLayouts -cpu=1 -benchmem
 go test ./mixing -run '^$' -bench BenchmarkStereoBus -cpu=1 -benchmem

@@ -82,19 +82,29 @@ func TestMODStereo(t *testing.T) {
 	for _, width := range []float32{1, 0.5, 0} {
 		baseline := modPlayer(t, false)
 		var reference, pcm []byte
+		formatter := sampling.GetFormatter(pcmFormat)
 		legacy := sampler.NewSampler(48000, 2, width, func(d *output.PremixData) {
-			reference = (mixing.Mixer{Channels: 2}).Flatten(d.SamplesLen, d.Data, d.MixerVolume, pcmFormat)
+			var raw mixing.MixBuffer
+			raw.Flatten(d.SamplesLen, d.Data)
+			reference = raw.ToRenderData(d.SamplesLen, 2, d.MixerVolume, formatter)
 		})
 		legacy.Mixer().DisableBlockVoices = true
 		premix := sampler.NewSampler(48000, 2, width, func(data *output.PremixData) {
 			pcm = (mixing.Mixer{Channels: 2}).Flatten(data.SamplesLen, data.Data, data.MixerVolume, pcmFormat)
 		})
+		var scratch mixing.MixBuffer
+		reused := sampler.NewSampler(48000, 2, width, func(data *output.PremixData) {
+			scratch.Flatten(data.SamplesLen, data.Data)
+			pcm = scratch.AppendPCM(pcm[:0], 2, data.MixerVolume, formatter)
+		})
+		reused.ReusePremix = true
 		modes := []struct {
 			name   string
 			player machine.MachineTicker
 			output *sampler.Sampler
 		}{
 			{"PremixBlock", modPlayer(t, false), premix},
+			{"PremixReuse", modPlayer(t, false), reused},
 			{"Direct", modPlayer(t, false), sampler.NewSampler(48000, 2, width, nil)},
 			{"Block", modPlayer(t, false), sampler.NewSampler(48000, 2, width, nil)},
 			{"BlockNative", modPlayer(t, true), sampler.NewSampler(48000, 2, width, nil)},
@@ -175,7 +185,7 @@ func TestMODStereo(t *testing.T) {
 
 // Use -benchtime=4077x to benchmark the entire fixture once per run.
 func BenchmarkMODStereo(b *testing.B) {
-	for _, mode := range []string{"Flatten", "FlattenTo", "PremixBlock", "Direct", "Block", "BlockNative"} {
+	for _, mode := range []string{"Flatten", "FlattenTo", "PremixBlock", "PremixReuse", "Direct", "Block", "BlockNative"} {
 		b.Run(mode, func(b *testing.B) {
 			native := mode == "BlockNative"
 			p := modPlayer(b, native)
@@ -198,6 +208,14 @@ func BenchmarkMODStereo(b *testing.B) {
 					pcm = pcm[:d.SamplesLen*4]
 					bufs[0] = pcm
 					mix.FlattenTo(bufs, 2, d.SamplesLen, d.Data, d.MixerVolume, pcmFormat)
+				}
+			case "PremixReuse":
+				var scratch mixing.MixBuffer
+				formatter := sampling.GetFormatter(pcmFormat)
+				s.ReusePremix = true
+				s.OnGenerate = func(data *output.PremixData) {
+					scratch.Flatten(data.SamplesLen, data.Data)
+					pcm = scratch.AppendPCM(pcm[:0], 2, data.MixerVolume, formatter)
 				}
 			case "Direct", "Block", "BlockNative":
 				s.Stereo = &mixing.StereoMixer{DisableBlockVoices: mode == "Direct", Frames: make([]mixing.StereoFrame, 0, 2048)}

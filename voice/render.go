@@ -3,8 +3,6 @@ package voice
 import (
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
-	"github.com/gotracker/playback/mixing/sampling"
-	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice/mixer"
 )
@@ -60,26 +58,21 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 		return nil, rs.SetPos(next)
 	}
 
-	mixBuffer := details.Mix.NewMixBuffer(details.Samples)
-	next, mixed := details.Mix.MixBlocks(mixBuffer, centerAheadPan, rs, out, pos, samplerAdd)
+	data := details.PrepareData()
+	next, mixed := details.Mix.MixBlocks(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
 	if !mixed {
-		stream := &mixer.Output{Input: rs, Output: out}
-		sampler := sampling.NewSampler(stream, pos, samplerAdd)
-		mixBuffer.MixInSample(mixing.SampleMixIn{
-			Sample:    sampler,
-			StaticVol: 1,
-			PanMatrix: centerAheadPan,
-			MixLen:    details.Samples,
-		})
-		next = sampler.GetPosition()
+		for idx := range data.Data {
+			sample := out.ApplyFilter(rs.GetSample(next)).Apply(1)
+			data.Data[idx].Accumulate(centerAheadPan.ApplyToMatrix(sample))
+			next.Add(samplerAdd)
+		}
 	}
 
-	data := &mixing.Data{
-		Data:       mixBuffer,
-		PanMatrix:  details.Panmixer.GetMixingMatrix(pan, details.StereoSeparation),
-		Volume:     volume.Volume(1.0),
-		Pos:        0,
-		SamplesLen: details.Samples,
+	data.Volume = 1
+	if details.Buffer != nil {
+		data.PanMatrix = details.Buffer.Pan.Set(details.Panmixer, pan, details.StereoSeparation)
+	} else {
+		data.PanMatrix = details.Panmixer.GetMixingMatrix(pan, details.StereoSeparation)
 	}
 
 	// reflect the sampling position back to the voice

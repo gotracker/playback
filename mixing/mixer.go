@@ -36,10 +36,8 @@ func GetDefaultMixerVolume(numMixedChannels int) volume.Volume {
 	return 1.0 / volume.Volume(numMixedChannels)
 }
 
-// Flatten will to a final saturation mix of all the row's channel data into a single output buffer
-func (m Mixer) Flatten(samplesLen int, row []ChannelData, mixerVolume volume.Volume, sampleFormat sampling.Format) []byte {
-	data := m.NewMixBuffer(samplesLen)
-	formatter := sampling.GetFormatter(sampleFormat)
+func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
+	data.Reset(samplesLen)
 	for _, rdata := range row {
 		for _, cdata := range rdata {
 			if cdata.Flush != nil {
@@ -51,41 +49,25 @@ func (m Mixer) Flatten(samplesLen int, row []ChannelData, mixerVolume volume.Vol
 			}
 		}
 	}
-	return data.ToRenderData(samplesLen, m.Channels, mixerVolume, formatter)
+}
+
+func (m Mixer) Flatten(samplesLen int, row []ChannelData, mixerVolume volume.Volume, sampleFormat sampling.Format) []byte {
+	var data MixBuffer
+	data.Flatten(samplesLen, row)
+	return data.AppendPCM(nil, m.Channels, mixerVolume, sampling.GetFormatter(sampleFormat))
 }
 
 // FlattenToInts runs a flatten on the channel data into separate channel data of int32 variety
 // these int32s still respect the bitsPerSample size
 func (m Mixer) FlattenToInts(channels, samplesLen, bitsPerSample int, row []ChannelData, mixerVolume volume.Volume) [][]int32 {
-	data := m.NewMixBuffer(samplesLen)
-	for _, rdata := range row {
-		for _, cdata := range rdata {
-			if cdata.Flush != nil {
-				cdata.Flush()
-			}
-			if len(cdata.Data) > 0 {
-				volMtx := cdata.PanMatrix.Apply(cdata.Volume)
-				data.Add(cdata.Pos, cdata.Data, volMtx)
-			}
-		}
-	}
+	var data MixBuffer
+	data.Flatten(samplesLen, row)
 	return data.ToIntStream(channels, samplesLen, bitsPerSample, mixerVolume)
 }
 
 // FlattenTo will to a final saturation mix of all the row's channel data into a single output buffer
 func (m Mixer) FlattenTo(resultBuffers [][]byte, channels, samplesLen int, row []ChannelData, mixerVolume volume.Volume, sampleFormat sampling.Format) {
-	data := m.NewMixBuffer(samplesLen)
-	formatter := sampling.GetFormatter(sampleFormat)
-	for _, rdata := range row {
-		for _, cdata := range rdata {
-			if cdata.Flush != nil {
-				cdata.Flush()
-			}
-			if len(cdata.Data) > 0 {
-				volMtx := cdata.PanMatrix.Apply(cdata.Volume)
-				data.Add(cdata.Pos, cdata.Data, volMtx)
-			}
-		}
-	}
-	data.ToRenderDataWithBufs(resultBuffers, samplesLen, mixerVolume, formatter)
+	var data MixBuffer
+	data.Flatten(samplesLen, row)
+	data.ToRenderDataWithBufs(resultBuffers, samplesLen, mixerVolume, sampling.GetFormatter(sampleFormat))
 }

@@ -2,8 +2,10 @@ package machine
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
+	"github.com/gotracker/opl2"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
@@ -27,6 +29,135 @@ func (v *stereoTestVoice) GetSample(sampling.Pos) volume.Matrix {
 func (v *stereoTestVoice) Tick() error {
 	v.ticks++
 	return nil
+}
+
+func premixFixture(silent int) *machine[stubPeriod, stubGV, stubGV, stubGV, stubPan] {
+	engine := &machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{
+		globals:        globals[stubGV]{bpm: 6, tempo: 6, gv: 0.75, mv: 0.5},
+		ms:             &settings.MachineSettings[stubPeriod, stubGV, stubGV, stubGV, stubPan]{PeriodConverter: stubPeriodCalc{}},
+		songData:       stubSongData{},
+		actualOutputs:  make([]render.Channel[stubPeriod], 1),
+		virtualOutputs: make([]render.Channel[stubPeriod], silent),
+	}
+
+	engine.actualOutputs[0].StartVoice(&stereoTestVoice{}, nil)
+	return engine
+}
+
+func BenchmarkPremixBuffers(b *testing.B) {
+	for _, name := range []string{"Voice", "SilentSlots", "OPL2", "FlattenTo", "Flatten", "ReuseVoice", "ReuseSilentSlots", "ReuseOPL2", "ReusePCM"} {
+		b.Run(name, func(b *testing.B) {
+			silent := 0
+			if strings.HasSuffix(name, "SilentSlots") {
+				silent = 8
+			}
+
+			engine := premixFixture(silent)
+			mix := mixing.Mixer{Channels: 2}
+			buffers := [][]byte{make([]byte, 960*4)}
+			var scratch mixing.MixBuffer
+			formatter := sampling.GetFormatter(sampling.Format16BitLESigned)
+			out := sampler.NewSampler(960, 2, 0.75, func(data *output.PremixData) {
+				switch name {
+				case "ReusePCM":
+					scratch.Flatten(data.SamplesLen, data.Data)
+					buffers[0] = scratch.AppendPCM(buffers[0][:0], 2, data.MixerVolume, formatter)
+				case "FlattenTo":
+					mix.FlattenTo(buffers, 2, data.SamplesLen, data.Data, data.MixerVolume, sampling.Format16BitLESigned)
+				case "Flatten":
+					buffers[0] = mix.Flatten(data.SamplesLen, data.Data, data.MixerVolume, sampling.Format16BitLESigned)
+				}
+			})
+			out.ReusePremix = strings.HasPrefix(name, "Reuse")
+			if strings.HasSuffix(name, "OPL2") {
+				engine.hardwareSynths = []hardwareSynth{
+					opl2Synth{
+						gv: func() volume.Volume { return 1 },
+					},
+				}
+			}
+
+			if err := engine.Render(out); err != nil {
+				b.Fatal(err)
+			}
+
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := engine.Render(out); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestPremixReuse(t *testing.T) {
+	for _, channels := range []int{1, 2, 4} {
+		engine := premixFixture(2)
+		engine.hardwareSynths = []hardwareSynth{opl2Synth{chip: opl2.NewChip(48000, false), gv: func() volume.Volume { return 1 }}}
+		engine.rowStringer = stubRowStringer{s: "first"}
+		engine.ticker.current = Position{Order: 2, Row: 3}
+		var current *output.PremixData
+		out := sampler.NewSampler(129, channels, 0.6, func(data *output.PremixData) { current = data })
+		renderTick := func() {
+			if err := engine.Render(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		renderTick()
+		owned := current
+		mix := mixing.Mixer{Channels: channels}
+		want := mix.Flatten(129, owned.Data, owned.MixerVolume, sampling.Format16BitLESigned)
+		out.ReusePremix = true
+		engine.ticker.current.Tick = 1
+		renderTick()
+		if len(current.Data) != 2 || len(current.Data[0]) != 3 || len(current.Data[1]) != 1 || current.Userdata.(*render.RowRender).RowText != nil {
+			t.Fatalf("unexpected stem layout or metadata: %d channels",
+				channels)
+		}
+
+		if got := mix.Flatten(129, current.Data, current.MixerVolume, sampling.Format16BitLESigned); !bytes.Equal(got, want) {
+			t.Fatalf("owned and borrowed PCM differ: %d channels",
+				channels)
+		}
+
+		current.Data[0][1].Data[0].Channels = 1
+		if current.Data[0][2].Data[0].Channels != 0 {
+			t.Fatal("silent stems alias")
+		}
+
+		engine.buffers.slots[3].Hardware[0] = 1234
+		renderTick()
+		if current.Data[0][1].Data[0].Channels != 0 || current.Data[1][0].Data[0].Get(0) != 0 {
+			t.Fatal("stale silent data")
+		}
+
+		initial := cap(current.Data[0][0].Data)
+		out.SampleRate = 2049
+		renderTick()
+		grown := cap(current.Data[0][0].Data)
+		if grown <= initial || len(current.Data[1][0].Data) != 2049 {
+			t.Fatal("expected voice and hardware buffers to grow")
+		}
+
+		out.SampleRate = 129
+		if allocs := testing.AllocsPerRun(50, renderTick); allocs != 0 {
+			t.Fatalf("%d channels: %g allocations per render",
+				channels,
+				allocs)
+		}
+
+		if cap(current.Data[0][0].Data) != grown || len(current.Data[0][0].Data) != 129 || owned.Userdata.(*render.RowRender).RowText == nil || owned == current {
+			t.Fatal("storage or owned metadata did not survive resizing")
+		}
+
+		t.Logf("%d channels: voice capacity %d -> %d -> %d",
+			channels,
+			initial,
+			grown,
+			cap(current.Data[0][0].Data))
+	}
 }
 
 func TestStereoVirtualVoiceAndHardware(t *testing.T) {
@@ -70,8 +201,21 @@ func TestStereoVirtualVoiceAndHardware(t *testing.T) {
 	}
 
 	s.OnGenerate = nil
+	engineRow := stubRowStringer{s: "row"}
+	m.rowStringer = engineRow
+	m.ticker.current = Position{Order: 4, Row: 3}
+	callbacks := 0
+	s.OnStereo = func(row render.RowRender, bus *mixing.StereoMixer) {
+		callbacks++
+		if row.Order != 4 || row.Row != 3 || row.RowText != engineRow || !bytes.Equal(bus.AppendPCM16LE(nil), want) {
+			t.Fatal("direct callback missing metadata or post-master audio")
+		}
+	}
 	if err := m.Render(s); err != nil {
 		t.Fatal(err)
+	}
+	if callbacks != 1 {
+		t.Fatalf("expected one stereo callback, got %d", callbacks)
 	}
 
 	if len(slots) != 2 || slots[0] != 0 || slots[1] != 2 {

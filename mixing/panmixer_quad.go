@@ -13,6 +13,10 @@ var PanMixerQuad PanMixer = &panMixerQuad{}
 type panMixerQuad struct{}
 
 func (p panMixerQuad) GetMixingMatrix(pan panning.Position, stereoSeparation float32) panning.PanMixer {
+	return quadPan(pan)
+}
+
+func quadPan(pan panning.Position) volume.Matrix {
 	pangle := float64(pan.Angle)
 	sf, cf := math.Sincos(pangle)
 	sr, cr := math.Sin(pangle+math.Pi/2.0), math.Cos(pangle-math.Pi/2.0)

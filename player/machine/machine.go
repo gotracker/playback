@@ -142,6 +142,7 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	opl2           *opl2.Chip
 	opl2Enabled    bool
 	hardwareSynths []hardwareSynth
+	buffers        renderBuffers
 
 	rowStringer render.RowStringer
 	// 1:1 with channels
