@@ -103,6 +103,79 @@ func TestRender(t *testing.T) {
 	}
 }
 
+type graphSequence struct{ sequence }
+
+func (src *graphSequence) Tick(out *sampler.Sampler) error {
+	if err := src.sequence.Tick(out); err != nil {
+		return err
+	}
+
+	out.Stereo.ApplyMaster(0.5)
+	return nil
+}
+
+func TestPullBusTail(t *testing.T) {
+	failure := errors.New("source failed")
+	for _, terminal := range []error{song.ErrStopSong, failure} {
+		graph, err := mixing.NewBusGraph([]mixing.Bus{{
+			Kind: mixing.MasterBus, Channels: 2, Effects: []mixing.BusEffect{mixing.Delay(4, 2, 0.5)},
+		}}, 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		src := &graphSequence{sequence{sizes: []int{3}, end: terminal}}
+		out := stereo()
+		out.Stereo.Graph = graph
+		player, err := pull.New(src, out)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ring, err := pull.NewBuffer(player, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := []mixing.StereoFrame{{}, {}, {}}
+		if terminal == song.ErrStopSong {
+			want = append(want, []mixing.StereoFrame{{}, {0.5, -0.5}, {1, -1}, {1.5, -1.5}, {}, {0.25, -0.25}, {0.5, -0.5}, {0.75, -0.75}}...)
+		}
+
+		position := 0
+		for {
+			_, fillErr := ring.Fill(5 - ring.Buffered())
+			if fillErr != nil && fillErr != terminal {
+				t.Fatal(fillErr)
+			}
+
+			var dst [2]mixing.StereoFrame
+			count, readErr := ring.Read(dst[:])
+			for _, frame := range dst[:count] {
+				if position >= len(want) || frame != want[position] {
+					t.Fatalf("unexpected frame %d: %v",
+						position,
+						frame)
+				}
+
+				position++
+			}
+
+			if readErr == terminal {
+				break
+			}
+
+			if readErr != nil || count == 0 {
+				t.Fatal(count, readErr)
+			}
+		}
+
+		if position != len(want) || src.ticks != 2 || player.Frame() != uint64(position) || cap(out.Stereo.Frames) != 3 {
+			t.Fatal(position, src.ticks, player.Frame(), cap(out.Stereo.Frames))
+		}
+	}
+}
+
 func TestNoProgress(t *testing.T) {
 	player := renderer(t, &sequence{sizes: []int{0}})
 	if count, err := player.Render(make([]mixing.StereoFrame, 1)); count != 0 || err != io.ErrNoProgress {

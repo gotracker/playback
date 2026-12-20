@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/song"
 )
 
 var ErrInUse = errors.New("pull: renderer already in use")
@@ -16,13 +17,14 @@ type Ticker interface {
 }
 
 type Renderer struct {
-	source  Ticker
-	output  *sampler.Sampler
-	pending []mixing.StereoFrame
-	owned   atomic.Bool
-	stopped atomic.Bool
-	end     error
-	host    automation
+	source    Ticker
+	output    *sampler.Sampler
+	pending   []mixing.StereoFrame
+	owned     atomic.Bool
+	stopped   atomic.Bool
+	sourceEnd error
+	end       error
+	host      automation
 }
 
 func New(source Ticker, output *sampler.Sampler) (*Renderer, error) {
@@ -56,12 +58,17 @@ func (r *Renderer) render(dst []mixing.StereoFrame) (int, error) {
 	written := 0
 	for written < len(dst) {
 		if len(r.pending) == 0 && r.end == nil {
-			r.end = r.source.Tick(r.output)
-			if r.end == nil {
+			if r.sourceEnd == nil {
+				r.sourceEnd = r.source.Tick(r.output)
+			}
+
+			if r.sourceEnd == nil || (errors.Is(r.sourceEnd, song.ErrStopSong) && r.output.Stereo.Drain()) {
 				r.pending = r.output.Stereo.Frames
 				if len(r.pending) == 0 {
 					r.end = io.ErrNoProgress
 				}
+			} else {
+				r.end = r.sourceEnd
 			}
 		}
 

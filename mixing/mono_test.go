@@ -3,9 +3,11 @@ package mixing_test
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/convolution"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
@@ -133,6 +135,140 @@ func TestPremixDeclinesBeforeRendering(t *testing.T) {
 			stats.Fallbacks,
 			stats.VoiceBlocks.Count(),
 			stats.BufferGrowth)
+	}
+}
+
+func BenchmarkBusGraph(b *testing.B) {
+	const voices, frames = 16, 960
+	response := make([]volume.Volume, 48000)
+	for index := range response {
+		response[index] = volume.Volume(index%17-8) / volume.Volume(index+17)
+	}
+
+	for _, test := range []struct {
+		name    string
+		effects []mixing.BusEffect
+	}{
+		{"Direct", nil},
+		{"FanOut", nil},
+		{"DelayRoom", []mixing.BusEffect{mixing.Delay(2400, 3, 0.5), mixing.Reverb(48000, time.Second)}},
+		{"Convolution", []mixing.BusEffect{convolution.New(response)}},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			bus := mixing.StereoMixer{Frames: make([]mixing.StereoFrame, 0, frames)}
+			if test.name != "Direct" {
+				identity := mixing.BusMatrix{{1}, {0, 1}}
+				graph, err := mixing.NewBusGraph([]mixing.Bus{
+					{Kind: mixing.MasterBus, Channels: 2},
+					{Kind: mixing.AuxiliaryBus, Channels: 2, Effects: test.effects, Sends: []mixing.BusSend{{To: 0, Matrix: identity}}},
+				}, frames)
+				if err != nil {
+					b.Fatal(err)
+				}
+
+				slots := make(map[int][]mixing.BusSend, voices)
+				for slot := range voices {
+					slots[slot] = []mixing.BusSend{
+						{To: 0, Matrix: identity},
+						{To: 1, Matrix: mixing.BusMatrix{{0.25}, {0, 0.25}}},
+					}
+				}
+
+				plan, err := graph.PrepareSources(mixing.SourceRoutes{Slots: slots})
+				if err != nil || graph.SetSources(plan) != nil {
+					b.Fatal("source preparation failed", err)
+				}
+
+				bus.Graph = graph
+			}
+
+			var sources [voices]stereoTestSource
+			var outputs [voices]render.Channel[period.Amiga]
+			var positions [voices]sampling.Pos
+			for slot := range sources {
+				sources[slot] = stereoTestSource{insert: filter.NewAmigaLPF(48000), channels: 2}
+				outputs[slot].GlobalVolume = 0.53
+			}
+
+			renderTick := func() {
+				bus.Begin(frames, 0.5)
+				for slot := range sources {
+					positions[slot] = bus.MixVoice(slot, panning.CenterAhead, &sources[slot], &outputs[slot], positions[slot], .227)
+				}
+
+				bus.ApplyMaster(1.0 / voices)
+			}
+
+			renderTick()
+			b.ReportAllocs()
+			for b.Loop() {
+				renderTick()
+			}
+		})
+	}
+}
+
+func TestBusBlockSends(t *testing.T) {
+	identity := mixing.BusMatrix{{1}, {0, 1}}
+	graph, err := mixing.NewBusGraph([]mixing.Bus{
+		{Kind: mixing.MasterBus, Channels: 2},
+		{Kind: mixing.AuxiliaryBus, Channels: 2, Sends: []mixing.BusSend{
+			{To: 0, Matrix: mixing.BusMatrix{{0.5}, {0, 0.5}}}},
+		},
+	}, 129)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dry := mixing.BusSend{To: 0, Matrix: identity}
+	wet := mixing.BusSend{To: 1, Matrix: identity}
+	voice := &stereoTestSource{insert: filter.NewAmigaLPF(48000), channels: 2}
+	ref := &stereoTestSource{insert: voice.insert.Clone(), channels: 2}
+	out := &render.Channel[period.Amiga]{GlobalVolume: 0.53, PluginFilter: filter.NewAmigaLPF(48000)}
+	refOut := &render.Channel[period.Amiga]{GlobalVolume: out.GlobalVolume, PluginFilter: out.PluginFilter.Clone()}
+	bus := mixing.StereoMixer{Graph: graph}
+	scalar := mixing.StereoMixer{DisableBlockVoices: true}
+	pos := sampling.Pos{Frac: 0.25}
+	for tick, sends := range [][]mixing.BusSend{{dry, wet}, {wet}, nil, {dry}} {
+		plan, err := graph.PrepareSources(mixing.SourceRoutes{Slots: map[int][]mixing.BusSend{0: sends}})
+		if err != nil || graph.SetSources(plan) != nil {
+			t.Fatal("could not set sends", err)
+		}
+
+		bus.Begin(129, 0.5)
+		scalar.Begin(129, 0.5)
+		voice.blocks = 0
+		got := bus.MixVoice(0, panning.CenterAhead, voice, out, pos, 0.227)
+		pos = scalar.MixVoice(0, panning.CenterAhead, ref, refOut, pos, 0.227)
+		bus.ApplyMaster(1)
+		if got != pos || voice.blocks != 2 {
+			t.Fatalf("tick %d: got %d blocks, cursor %v vs %v",
+				tick,
+				voice.blocks,
+				got,
+				pos)
+		}
+
+		for index, sample := range scalar.Frames {
+			var want mixing.StereoFrame
+			for _, send := range sends {
+				for channel := range sample {
+					if send.To == 0 {
+						want[channel] += sample[channel]
+					} else {
+						want[channel] += sample[channel] * 0.5
+					}
+				}
+			}
+
+			if bus.Frames[index] != want {
+				t.Fatalf("tick %d frame %d: got %v, want %v",
+					tick,
+					index,
+					bus.Frames[index],
+					want)
+			}
+		}
 	}
 }
 

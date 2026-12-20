@@ -94,6 +94,73 @@ func BenchmarkPullCallbacks(b *testing.B) {
 	}
 }
 
+func TestInstrumentBuses(t *testing.T) {
+	work := itWorkload{channels: 8, speed: 4, noteRows: 2, envelopes: true, retrigger: true}
+	baseline, player := work.player(t), work.player(t)
+	ref, out := pullOutput(8000), pullOutput(8000)
+	identity := mixing.BusMatrix{{1}, {0, 1}}
+	graph, err := mixing.NewBusGraph([]mixing.Bus{
+		{Kind: mixing.InstrumentBus, Channels: 2, Sends: []mixing.BusSend{{To: 1, Matrix: identity}}},
+		{Kind: mixing.MasterBus, Channels: 2},
+	}, 160)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var plans [2]*mixing.SourcePlan
+	for mode, matrix := range []mixing.BusMatrix{identity, {{0, 1}, {1}}} {
+		routes := mixing.SourceRoutes{Instruments: make(map[int][]mixing.BusSend)}
+		for instrument := range 4 * work.channels {
+			routes.Instruments[instrument+1] = []mixing.BusSend{{To: 0, Matrix: matrix}}
+		}
+
+		plans[mode], err = graph.PrepareSources(routes)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var stats mixing.Telemetry
+	out.Stereo.Telemetry = &stats
+	out.Stereo.Graph = graph
+	ref.Stereo.DisableBlockVoices = true
+	for tick := range 256 {
+		if err := graph.SetSources(plans[tick%2]); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := baseline.Tick(ref); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(out.Stereo.Frames) != len(ref.Stereo.Frames) {
+			t.Fatal("different tick lengths")
+		}
+
+		for index, want := range ref.Stereo.Frames {
+			if tick%2 != 0 {
+				want[0], want[1] = want[1], want[0]
+			}
+
+			if got := out.Stereo.Frames[index]; got != want {
+				t.Fatalf("tick %d frame %d: got %v, want %v",
+					tick,
+					index,
+					got,
+					want)
+			}
+		}
+	}
+
+	if stats.VoiceSteals == 0 || stats.VoiceBlocks.Count() == 0 || !errors.Is(player.Tick(out), song.ErrStopSong) {
+		t.Fatal("expected active past-note replacement, block rendering and song end")
+	}
+}
+
 func TestPullPlayback(t *testing.T) {
 	for _, fixture := range []struct {
 		name string

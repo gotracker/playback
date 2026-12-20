@@ -105,6 +105,15 @@ func (inst Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) GetID() ID {
 	return inst.Static.ID
 }
 
+func (inst *Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) InstrumentNumber() int {
+	if inst == nil || inst.Static.ID == nil {
+		return 0
+	}
+
+	index, _ := inst.Static.ID.GetIndexAndSample()
+	return index + 1
+}
+
 // GetSemitoneShift returns the amount of semitones worth of shift to play the instrument at
 func (inst Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) GetSemitoneShift() int8 {
 	return inst.Static.RelativeNoteNumber
