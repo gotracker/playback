@@ -1,0 +1,185 @@
+package mixing
+
+import (
+	"errors"
+	"math"
+	"sync"
+
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
+)
+
+type VoiceJob struct {
+	Slot   int
+	Source sampling.SampleStream
+	Filter SampleFilter
+	Pos    sampling.Pos
+	Step   float32
+	Pan    panning.Position
+	Stem   MixBuffer
+}
+
+type VoiceWorkers struct {
+	workers   []voiceWorker
+	jobs      []VoiceJob
+	frames    []StereoFrame
+	maxFrames int
+	ready     sync.WaitGroup
+	stopped   sync.WaitGroup
+}
+
+type voiceWorker struct {
+	start  chan []VoiceJob
+	frames []StereoFrame
+	stereo StereoMixer
+	premix Mixer
+	center panning.PanMixer
+	stats  Telemetry
+}
+
+func NewVoiceWorkers(count, maxVoices, maxFrames int) (*VoiceWorkers, error) {
+	if count < 1 || count > maxVoices || maxFrames < 1 || maxVoices > math.MaxInt/8/maxFrames {
+		return nil, errors.New("invalid voice worker count or capacity")
+	}
+
+	pool := &VoiceWorkers{
+		workers:   make([]voiceWorker, count),
+		jobs:      make([]VoiceJob, maxVoices),
+		frames:    make([]StereoFrame, maxVoices*maxFrames),
+		maxFrames: maxFrames,
+	}
+
+	pool.stopped.Add(count - 1)
+	for index := range pool.workers {
+		worker := &pool.workers[index]
+		worker.stereo.multi = make(blockBuffer, 4)
+		worker.premix.scratch = &mixerScratch{multi: worker.stereo.multi}
+		if index < count-1 {
+			worker.start = make(chan []VoiceJob, 1)
+			go worker.run(pool)
+		}
+	}
+
+	return pool, nil
+}
+
+func (pool *VoiceWorkers) Close() {
+	for index := range pool.workers {
+		if start := pool.workers[index].start; start != nil {
+			close(start)
+		}
+	}
+
+	pool.stopped.Wait()
+	pool.workers, pool.jobs, pool.frames = nil, nil, nil
+}
+
+func (pool *VoiceWorkers) Jobs(frames int) []VoiceJob {
+	if pool == nil || frames <= 0 || frames > pool.maxFrames {
+		return nil
+	}
+
+	return pool.jobs
+}
+
+func (worker *voiceWorker) run(pool *VoiceWorkers) {
+	defer pool.stopped.Done()
+	for jobs := range worker.start {
+		worker.render(jobs)
+		pool.ready.Done()
+	}
+}
+
+func (worker *voiceWorker) render(jobs []VoiceJob) {
+	size := len(worker.frames) / len(jobs)
+	for index := range jobs {
+		job := &jobs[index]
+		if worker.frames == nil {
+			job.Pos = worker.premix.MixVoice(job.Stem, worker.center, job.Source, job.Filter, job.Pos, job.Step)
+			continue
+		}
+
+		end := (index + 1) * size
+		worker.stereo.Frames = worker.frames[index*size : end : end]
+		clear(worker.stereo.Frames)
+		job.Pos = worker.stereo.MixVoice(job.Slot, job.Pan, job.Source, job.Filter, job.Pos, job.Step)
+	}
+
+	worker.center = nil
+}
+
+func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, center panning.PanMixer) {
+	if count == 0 {
+		return
+	}
+
+	var stats *Telemetry
+	if stereo != nil {
+		stats = stereo.Telemetry
+	} else {
+		stats = premix.Telemetry
+	}
+
+	active := min(count, len(pool.workers))
+	pool.ready.Add(active - 1)
+	for index := range active {
+		worker := &pool.workers[index]
+		first, end := index*count/active, (index+1)*count/active
+		var local *Telemetry
+		if stats != nil {
+			worker.stats.VoiceBlocks.count = 0
+			worker.stats.Fallbacks = FallbackCounts{}
+			local = &worker.stats
+		}
+
+		if stereo != nil {
+			size := len(stereo.Frames)
+			worker.frames = pool.frames[first*size : end*size : end*size]
+			worker.stereo.center, worker.stereo.width = stereo.center, stereo.width
+			worker.stereo.Telemetry = local
+		} else {
+			worker.frames = nil
+			worker.premix.Channels = premix.Channels
+			worker.premix.Telemetry = local
+			worker.center = center
+		}
+
+		jobs := pool.jobs[first:end:end]
+		if index == active-1 {
+			worker.render(jobs)
+		} else {
+			worker.start <- jobs
+		}
+	}
+
+	pool.ready.Wait()
+
+	if stats != nil {
+		stats.WorkerVoices += uint64(count)
+		for index := range active {
+			local := &pool.workers[index].stats
+			stats.VoiceBlocks.appendTimes(&local.VoiceBlocks)
+			for reason, fallbacks := range local.Fallbacks {
+				stats.Fallbacks[reason] += fallbacks
+			}
+		}
+	}
+
+	if stereo != nil {
+		size := len(stereo.Frames)
+		for index, job := range pool.jobs[:count] {
+			frames := pool.frames[index*size : (index+1)*size]
+			if graph := stereo.Graph; graph != nil && graph.sources != nil {
+				if taps, ok := graph.sources.lookup(job.Slot, job.Source); ok {
+					graph.sendVoice(taps, frames)
+					continue
+				}
+			}
+
+			for frame, sample := range frames {
+				stereo.Frames[frame][0] += sample[0]
+				stereo.Frames[frame][1] += sample[1]
+			}
+		}
+	}
+}

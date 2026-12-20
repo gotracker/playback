@@ -5,6 +5,7 @@ import (
 
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/panning"
 )
 
 type Details struct {
@@ -22,6 +23,18 @@ type Buffer struct {
 	Data     mixing.Data
 	Pan      mixing.PanBuffer
 	Hardware []int32
+}
+
+func (d Details) PrepareVoiceData(pan panning.Position) *mixing.Data {
+	data := d.PrepareData()
+	data.Volume = 1
+	if d.Buffer != nil {
+		data.PanMatrix = d.Buffer.Pan.Set(d.Panmixer, pan, d.StereoSeparation)
+	} else {
+		data.PanMatrix = d.Panmixer.GetMixingMatrix(pan, d.StereoSeparation)
+	}
+
+	return data
 }
 
 func (d Details) PrepareData() *mixing.Data {

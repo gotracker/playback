@@ -145,6 +145,7 @@ type renderFrame struct {
 	details        mixer.Details
 	centerAheadPan panning.PanMixer
 	stereo         *mixing.StereoMixer
+	workers        *mixing.VoiceWorkers
 }
 
 func (frame *renderFrame) silentData() mixing.Data {
@@ -167,7 +168,8 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 
 	samples := int(float64(s.SampleRate) * tickDuration.Seconds())
 	frame := renderFrame{
-		stereo: s.Stereo,
+		stereo:  s.Stereo,
+		workers: s.Workers,
 		premix: output.PremixData{
 			SamplesLen:  samples,
 			MixerVolume: m.gv.ToVolume() * m.mv,
@@ -236,6 +238,81 @@ func countVoice(counts *mixing.VoiceCounts, current voice.Voice, past, virtual b
 	}
 }
 
+func (frame *renderFrame) workerJobs() []mixing.VoiceJob {
+	if frame.workers == nil || frame.draining {
+		return nil
+	}
+
+	if frame.stereo != nil {
+		if frame.stereo.DisableBlockVoices || frame.stereo.Route != nil {
+			return nil
+		}
+	} else if frame.details.Mix.DisableBlockVoices {
+		return nil
+	}
+
+	return frame.workers.Jobs(frame.details.Samples)
+}
+
+type voiceBatch[TPeriod Period] struct {
+	jobs   []mixing.VoiceJob
+	queued int
+}
+
+func (batch *voiceBatch[TPeriod]) flush(frame *renderFrame) error {
+	if batch.queued == 0 {
+		return nil
+	}
+
+	frame.workers.Render(batch.queued, frame.stereo, frame.details.Mix, frame.centerAheadPan)
+	var firstErr error
+	for _, job := range batch.jobs[:batch.queued] {
+		source := job.Source.(voice.RenderSampler[TPeriod])
+		if err := source.SetPos(job.Pos); err != nil && firstErr == nil {
+			firstErr = err
+		}
+
+		source.Tick()
+	}
+
+	clear(batch.jobs[:batch.queued])
+	batch.queued = 0
+	return firstErr
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queueVoice(batch *voiceBatch[TPeriod], frame *renderFrame, slot int, mixData []mixing.Data) (bool, error) {
+	channel := m.voiceChannel(slot)
+	source := channel.ParallelSource()
+	if source == nil {
+		return false, nil
+	}
+
+	pos, step, err := voice.PrepareSample(source, m.ms.PeriodConverter, frame.details)
+	if err != nil {
+		prior := batch.flush(frame)
+		source.Tick()
+		if prior != nil {
+			return false, prior
+		}
+
+		return false, err
+	}
+
+	job := &batch.jobs[batch.queued]
+	*job = mixing.VoiceJob{Slot: slot, Source: source, Filter: channel, Pos: pos, Step: step, Pan: source.GetFinalPan()}
+	if frame.stereo == nil {
+		mixData[slot] = *frame.details.PrepareVoiceData(job.Pan)
+		job.Stem = mixData[slot].Data
+	}
+
+	batch.queued++
+	if batch.queued == len(batch.jobs) {
+		return true, batch.flush(frame)
+	}
+
+	return true, nil
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderVoices(frame renderFrame) ([]mixing.Data, error) {
 	var mixData []mixing.Data
 	actual := len(m.actualOutputs)
@@ -252,6 +329,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		m.selectVoices(frame)
 	}
 
+	var batch voiceBatch[TPeriod]
+	if m.us.Tracer == nil {
+		batch.jobs = frame.workerJobs()
+	}
+
 	remaining := 0
 	for slot := range total {
 		rc := m.voiceChannel(slot)
@@ -265,6 +347,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		stats := frame.details.Telemetry
 		if frame.draining || v == nil || v.IsDone() {
 			if rc.TailFrames() > 0 {
+				if err := batch.flush(&frame); err != nil {
+					return nil, err
+				}
+
 				if stats != nil {
 					stats.Voices.Draining++
 				}
@@ -286,6 +372,21 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 			rc.GlobalVolume = m.gv.ToVolume()
 			if slot < actual {
 				v.DumpState(index.Channel(slot), m.us.Tracer)
+			}
+
+			if len(batch.jobs) > 0 && !virtual {
+				queued, err := m.queueVoice(&batch, &frame, slot, mixData)
+				if err != nil {
+					return nil, err
+				}
+
+				if queued {
+					continue
+				}
+			}
+
+			if err := batch.flush(&frame); err != nil {
+				return nil, err
 			}
 
 			var err error
@@ -313,6 +414,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		} else {
 			mixData[slot] = *data
 		}
+	}
+
+	if err := batch.flush(&frame); err != nil {
+		return nil, err
 	}
 
 	if remaining > 0 {

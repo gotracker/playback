@@ -27,6 +27,11 @@ func (v *xmVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
 	return v.voicer.GetNumChannels(), v.voiceFilter
 }
 
+func (v *xmVoice[TPeriod]) CanRenderParallel() bool {
+	source, ok := v.voicer.(mixing.BlockSource)
+	return ok && source.BlockChannels() > 0
+}
+
 func (v *xmVoice[TPeriod]) CanSkipSamples() bool {
 	source, ok := v.voicer.(interface{ CanSkipSamples() bool })
 	return ok && source.CanSkipSamples()

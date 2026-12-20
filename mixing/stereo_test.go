@@ -22,6 +22,30 @@ func (s *testStream) ApplyFilter(x volume.Matrix) volume.Matrix {
 	return x
 }
 
+func TestVoiceWorkersIncludeCaller(t *testing.T) {
+	for _, count := range []int{1, 2, 4} {
+		pool, err := NewVoiceWorkers(count, 4, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(pool.Close)
+		background := 0
+		for index := range pool.workers {
+			if pool.workers[index].start != nil {
+				background++
+			}
+		}
+
+		if len(pool.workers) != count || background != count-1 {
+			t.Fatalf("width %d: got %d renderers and %d background workers",
+				count,
+				len(pool.workers),
+				background)
+		}
+	}
+}
+
 func TestStereoMatchesPanStages(t *testing.T) {
 	pans := []panning.Position{
 		panning.CenterAhead, panning.SurroundPosition,

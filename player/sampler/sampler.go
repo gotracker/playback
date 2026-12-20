@@ -27,7 +27,8 @@ type Sampler struct {
 
 	// Stereo opts into direct, built-in stereo mixing. Set OnGenerate to nil
 	// and consume Stereo.Frames before the next Render on this sampler.
-	Stereo *mixing.StereoMixer
+	Stereo  *mixing.StereoMixer
+	Workers *mixing.VoiceWorkers
 
 	mixer mixing.Mixer
 }

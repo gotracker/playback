@@ -1,7 +1,9 @@
 package machine
 
 import (
+	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/gotracker/playback/filter"
@@ -396,6 +398,155 @@ func TestVoiceTailLayout(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+type workerVoice struct {
+	tailLayoutVoice
+	slot  int
+	order *[]int
+}
+
+func (current *workerVoice) CanRenderParallel() bool { return current.source.BlockChannels() > 0 }
+
+func (current *workerVoice) VirtualSample() (int, filter.Filter) {
+	return current.source.GetNumChannels(), nil
+}
+
+func (current *workerVoice) Tick() error {
+	*current.order = append(*current.order, current.slot)
+	return nil
+}
+
+func TestWorkerError(t *testing.T) {
+	for _, config := range [][3]int{{0, 1, 1}, {2, 1, 1}, {1, 1, 0}, {1, math.MaxInt, 2}} {
+		if pool, err := mixing.NewVoiceWorkers(config[0], config[1], config[2]); err == nil {
+			pool.Close()
+			t.Fatal("invalid worker settings accepted", config)
+		}
+	}
+
+	pool, err := mixing.NewVoiceWorkers(2, 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer pool.Close()
+	engine := premixFixture(2)
+	var order []int
+	var voices [3]workerVoice
+	for slot := range voices {
+		current := &voices[slot]
+		current.slot, current.order = slot, &order
+		current.source.Setup(component.SamplerSettings[stubPeriod, stubGV, stubGV]{
+			Sample:    pcm.NewSample([]byte{1, 2, 3, 4}, 4, 1, pcm.SampleDataFormat8BitSigned),
+			MixVolume: 1,
+		})
+		engine.voiceChannel(slot).StartVoice(current, nil)
+	}
+
+	out := sampler.NewSampler(4, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{Telemetry: &mixing.Telemetry{}}
+	out.Workers = pool
+	voices[1].err = errors.New("invalid period")
+	if err := engine.Render(out); err != voices[1].err || !slices.Equal(order, []int{0, 1}) || out.Stereo.Telemetry.WorkerVoices != 1 {
+		t.Fatal("failed tick did not stop at the first error", err, order)
+	}
+
+	order = order[:0]
+	voices[1].err = nil
+	if err := engine.Render(out); err != nil || !slices.Equal(order, []int{0, 1, 2}) || out.Stereo.Telemetry.WorkerVoices != 4 {
+		t.Fatal("pool did not recover after the error", err, order)
+	}
+}
+
+func TestWorkerReuse(t *testing.T) {
+	pool, err := mixing.NewVoiceWorkers(2, 3, 129)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer pool.Close()
+	engine := premixFixture(5)
+	engine.ms.PeriodConverter = budgetPeriod{}
+	order := make([]int, 0, engine.VoiceSlots())
+	for slot, channels := range []int{1, 2, 4, 1, 2, 4} {
+		current := &workerVoice{slot: slot, order: &order}
+		current.source.Setup(component.SamplerSettings[stubPeriod, stubGV, stubGV]{
+			Sample:    pcm.NewSample([]byte{1, 2, 3, 4}, 4/channels, channels, pcm.SampleDataFormat8BitSigned),
+			MixVolume: 1,
+		})
+		engine.voiceChannel(slot).StartVoice(current, nil)
+	}
+
+	var stats mixing.Telemetry
+	out := sampler.NewSampler(129, 2, 0.5, nil)
+	out.Workers = pool
+	out.ReusePremix = true
+	out.Mixer().Telemetry = &stats
+	renderTick := func() {
+		order = order[:0]
+		if err := engine.Render(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(order, []int{0, 1, 2, 3, 4, 5}) {
+			t.Fatal("tick order changed", order)
+		}
+	}
+
+	for _, direct := range []bool{false, true} {
+		if direct {
+			out.Stereo = &mixing.StereoMixer{Telemetry: &stats}
+		}
+
+		renderTick()
+		before := stats.WorkerVoices
+		if allocs := testing.AllocsPerRun(100, renderTick); allocs != 0 {
+			t.Fatalf("direct=%v: %g allocations per warmed render",
+				direct,
+				allocs)
+		}
+
+		if stats.WorkerVoices-before != 101*6 {
+			t.Fatal("expected six parallel jobs per tick including warm-up")
+		}
+	}
+
+	shared := filter.NewAmigaLPF(129)
+	engine.voiceChannel(1).OutputFilter = shared
+	engine.voiceChannel(4).PluginFilter = shared
+	hardware := &stubHardwareSynth{}
+	engine.hardwareSynths = []hardwareSynth{hardware}
+	before := stats.WorkerVoices
+	renderTick()
+	if stats.WorkerVoices-before != 4 || hardware.called != 1 {
+		t.Fatal("shared filters or hardware reached workers")
+	}
+
+	before = stats.WorkerVoices
+	out.Stereo.DisableBlockVoices = true
+	renderTick()
+	out.Stereo.DisableBlockVoices = false
+	out.SampleRate = 130
+	renderTick()
+	out.SampleRate = 129
+	var routes []int
+	out.Stereo.Route = func(slot int, matrix mixing.StereoMatrix) mixing.StereoMatrix {
+		routes = append(routes, slot)
+		return matrix
+	}
+
+	renderTick()
+	if !slices.Equal(routes, order) {
+		t.Fatal("route callback order changed", routes)
+	}
+
+	out.Stereo.Route = nil
+	pool.Close()
+	renderTick()
+	if stats.WorkerVoices != before || hardware.called != 5 {
+		t.Fatal("expected serial fallback and one hardware call per tick")
 	}
 }
 
