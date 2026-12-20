@@ -40,6 +40,103 @@ s.Stereo.Route = func(slot int, a mixing.StereoMatrix) mixing.StereoMatrix {
 }
 ```
 
+## Pull rendering
+
+Use `github.com/gotracker/playback/player/pull` when the caller chooses the
+frame count. The existing `Tick`, `Advance` and `Render` APIs are unchanged.
+Give `pull.New` exclusive use of the player and a direct stereo sampler with
+positive sample rate and nil `OnGenerate` and `OnStereo`. Do not separately
+tick the player, mutate the sampler, or use its scratch as the destination.
+
+```go
+s := sampler.NewSampler(48000, 2, 1, nil)
+s.Stereo = &mixing.StereoMixer{Frames: make([]mixing.StereoFrame, 0, 2048)}
+renderer, err := pull.New(player, s)
+if err != nil {
+    return err
+}
+dst := make([]mixing.StereoFrame, 512)
+n, err := renderer.Render(dst)
+```
+
+`Render` fills any length of caller-owned stereo frames synchronously. It
+caches the unread portion of one mastered tick and does not start the next
+tick until needed. A zero-length request does nothing. The player can be
+ahead of the output cursor within a tick. Effects, envelopes and hardware
+still advance once per tracker tick. Rendering a fresh tick can allocate or
+take longer than a short device deadline.
+
+Use `dst[:n]` even on error. A short result has a silent suffix. The original
+`song.ErrStopSong` or source error is retained; a successful tick producing
+no frames stops with `io.ErrNoProgress`. If a request ends exactly at the
+song boundary, the next nonempty request discovers the stop.
+
+### Device callbacks
+
+For a nonblocking device reader, give the renderer to a ring **instead** of
+calling `Render`. The host owns scheduling; the package starts no goroutines.
+
+```go
+const capacity = 4096
+ring, err := pull.NewBuffer(renderer, capacity)
+if err != nil {
+    return err
+}
+produced, fillErr := ring.Fill(2048)
+```
+
+- One producer calls `Fill(frames)`, including the initial prefill. It may
+  request up to `capacity - ring.Buffered()` frames. A negative or oversized
+  request returns `pull.ErrOverflow` without consuming audio. The ring never
+  overwrites unread frames. A second ring, direct render after transfer, or
+  overlapping producer call returns `pull.ErrInUse`.
+- One device consumer calls `n, err := ring.Read(dst)`. It only copies already
+  published frames and clears any shortfall. `pull.ErrUnderrun` means the
+  missing suffix was silenced without consuming future audio. Resume filling;
+  neither the song nor the automation clock advances for the inserted silence.
+- `Fill` publishes any valid prefix even on error. Stop producing on a source
+  error, but continue reading until the consumer receives the terminal error
+  after draining the last frames. Both counts are in stereo frames, not bytes.
+  The producer publishes the count and terminal flag together.
+- Size the ring for the largest callback and expected scheduling delay. Lead
+  in seconds is `ring.Buffered() / sampleRate` using floating-point division.
+  At 48 kHz, 2,048 queued frames add 42.67 ms before device latency. More lead
+  tolerates longer producer stalls but delays live changes.
+
+### Host automation
+
+`Schedule` and `Frame` may be called concurrently with playback. A command
+uses an absolute zero-based output frame, not a tick or a device timestamp.
+For example, queue a 5 ms fade starting at frame 24,000 before rendering at
+48 kHz:
+
+```go
+err := renderer.Schedule(pull.Command{
+    Frame: 24000, Parameter: pull.Gain, Value: 0, RampFrames: 240,
+})
+```
+
+`Gain` is a nonnegative linear multiplier (default 1). `Balance` ranges from
+-1 (left only) through 0 (unchanged) to 1 (right only), attenuating the
+opposite side. Nonfinite values, unknown parameters and out-of-range values
+return `pull.ErrInvalidCommand`. Zero ramp frames means an immediate change.
+Otherwise the first step is on the command frame and the last of the requested
+frames reaches the target. A new ramp starts from the current value of that
+parameter. These controls run after tracker master gain and never smooth
+tracker events.
+
+The preallocated queue accepts up to `pull.CommandCapacity` (64) outstanding
+commands, including future events. A full queue rejects the new command with
+`pull.ErrQueueFull`. Commands run in frame order, then submission order for
+ties. After a terminal error, scheduling returns that error.
+
+`renderer.Frame()` counts frames rendered for the host, including queued
+audio. The owner checks incoming commands before each chunk of at most
+`pull.BlockFrames` (128) frames and splits at scheduled commands, tick ends
+and request ends. Schedule ahead for exact timing. A late command, including
+one submitted during an already running chunk, takes effect at the next
+available boundary; it cannot change previously rendered audio.
+
 ## How it works
 
 For V stereo pairs the complete routing matrix is 2 by 2V. Process it as V
@@ -360,6 +457,9 @@ song construction, PCM conversion and device I/O. One pattern is 256 ticks.
 ```sh
 export CGO_ENABLED=0
 go test ./...
+go test ./player/pull ./internal/examples/fileload -run '^Test(CommandLatency|PullPlayback)$' -count=1 -v
+go test ./internal/examples/fileload -run '^$' -bench '^BenchmarkPullCallbacks$' -benchtime=1024x -benchmem
+go test ./player/pull -run '^$' -bench '^BenchmarkBufferedRead$' -benchtime=500000x -benchmem
 GOTRACKER_TEST_FULL_MOD=1 go test ./internal/examples/fileload -run '^TestMODStereo$' -count=1 -v
 GOTRACKER_TEST_FULL_CORPUS=1 go test ./internal/examples/fileload -run '^Test(StereoCorpus|ITStereoStress)$' -count=1 -v
 go test ./internal/examples/fileload -run '^$' -bench '^BenchmarkITStress$' -benchtime=256x -benchmem -count=1

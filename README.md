@@ -33,6 +33,8 @@ Not well, but it's good enough to play some moderately complex stuff.
 
 Take a look at a few examples provided in the [internal/examples](internal/examples) folder. They will be able to show a start-to-finish example of the player, final stage mixing, and format conversion code in action.
 
+For caller-owned stereo buffers, device callbacks and sample-timed gain or balance changes, see [pull rendering](mixing/STEREO.md#pull-rendering).
+
 ## Bugs
 
 ### Known bugs
