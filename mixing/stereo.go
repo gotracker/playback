@@ -99,7 +99,7 @@ func (m *StereoMixer) MixVoice(slot int, pan panning.Position, src sampling.Samp
 			clear(m.Frames)
 			next := m.mixVoice(a, src, filter, pos, step)
 			m.Frames = direct
-			graph.sendVoice(taps)
+			graph.sendVoice(taps, graph.scratch)
 			return next
 		}
 	}

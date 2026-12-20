@@ -33,6 +33,7 @@ type VoiceCounts struct {
 type Telemetry struct {
 	Voices       VoiceCounts
 	VoiceSteals  uint64
+	WorkerVoices uint64
 	BufferGrowth uint64
 	Underruns    uint64
 	Fallbacks    FallbackCounts
@@ -55,6 +56,15 @@ func (times *BlockTimes) Record(elapsed time.Duration) {
 }
 
 func (times *BlockTimes) Count() uint64 { return times.count }
+
+func (times *BlockTimes) appendTimes(other *BlockTimes) {
+	capacity := uint64(len(other.samples))
+	skip := other.count - min(other.count, capacity)
+	times.count += skip
+	for index := skip; index < other.count; index++ {
+		times.Record(other.samples[index%capacity])
+	}
+}
 
 func (times BlockTimes) Summary() TimingSummary {
 	size := int(min(times.count, uint64(len(times.samples))))

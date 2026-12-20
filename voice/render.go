@@ -3,6 +3,7 @@ package voice
 import (
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice/mixer"
 )
@@ -21,6 +22,25 @@ func RenderStereoAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPe
 func AdvanceAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod], details mixer.Details) error {
 	_, err := renderAndTick(in, pc, nil, details, nil, nil, 0, true)
 	return err
+}
+
+func PrepareSample[TPeriod Period](source RenderSampler[TPeriod], pc period.PeriodConverter[TPeriod], details mixer.Details) (sampling.Pos, float32, error) {
+	pos, err := source.GetPos()
+	if err != nil {
+		return pos, 0, err
+	}
+
+	pitch, err := source.GetFinalPeriod()
+	if err != nil {
+		return pos, 0, err
+	}
+
+	if err := source.SetPlaybackRate(details.SampleRate); err != nil {
+		return pos, 0, err
+	}
+
+	step := float32(pc.GetSamplerAdd(pitch, source.GetSampleRate(), details.SampleRate))
+	return pos, step, nil
 }
 
 func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
@@ -48,21 +68,11 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 		}
 	}
 
-	pos, err := rs.GetPos()
+	pos, samplerAdd, err := PrepareSample(rs, pc, details)
 	if err != nil {
 		return nil, err
 	}
 
-	p, err := rs.GetFinalPeriod()
-	if err != nil {
-		return nil, err
-	}
-
-	if err := in.SetPlaybackRate(details.SampleRate); err != nil {
-		return nil, err
-	}
-
-	samplerAdd := float32(pc.GetSamplerAdd(p, rs.GetSampleRate(), details.SampleRate))
 	if virtual {
 		for range details.Samples {
 			pos.Add(samplerAdd)
@@ -77,22 +87,8 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 		return nil, rs.SetPos(next)
 	}
 
-	data := details.PrepareData()
-	next, mixed := details.Mix.MixBlocks(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
-	if !mixed {
-		for idx := range data.Data {
-			sample := out.ApplyFilter(rs.GetSample(next)).Apply(1)
-			data.Data[idx].Accumulate(centerAheadPan.ApplyToMatrix(sample))
-			next.Add(samplerAdd)
-		}
-	}
-
-	data.Volume = 1
-	if details.Buffer != nil {
-		data.PanMatrix = details.Buffer.Pan.Set(details.Panmixer, pan, details.StereoSeparation)
-	} else {
-		data.PanMatrix = details.Panmixer.GetMixingMatrix(pan, details.StereoSeparation)
-	}
+	data := details.PrepareVoiceData(pan)
+	next := details.Mix.MixVoice(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
 
 	// reflect the sampling position back to the voice
 	if err := rs.SetPos(next); err != nil {

@@ -381,10 +381,10 @@ func (graph *BusGraph) begin(size int, stats *Telemetry) {
 	}
 }
 
-func (graph *BusGraph) sendVoice(taps []busTap) {
+func (graph *BusGraph) sendVoice(taps []busTap, frames []StereoFrame) {
 	for _, tap := range taps {
 		dst := graph.nodes[tap.to].frames
-		for index, sample := range graph.scratch {
+		for index, sample := range frames {
 			dst[index][tap.output] += sample[tap.input] * tap.gain
 		}
 	}

@@ -288,6 +288,57 @@ same sampler until it returns false, checking the error each time. Each true
 result delivers a block through `OnGenerate`, with the last master gain, no
 row metadata or hardware work, and a possibly shorter final block.
 
+## Parallel rendering
+
+Playback is serial unless you attach a `mixing.VoiceWorkers` pool to the
+sampler. Configure it before the first tick or before giving the sampler to
+a pull renderer. The count includes the caller: four workers means the caller
+and three background goroutines. The caller renders the last active partition
+while the others run. A count of one starts no goroutines. For example, to
+use four workers with space for 96 voices per batch and 2,048 frames per tick:
+
+```go
+workers, err := mixing.NewVoiceWorkers(4, 96, 2048)
+if err != nil {
+  return err
+}
+defer workers.Close()
+s.Workers = workers
+```
+
+Keep one owner for the sampler, pool and machine. Call `Close` on that owner
+after rendering stops, including on error. It joins the fixed goroutines.
+Do not copy a pool, share it between simultaneous renders or close it from
+a callback. Detach it with `s.Workers = nil` between ticks to switch back to
+serial playback. The pool does not change the physical voice budget.
+
+All three capacities must be positive and worker count must not exceed batch
+capacity. The pool reserves jobs, private mixer scratch, timing storage and
+eight bytes per batch slot per frame for stereo contributions. An oversized
+tick uses the normal serial renderer. More voices than slots are processed
+in successive batches, without stealing notes or growing the job buffers.
+Premix still uses its usual owned or reusable stems.
+
+Workers process independent block-capable resident PCM, including mono,
+stereo and quad sampling and private Amiga or IT resonant inserts. They do
+not advance the tracker. The owner prepares sample steps, commits cursors
+and ticks notes in slot order. It adds each stereo contribution separately
+in that same order, including all graph sends, before hardware and shared
+bus effects. No partial mixes are summed by worker number.
+
+Streaming, unknown readers, OPL2, channel plug-ins and output filters,
+promotion fades, virtual notes and effect tails stay on the owner. Tracing,
+custom `Stereo.Route` callbacks and disabled block processing select the
+serial path for the whole tick. A custom voice must not opt in through
+`CanRenderParallel()` unless its block source is independent, its insert
+history is private and its sample processing needs no owner callbacks.
+Cursor-only virtualization support alone does not opt a voice in.
+
+Measure the music and output rate on the intended machine. Larger pools can
+increase scheduling latency, especially with short ticks or few eligible
+voices. For device output, keep rendering on the producer side of the pull
+buffer; workers do not make a callback deadline a guarantee.
+
 ## Pull rendering
 
 Use `github.com/gotracker/playback/player/pull` when the caller chooses the
@@ -655,6 +706,9 @@ overhead only when telemetry is attached.
 - `VoiceBlocks` times individual mono, stereo or quad chunks of up to 128
   frames, including gain, effects and routing. A multichannel chunk counts
   once. Scalar work contributes only to the output timing.
+- `WorkerVoices` counts voice jobs completed by the pool across all ticks.
+  Worker block timings merge in slot order. Their durations can overlap;
+  use `OutputBlocks` for render latency including dispatch and reduction.
 - `Voices` counts one render state per software slot: `Physical`, `Virtual`,
   `Draining` (effect tail only), or `Free`. `Foreground` and `PastNotes`
   count ownership of live notes independently, and `Fading` is the subset
@@ -711,6 +765,7 @@ GOTRACKER_TEST_FULL_MOD=1 go test ./internal/examples/fileload -run '^TestMODSte
 GOTRACKER_TEST_FULL_CORPUS=1 go test ./internal/examples/fileload -run '^Test(StereoCorpus|ITStereoStress)$' -count=1 -v
 go test ./internal/examples/fileload -run '^$' -bench '^BenchmarkITStress$' -benchtime=256x -benchmem -count=1
 go test ./internal/examples/fileload -run '^TestITVoiceBudget$' -bench '^BenchmarkITVoiceBudget$' -benchtime=3x -benchmem -count=3
+go test ./internal/examples/fileload -run '^Test(ITWorkers|WorkerBusReduction|WorkerPremix)$' -bench '^BenchmarkITRenderLoads$' -benchtime=1024x -benchmem -count=3
 go test ./internal/examples/fileload -run '^$' -bench BenchmarkMODStereo -cpu=1 -benchtime=4077x -benchmem -count=3
 go test ./player/machine -run '^TestPremixReuse$' -bench BenchmarkPremixBuffers -cpu=1 -benchtime=100x -benchmem -v
 go test ./format/s3m/voice -run '^$' -bench BenchmarkPolyphony -cpu=1 -benchmem

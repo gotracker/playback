@@ -163,6 +163,20 @@ func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step fl
 	return pos, true
 }
 
+func (m *Mixer) MixVoice(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
+	pos sampling.Pos, step float32) sampling.Pos {
+	next, mixed := m.MixBlocks(dst, pan, src, out, pos, step)
+	if !mixed {
+		for index := range dst {
+			sample := out.ApplyFilter(src.GetSample(next)).Apply(1)
+			dst[index].Accumulate(pan.ApplyToMatrix(sample))
+			next.Add(step)
+		}
+	}
+
+	return next
+}
+
 func (m *Mixer) MixBlocks(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
 	pos sampling.Pos, step float32) (sampling.Pos, bool) {
 	if m.DisableBlockVoices {

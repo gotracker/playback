@@ -90,6 +90,10 @@ func TestOPL2NeverVirtual(t *testing.T) {
 	if output.CanVirtualize(false) || output.CanVirtualize(true) {
 		t.Fatal("shared chip voice must remain physical under both policies")
 	}
+
+	if output.ParallelSource() != nil {
+		t.Fatal("shared chip voice must stay on the render owner")
+	}
 }
 
 func TestS3MVoiceStopMarksDone(t *testing.T) {
@@ -99,10 +103,12 @@ func TestS3MVoiceStopMarksDone(t *testing.T) {
 	if err := v.Setup(&inst); err != nil {
 		t.Fatalf("voice setup error: %v", err)
 	}
+
 	v.Stop()
 	if !v.IsDone() {
 		t.Fatalf("expected voice to be done after stop")
 	}
+
 	if fv := v.GetFinalVolume(); fv != 0 {
 		t.Fatalf("expected final volume to be 0 after stop, got %v", fv)
 	}

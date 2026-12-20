@@ -95,6 +95,32 @@ type VirtualSource interface {
 
 type resettable interface{ ResetHistory() }
 
+func (c *Channel[TPeriod]) ParallelSource() voice.RenderSampler[TPeriod] {
+	return c.PrepareParallel(&mixing.VoiceJob{})
+}
+
+func (c *Channel[TPeriod]) PrepareParallel(job *mixing.VoiceJob) voice.RenderSampler[TPeriod] {
+	if c.PluginFilter != nil || c.OutputFilter != nil || c.fadeLeft > 0 || c.TailFrames() > 0 {
+		return nil
+	}
+
+	source, ok := c.v.(interface {
+		voice.RenderSampler[TPeriod]
+		VirtualSource
+		CanRenderParallel() bool
+	})
+	if !ok || !source.IsActive() || !source.CanRenderParallel() {
+		return nil
+	}
+
+	_, insert := source.VirtualSample()
+	if !job.SaveInsert(insert) {
+		return nil
+	}
+
+	return source
+}
+
 func (c *Channel[TPeriod]) CanVirtualize(allowReset bool) bool {
 	source, ok := c.v.(VirtualSource)
 	if !ok {
