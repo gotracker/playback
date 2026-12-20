@@ -6,7 +6,7 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 )
 
-func TestMonoFilterHistory(t *testing.T) {
+func TestBlockFilterHistory(t *testing.T) {
 	for _, effect := range []Filter{
 		NewAmigaLPF(44100),
 		NewITResonantFilter(0xc0, 0xa0, false, false),
@@ -16,21 +16,37 @@ func TestMonoFilterHistory(t *testing.T) {
 		effect.SetPlaybackRate(48000)
 		ref := effect.Clone()
 		for pass := range 3 {
-			buf := []volume.Volume{0.3, -0.4, 1, 0, 2, -4, 0.7, 0.13, 0, 0, 0}
-			want := make([]volume.Volume, len(buf))
-			for idx, sample := range buf {
-				want[idx] = ref.Filter(volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{sample}}).Get(0)
+			var lanes [4][129]volume.Volume
+			var want [129]volume.Matrix
+			for idx := range want {
+				dry := volume.Matrix{Channels: len(lanes)}
+				for channel := range lanes {
+					sample := volume.Volume((idx+channel*3)%17-8) / 4
+					dry.StaticMatrix[channel] = sample
+					lanes[channel][idx] = sample
+				}
+
+				want[idx] = ref.Filter(dry)
 			}
 
-			effect.(interface{ ProcessMono([]volume.Volume) }).ProcessMono(buf)
-			for idx, got := range buf {
-				if got != want[idx] {
-					t.Fatalf("%T pass %d sample %d: got %v want %v",
-						effect,
-						pass,
-						idx,
-						got,
-						want[idx])
+			for channel := range lanes {
+				buf := lanes[channel][:]
+				if channel == 0 && pass == 1 {
+					effect.(interface{ ProcessMono([]volume.Volume) }).ProcessMono(buf)
+				} else {
+					effect.(interface{ ProcessChannel(int, []volume.Volume) }).ProcessChannel(channel, buf)
+				}
+
+				for idx, got := range buf {
+					if got != want[idx].Get(channel) {
+						t.Fatalf("%T pass %d channel %d sample %d: got %v want %v",
+							effect,
+							pass,
+							channel,
+							idx,
+							got,
+							want[idx].Get(channel))
+					}
 				}
 			}
 

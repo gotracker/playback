@@ -60,3 +60,13 @@ func (v *itVoice[TPeriod]) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoSta
 	stage, ok := mixing.NewMonoStage(nil, v.GetFinalVolume(), v.voiceFilter)
 	return source, stage, ok
 }
+
+func (v *itVoice[TPeriod]) PrepareBlockVoice() (mixing.BlockSource, mixing.BlockStage, bool) {
+	source, ok := v.voicer.(mixing.BlockSource)
+	if !ok {
+		return nil, mixing.BlockStage{}, false
+	}
+
+	stage, ok := mixing.NewBlockStage(nil, v.GetFinalVolume(), v.voiceFilter)
+	return source, stage, ok
+}

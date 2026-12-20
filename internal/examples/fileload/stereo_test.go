@@ -19,6 +19,11 @@ import (
 
 func modPlayer(t testing.TB, native bool) machine.MachineTicker {
 	t.Helper()
+	return modPlayerWithInterpolation(t, native, false)
+}
+
+func modPlayerWithInterpolation(t testing.TB, native, cubic bool) machine.MachineTicker {
+	t.Helper()
 	features := []feature.Feature{feature.UseNativeSampleFormat(native),
 		feature.IgnoreUnknownEffect{Enabled: true}, feature.SongLoop{Count: 0}}
 	data, f, err := format.Load("../../../test/ode_to_protracker.mod", features...)
@@ -31,12 +36,45 @@ func modPlayer(t testing.TB, native bool) machine.MachineTicker {
 		t.Fatal(err)
 	}
 
+	u.CubicInterpolation = cubic
 	p, err := machine.NewMachine(data, u)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	return p
+}
+
+func TestMODCubic(t *testing.T) {
+	linear := modPlayer(t, false)
+	cubic := modPlayerWithInterpolation(t, false, true)
+	native := modPlayerWithInterpolation(t, true, true)
+	render := func(player machine.MachineTicker, scalar bool) func() []byte {
+		out := sampler.NewSampler(48000, 2, 0.5, nil)
+		out.Stereo = &mixing.StereoMixer{DisableBlockVoices: scalar}
+		return func() []byte {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			return out.Stereo.AppendPCM16LE(nil)
+		}
+	}
+
+	defaultTick, scalarTick, blockTick := render(linear, false), render(cubic, true), render(native, false)
+	changed := false
+	for tick := range 64 {
+		baseline, want, got := defaultTick(), scalarTick(), blockTick()
+		if len(baseline) != len(want) || !bytes.Equal(want, got) {
+			t.Fatalf("cubic timing or PCM mismatch on tick %d", tick)
+		}
+
+		changed = changed || !bytes.Equal(baseline, got)
+	}
+
+	if !changed {
+		t.Fatal("cubic option had no effect on playback")
+	}
 }
 
 func TestMODStereo(t *testing.T) {

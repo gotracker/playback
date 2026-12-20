@@ -47,6 +47,127 @@ func (v *monoTestVoice) RenderMono(dst []volume.Volume, pos sampling.Pos, step f
 type scalarInterface interface{ filter.Filter }
 type onlyScalar struct{ scalarInterface }
 
+type stereoTestSource struct {
+	insert   filter.Filter
+	channels int
+	blocks   int
+}
+
+func (v *stereoTestSource) GetSample(pos sampling.Pos) volume.Matrix {
+	value := signal(pos)
+	dry := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{value, .25 - value}}
+	return v.insert.Filter(dry.Apply(.34))
+}
+
+func (v *stereoTestSource) PrepareBlockVoice() (mixing.BlockSource, mixing.BlockStage, bool) {
+	stage, ok := mixing.NewBlockStage(nil, .34, v.insert)
+	return v, stage, ok
+}
+
+func (v *stereoTestSource) BlockChannels() int { return v.channels }
+
+func (v *stereoTestSource) RenderStereo(left, right []volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
+	v.blocks++
+	for idx := range left {
+		left[idx] = signal(pos)
+		right[idx] = .25 - left[idx]
+		pos.Add(step)
+	}
+	return pos
+}
+
+func TestPremixDeclinesBeforeRendering(t *testing.T) {
+	mix := mixing.Mixer{Channels: 2}
+	pan := mixing.PanMixerStereo.GetMixingMatrix(panning.CenterAhead, .5)
+	voice := &stereoTestSource{insert: filter.NewAmigaLPF(48000)}
+	ref := &stereoTestSource{insert: voice.insert.Clone(), channels: 2}
+	out := &render.Channel[period.Amiga]{GlobalVolume: .53, PluginFilter: filter.NewAmigaLPF(48000)}
+	refOut := &render.Channel[period.Amiga]{GlobalVolume: .53, PluginFilter: out.PluginFilter.Clone()}
+	pos := sampling.Pos{Pos: 3, Frac: .125}
+	dst := mix.NewMixBuffer(129)
+	dst[0] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, -1}}
+	want := slices.Clone(dst)
+	decline := func() {
+		t.Helper()
+		next, ok := mix.MixBlocks(dst, pan, voice, out, pos, .25)
+		if ok || next != pos || voice.blocks != 0 || !slices.Equal(dst, want) {
+			t.Fatal("declined block advanced the voice or changed the output")
+		}
+	}
+	for _, voice.channels = range []int{0, 3, 4} {
+		decline()
+	}
+	voice.channels = 2
+	mix.DisableBlockVoices = true
+	decline()
+	mix.DisableBlockVoices = false
+	mix.Channels = 3
+	decline()
+	mix.Channels = 2
+	out.PluginFilter = onlyScalar{out.PluginFilter}
+	decline()
+	out.PluginFilter = out.PluginFilter.(onlyScalar).scalarInterface
+	voice.insert = onlyScalar{voice.insert}
+	decline()
+	voice.insert = voice.insert.(onlyScalar).scalarInterface
+	next, ok := mix.MixBlocks(dst, pan, voice, out, pos, .25)
+	for idx := range want {
+		want[idx].Accumulate(pan.ApplyToMatrix(refOut.ApplyFilter(ref.GetSample(pos)).Apply(1)))
+		pos.Add(.25)
+	}
+	if !ok || next != pos || voice.blocks != 2 || !slices.Equal(dst, want) {
+		t.Fatal("filter history or accumulation changed after a declined block")
+	}
+}
+
+func TestStereoBlockOrderAndFallback(t *testing.T) {
+	insert := filter.NewITResonantFilter(0xc0, 0xa0, true, true)
+	insert.SetPlaybackRate(48000)
+	voice := &stereoTestSource{insert: insert, channels: 2}
+	ref := &stereoTestSource{insert: insert.Clone(), channels: 2}
+	out := &render.Channel[period.Amiga]{PluginFilter: filter.NewAmigaLPF(48000), GlobalVolume: 0.53, OutputFilter: filter.NewAmigaLPF(48000)}
+	refOut := &render.Channel[period.Amiga]{PluginFilter: out.PluginFilter.Clone(), GlobalVolume: out.GlobalVolume, OutputFilter: out.OutputFilter.Clone()}
+	var bus mixing.StereoMixer
+	scalar := mixing.StereoMixer{DisableBlockVoices: true}
+	pos := sampling.Pos{Frac: 0.25}
+	for tick, size := range []int{1, 127, 128, 129, 513} {
+		bus.Begin(size, 0.63)
+		scalar.Begin(size, 0.63)
+		switch tick {
+		case 1:
+			bus.Route = func(int, mixing.StereoMatrix) mixing.StereoMatrix { return mixing.StereoMatrix{} }
+		case 2:
+			bus.Route = func(int, mixing.StereoMatrix) mixing.StereoMatrix {
+				return mixing.StereoMatrix{{0.75, -0.1}, {0.4, 0.9}}
+			}
+		}
+
+		scalar.Route = bus.Route
+		voice.blocks = 0
+		expected := (size + 127) / 128
+		if tick == 3 {
+			out.OutputFilter = onlyScalar{out.OutputFilter}
+			expected = 0
+		}
+
+		pan := panning.Position{Angle: 0.72, Distance: 1.1}
+		got := bus.MixVoice(0, pan, voice, out, pos, 0.227)
+		pos = scalar.MixVoice(0, pan, ref, refOut, pos, 0.227)
+		if tick == 3 {
+			out.OutputFilter = out.OutputFilter.(onlyScalar).scalarInterface
+		}
+
+		if got != pos || !slices.Equal(bus.Frames, scalar.Frames) || voice.blocks != expected || ref.blocks != 0 {
+			t.Fatalf("stereo mismatch at tick %d: %d blocks, expected %d, cursor %v vs %v",
+				tick,
+				voice.blocks,
+				expected,
+				got,
+				pos)
+		}
+	}
+}
+
 func TestBlockOrderAndFallback(t *testing.T) {
 	ref := &monoTestVoice{insert: filter.NewAmigaLPF(48000)}
 	voice := &monoTestVoice{insert: ref.insert.Clone()}

@@ -24,6 +24,7 @@ type UserSettings struct {
 	LongChannelOutput    bool
 	IgnoreUnknownEffect  bool
 	EnableNewNoteActions bool
+	CubicInterpolation   bool
 }
 
 type QuirkOverride[T any] = optional.Value[T]
@@ -56,6 +57,7 @@ func (s *UserSettings) Reset() {
 	s.LongChannelOutput = true
 	s.IgnoreUnknownEffect = false
 	s.EnableNewNoteActions = true
+	s.CubicInterpolation = false
 }
 
 func (s *UserSettings) SetupTracingWithFilename(filename string) error {

@@ -32,9 +32,10 @@ type s3mVoice struct {
 	component.AmpModulator[s3mVolume.FineVolume, s3mVolume.Volume]
 	component.FreqModulator[period.Amiga]
 	component.PanModulator[s3mPanning.Panning]
-	opl2        component.OPL2Registers
-	vol0Opt     component.Vol0Optimization
-	voiceFilter filter.Filter
+	opl2               component.OPL2Registers
+	vol0Opt            component.Vol0Optimization
+	voiceFilter        filter.Filter
+	cubicInterpolation bool
 }
 
 var (
@@ -46,8 +47,9 @@ var (
 
 func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) voice.RenderVoice[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning] {
 	v := &s3mVoice{
-		opl2Chip:    config.OPLChip,
-		opl2Channel: config.OPLChannel,
+		cubicInterpolation: config.CubicInterpolation,
+		opl2Chip:           config.OPLChip,
+		opl2Channel:        config.OPLChannel,
 	}
 
 	v.KeyModulator.Setup(component.KeyModulatorSettings{
@@ -137,11 +139,12 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 
 		var s component.Sampler[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
 		s.Setup(component.SamplerSettings[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]{
-			Sample:        d.Sample,
-			DefaultVolume: inst.GetDefaultVolume(),
-			MixVolume:     s3mVolume.MaxFineVolume,
-			WholeLoop:     d.Loop,
-			SustainLoop:   d.SustainLoop,
+			Sample:             d.Sample,
+			CubicInterpolation: v.cubicInterpolation,
+			DefaultVolume:      inst.GetDefaultVolume(),
+			MixVolume:          s3mVolume.MaxFineVolume,
+			WholeLoop:          d.Loop,
+			SustainLoop:        d.SustainLoop,
 		})
 		v.voicer = &s
 
@@ -251,15 +254,16 @@ func (v *s3mVoice) RowEnd() error {
 
 func (v *s3mVoice) Clone(bool) voice.Voice {
 	vv := s3mVoice{
-		inst:          v.inst,
-		opl2Chip:      v.opl2Chip,
-		opl2Channel:   v.opl2Channel,
-		stopped:       v.stopped,
-		AmpModulator:  v.AmpModulator.Clone(),
-		FreqModulator: v.FreqModulator.Clone(),
-		PanModulator:  v.PanModulator.Clone(),
-		opl2:          v.opl2.Clone(),
-		vol0Opt:       v.vol0Opt.Clone(),
+		cubicInterpolation: v.cubicInterpolation,
+		inst:               v.inst,
+		opl2Chip:           v.opl2Chip,
+		opl2Channel:        v.opl2Channel,
+		stopped:            v.stopped,
+		AmpModulator:       v.AmpModulator.Clone(),
+		FreqModulator:      v.FreqModulator.Clone(),
+		PanModulator:       v.PanModulator.Clone(),
+		opl2:               v.opl2.Clone(),
+		vol0Opt:            v.vol0Opt.Clone(),
 	}
 
 	vv.KeyModulator = v.KeyModulator.Clone(component.KeyModulatorSettings{

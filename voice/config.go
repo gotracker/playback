@@ -16,12 +16,13 @@ type (
 )
 
 type VoiceConfig[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning] struct {
-	PC               period.PeriodConverter[TPeriod]
-	OPLChip          *opl2.Chip
-	OPLChannel       index.OPLChannel
-	InitialVolume    TVolume
-	InitialMixing    TMixingVolume
-	PanEnabled       bool
-	InitialPan       TPanning
-	Vol0Optimization vol0optimization.Vol0OptimizationSettings
+	PC                 period.PeriodConverter[TPeriod]
+	OPLChip            *opl2.Chip
+	OPLChannel         index.OPLChannel
+	InitialVolume      TVolume
+	InitialMixing      TMixingVolume
+	PanEnabled         bool
+	InitialPan         TPanning
+	Vol0Optimization   vol0optimization.Vol0OptimizationSettings
+	CubicInterpolation bool
 }

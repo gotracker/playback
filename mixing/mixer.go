@@ -9,7 +9,19 @@ import (
 type Mixer struct {
 	Channels           int
 	DisableBlockVoices bool
-	mono               *monoBuffer
+	scratch            *mixerScratch
+}
+
+type mixerScratch struct {
+	mono  monoBuffer
+	multi blockBuffer
+}
+
+func (m *Mixer) blockScratch() *mixerScratch {
+	if m.scratch == nil {
+		m.scratch = new(mixerScratch)
+	}
+	return m.scratch
 }
 
 // NewMixBuffer returns a mixer buffer with a number of channels

@@ -53,16 +53,22 @@ stereo or `s.Mixer().DisableBlockVoices = true` for premix before playback.
 In the GoTracker CLI, use `--disable-block-voices`. This setting is independent
 of sample preconversion.
 
-Eligible mono MOD/S3M, XM and IT
-voices share one 128-frame (512-byte) scratch array per mixer. Each block
-passes through sampler gain, voice gain, voice filter, channel plug-in,
-channel global gain and output filter before stereo routing. The Amiga low-pass
-and IT resonant filters share history between block and scalar calls. Stereo
-instruments, custom readers, unsupported loops and filters without block
-support use scalar rendering for the entire tick.
+MOD/S3M, XM and IT PCM voices can use mono, stereo or quad input. The mixer
+reuses 128-frame float32 lanes: one mono lane (512 bytes) plus two or four
+lanes allocated on demand for multichannel voices. The final block may be
+shorter. Each block passes through sampler gain, voice gain, voice filter,
+channel plug-in, channel global gain and output filter. Amiga low-pass and
+IT resonant filters keep independent histories per lane, shared with scalar
+calls. Unsupported layouts, readers, loops or effects cause the entire voice
+to use scalar rendering for that tick, before any audio state advances.
+
+Direct stereo averages front and rear on each side of a quad source before
+centering, width and routing. Premix keeps the original panner and supports
+mono, stereo and quad outputs. Quad lane order is front left, front right,
+rear left, rear right.
 
 The loader retains original PCM by default. Signed and unsigned 8-bit or
-little-endian 16-bit mono samples can be read directly. For predecoded samples,
+little-endian 16-bit interleaved samples can be read directly. For predecoded samples,
 include `feature.UseNativeSampleFormat(true)` in `format.Load(filename, features...)`.
 The loader stores four bytes per channel per frame. Caller-supplied matrices
 from `pcm.NewSampleNative` still use the scalar reader. Indexed block reads
@@ -75,6 +81,19 @@ suppression. Accumulate actual voices, virtual voices, then hardware, with
 no clipping between voices. Apply master volume after hardware adjustments.
 The PCM writer uses the same integer conversion as the existing formatters.
 
+## Interpolation
+
+Linear interpolation remains the default. For four-point Catmull-Rom cubic
+interpolation, set `us.CubicInterpolation = true` after resetting or converting
+the machine's `settings.UserSettings` and before `machine.NewMachine(data, us)`.
+In GoTracker use `play --cubic-interpolation`. Standalone PCM samplers can set
+`component.SamplerSettings.CubicInterpolation` directly.
+
+Both modes work with scalar and block rendering. Cubic uses the first sample
+for the missing previous tap at the beginning, maps taps through the active
+sustain or whole-sample loop, and follows the normal fade at the end. It costs
+more reads and can overshoot peaks. It is not a band-limited downsampler.
+
 ## Extending block playback
 
 Implement `MonoVoice.PrepareMonoVoice` to supply a `MonoSource` and a
@@ -84,6 +103,44 @@ decline a tick. `RenderMono` must overwrite the entire borrowed block and
 return the next logical cursor. A `MonoEffect` processes the samples in place
 and shares its state with its scalar `Filter` method. Never retain the block
 or reuse a stateful effect instance in multiple stages.
+
+For stereo or quad, implement `BlockVoice.PrepareBlockVoice` and return a
+`BlockStage` and a `StereoSource` or `QuadSource`. `BlockChannels` must report
+2 or 4 respectively, or 0 to decline. Implement `GetSample` for fallback.
+The output's `BlockChannel` prepares the channel stage. `BlockEffect.ProcessChannel`
+must operate independently on each lane. The preparation rules above also
+apply to these methods. Overwrite all equal-length slices from the same
+starting position and return one next position, advancing once per frame.
+
+## Synthesis
+
+`github.com/gotracker/playback/voice/synth` provides sources for `MixVoice`
+and `MixBlocks`. `NewWavetable` copies one nonempty cycle per lane and
+linearly interpolates across the wrap. Pass one, two or four tables.
+`NewProcedural` accepts a channel count and a function of lane and cursor.
+For repeatable playback, derive samples from the supplied cursor: `Pos` counts
+cycles and `Frac` is phase within a cycle. Pass the returned cursor to the
+next call. Change pitch by changing the step in cycles per output frame.
+
+```go
+tone, err := synth.NewWavetable([]volume.Volume{0, 1, 0, -1})
+if err != nil {
+  return err
+}
+channel := &render.Channel[period.Amiga]{GlobalVolume: 0.25}
+var bus mixing.StereoMixer
+var pos sampling.Pos
+bus.Begin(960, 1)
+pos = bus.MixVoice(0, panning.CenterAhead, tone, channel, pos, 440.0/48000)
+```
+
+For a procedural sine, replace the constructor with:
+
+```go
+tone, err := synth.NewProcedural(1, func(channel int, pos sampling.Pos) volume.Volume {
+  return volume.Volume(math.Sin(2 * math.Pi * float64(pos.Frac)))
+})
+```
 
 ## Ownership and limits
 
@@ -108,9 +165,11 @@ or reuse a stateful effect instance in multiple stages.
 Run from the module root using the repository's Go toolchain. The full
 comparison checks default premix, direct scalar, block PCM and block native
 output against scalar premix for the included MOD at separations 0, 0.5 and 1.
-The benchmark
-includes sequencing, filters, mixing and PCM16 conversion, excluding file
-load and device I/O. A fixed iteration count gives each run the same music.
+`BenchmarkMODStereo` includes sequencing, filters, mixing and PCM16 conversion,
+excluding file load and device I/O. A fixed iteration count gives each run the
+same music. `BenchmarkPCMLayouts` isolates one filtered voice with reused
+destination buffers at 128, 129 and 960 frames. It excludes per-tick buffer
+creation, flattening and PCM conversion.
 
 ```sh
 export CGO_ENABLED=0
@@ -118,5 +177,6 @@ go test ./...
 GOTRACKER_TEST_FULL_MOD=1 go test ./internal/examples/fileload -run '^TestMODStereo$' -count=1 -v
 go test ./internal/examples/fileload -run '^$' -bench BenchmarkMODStereo -cpu=1 -benchtime=4077x -benchmem -count=3
 go test ./format/s3m/voice -run '^$' -bench BenchmarkPolyphony -cpu=1 -benchmem
+go test ./format/s3m/voice -run '^$' -bench BenchmarkPCMLayouts -cpu=1 -benchmem
 go test ./mixing -run '^$' -bench BenchmarkStereoBus -cpu=1 -benchmem
 ```
