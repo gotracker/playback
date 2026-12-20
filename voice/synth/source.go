@@ -35,6 +35,10 @@ func NewWavetable(tables ...[]volume.Volume) (*Source, error) {
 		wave := waves[channel]
 		phase := float64(pos.Frac)
 		index := (phase - math.Floor(phase)) * float64(len(wave))
+		if index >= float64(len(wave)) {
+			index = 0
+		}
+
 		base := int(index)
 		next := base + 1
 		if next == len(wave) {

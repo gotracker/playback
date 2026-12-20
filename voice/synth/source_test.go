@@ -31,6 +31,28 @@ func TestWavetableWrap(t *testing.T) {
 	}
 }
 
+func TestWavetableNegativePhase(t *testing.T) {
+	source, err := synth.NewWavetable([]volume.Volume{1, 0, -1, 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var pos sampling.Pos
+	pos.Add(-1e-20)
+	if got := source.GetSample(pos).Get(0); got != 1 {
+		t.Fatalf("rounded phase: got %v, want first sample",
+			got)
+	}
+
+	var dst [3]volume.Volume
+	next := source.RenderMono(dst[:], pos, -0.125)
+	if dst != [3]volume.Volume{1, 0.5, 0} || next != (sampling.Pos{Frac: -0.375}) {
+		t.Fatalf("reverse wrap: %v, next %v",
+			dst,
+			next)
+	}
+}
+
 func TestSynthesisMixers(t *testing.T) {
 	waves := [][]volume.Volume{{1, 0, -1}, {0, 0.5}, {-0.75}, {0, -1, 0, 1}}
 	for _, channels := range []int{1, 2, 4} {
