@@ -34,20 +34,21 @@ type itVoice[TPeriod Period] struct {
 
 	component.KeyModulator
 
-	stopped     bool
-	voicer      component.Voicer[TPeriod, itVolume.FineVolume, itVolume.Volume]
-	amp         component.AmpModulator[itVolume.FineVolume, itVolume.Volume]
-	fadeout     component.FadeoutModulator
-	freq        component.FreqModulator[TPeriod]
-	autoVibrato component.AutoVibratoModulator[TPeriod]
-	pan         component.PanModulator[itPanning.Panning]
-	pitchPan    component.PitchPanModulator[itPanning.Panning]
-	volEnv      component.VolumeEnvelope[itVolume.Volume]
-	pitchEnv    component.PitchEnvelope
-	panEnv      component.PanEnvelope[itPanning.Panning]
-	filterEnv   component.FilterEnvelope
-	vol0Opt     component.Vol0Optimization
-	voiceFilter filter.Filter
+	stopped            bool
+	voicer             component.Voicer[TPeriod, itVolume.FineVolume, itVolume.Volume]
+	amp                component.AmpModulator[itVolume.FineVolume, itVolume.Volume]
+	fadeout            component.FadeoutModulator
+	freq               component.FreqModulator[TPeriod]
+	autoVibrato        component.AutoVibratoModulator[TPeriod]
+	pan                component.PanModulator[itPanning.Panning]
+	pitchPan           component.PitchPanModulator[itPanning.Panning]
+	volEnv             component.VolumeEnvelope[itVolume.Volume]
+	pitchEnv           component.PitchEnvelope
+	panEnv             component.PanEnvelope[itPanning.Panning]
+	filterEnv          component.FilterEnvelope
+	vol0Opt            component.Vol0Optimization
+	voiceFilter        filter.Filter
+	cubicInterpolation bool
 
 	// finals
 	finalVol    volume.Volume
@@ -70,6 +71,7 @@ var (
 
 func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) voice.RenderVoice[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
 	v := &itVoice[TPeriod]{
+		cubicInterpolation:      config.CubicInterpolation,
 		pitchAndFilterEnvShared: true,
 	}
 
@@ -215,11 +217,12 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 
 		var s component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume]
 		s.Setup(component.SamplerSettings[TPeriod, itVolume.FineVolume, itVolume.Volume]{
-			Sample:        d.Sample,
-			DefaultVolume: inst.GetDefaultVolume(),
-			MixVolume:     itVolume.MaxItFineVolume,
-			WholeLoop:     d.Loop,
-			SustainLoop:   d.SustainLoop,
+			Sample:             d.Sample,
+			CubicInterpolation: v.cubicInterpolation,
+			DefaultVolume:      inst.GetDefaultVolume(),
+			MixVolume:          itVolume.MaxItFineVolume,
+			WholeLoop:          d.Loop,
+			SustainLoop:        d.SustainLoop,
 		})
 		v.voicer = &s
 
@@ -335,6 +338,7 @@ func (v *itVoice[TPeriod]) RowEnd() error {
 
 func (v *itVoice[TPeriod]) Clone(background bool) voice.Voice {
 	vv := itVoice[TPeriod]{
+		cubicInterpolation:      v.cubicInterpolation,
 		inst:                    v.inst,
 		background:              background,
 		pitchAndFilterEnvShared: v.pitchAndFilterEnvShared,

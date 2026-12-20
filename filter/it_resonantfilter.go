@@ -97,8 +97,13 @@ func (f *ResonantFilter) Filter(dry volume.Matrix) volume.Matrix {
 }
 
 func (f *ResonantFilter) ProcessMono(buf []volume.Volume) {
+	f.ProcessChannel(0, buf)
+}
+
+func (f *ResonantFilter) ProcessChannel(channel int, buf []volume.Volume) {
+	state := &f.channels[channel]
 	for idx, sample := range buf {
-		buf[idx] = f.process(&f.channels[0], sample)
+		buf[idx] = f.process(state, sample)
 	}
 }
 

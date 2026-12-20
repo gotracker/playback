@@ -28,11 +28,12 @@ type Sampler[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 }
 
 type SamplerSettings[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
-	Sample        pcm.Sample
-	DefaultVolume TVolume
-	MixVolume     TMixingVolume
-	WholeLoop     loop.Loop
-	SustainLoop   loop.Loop
+	Sample             pcm.Sample
+	DefaultVolume      TVolume
+	MixVolume          TMixingVolume
+	WholeLoop          loop.Loop
+	SustainLoop        loop.Loop
+	CubicInterpolation bool
 }
 
 // Setup sets up the sampler
@@ -113,8 +114,26 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 	}
 
 	v1 := s.getConvertedSample(pos.Pos + 1)
+	if s.settings.CubicInterpolation && pos.Frac > 0 {
+		prev := s.getConvertedSample(max(0, pos.Pos-1))
+		next := s.getConvertedSample(pos.Pos + 2)
+		if prev.Channels == v0.Channels && v1.Channels == v0.Channels && next.Channels == v0.Channels {
+			for channel := range v0.Channels {
+				v0.Set(channel, catmullRom(prev.Get(channel), v0.Get(channel), v1.Get(channel), next.Get(channel), pos.Frac))
+			}
+
+			return v0.Apply(s.unkeyed.mixVol)
+		}
+	}
 	lerped := v0.Lerp(v1, pos.Frac)
 	return lerped.Apply(s.unkeyed.mixVol)
+}
+
+func catmullRom(prev, start, end, next volume.Volume, frac float32) volume.Volume {
+	phase := volume.Volume(frac)
+	curve := 2*prev - 5*start + 4*end - next
+	slope := 3*(start-end) + next - prev
+	return start + .5*phase*(end-prev+phase*(curve+phase*slope))
 }
 
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) canLoop() bool {

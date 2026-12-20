@@ -29,17 +29,18 @@ type xmVoice[TPeriod Period] struct {
 
 	component.KeyModulator
 
-	stopped     bool
-	voicer      component.Voicer[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume]
-	amp         component.AmpModulator[xmVolume.XmVolume, xmVolume.XmVolume]
-	fadeout     component.FadeoutModulator
-	freq        component.FreqModulator[TPeriod]
-	autoVibrato component.AutoVibratoModulator[TPeriod]
-	pan         component.PanModulator[xmPanning.Panning]
-	volEnv      component.VolumeEnvelope[xmVolume.XmVolume]
-	panEnv      component.PanEnvelope[xmPanning.Panning]
-	vol0Opt     component.Vol0Optimization
-	voiceFilter filter.Filter
+	stopped            bool
+	voicer             component.Voicer[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume]
+	amp                component.AmpModulator[xmVolume.XmVolume, xmVolume.XmVolume]
+	fadeout            component.FadeoutModulator
+	freq               component.FreqModulator[TPeriod]
+	autoVibrato        component.AutoVibratoModulator[TPeriod]
+	pan                component.PanModulator[xmPanning.Panning]
+	volEnv             component.VolumeEnvelope[xmVolume.XmVolume]
+	panEnv             component.PanEnvelope[xmPanning.Panning]
+	vol0Opt            component.Vol0Optimization
+	voiceFilter        filter.Filter
+	cubicInterpolation bool
 }
 
 var (
@@ -53,7 +54,7 @@ var (
 )
 
 func New[TPeriod Period](config voice.VoiceConfig[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) voice.RenderVoice[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning] {
-	v := &xmVoice[TPeriod]{}
+	v := &xmVoice[TPeriod]{cubicInterpolation: config.CubicInterpolation}
 
 	v.KeyModulator.Setup(component.KeyModulatorSettings{
 		Attack:          v.doAttack,
@@ -170,11 +171,12 @@ func (v *xmVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, xmVolume.X
 
 		var s component.Sampler[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume]
 		s.Setup(component.SamplerSettings[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume]{
-			Sample:        d.Sample,
-			DefaultVolume: inst.GetDefaultVolume(),
-			MixVolume:     xmVolume.DefaultXmMixingVolume,
-			WholeLoop:     d.Loop,
-			SustainLoop:   d.SustainLoop,
+			Sample:             d.Sample,
+			CubicInterpolation: v.cubicInterpolation,
+			DefaultVolume:      inst.GetDefaultVolume(),
+			MixVolume:          xmVolume.DefaultXmMixingVolume,
+			WholeLoop:          d.Loop,
+			SustainLoop:        d.SustainLoop,
 		})
 		v.voicer = &s
 
@@ -269,16 +271,17 @@ func (v *xmVoice[TPeriod]) RowEnd() error {
 
 func (v *xmVoice[TPeriod]) Clone(bool) voice.Voice {
 	vv := xmVoice[TPeriod]{
-		inst:        v.inst,
-		fadeoutMode: v.fadeoutMode,
-		stopped:     v.stopped,
-		amp:         v.amp.Clone(),
-		fadeout:     v.fadeout.Clone(),
-		freq:        v.freq.Clone(),
-		autoVibrato: v.autoVibrato.Clone(),
-		pan:         v.pan.Clone(),
-		panEnv:      v.panEnv.Clone(nil),
-		vol0Opt:     v.vol0Opt.Clone(),
+		cubicInterpolation: v.cubicInterpolation,
+		inst:               v.inst,
+		fadeoutMode:        v.fadeoutMode,
+		stopped:            v.stopped,
+		amp:                v.amp.Clone(),
+		fadeout:            v.fadeout.Clone(),
+		freq:               v.freq.Clone(),
+		autoVibrato:        v.autoVibrato.Clone(),
+		pan:                v.pan.Clone(),
+		panEnv:             v.panEnv.Clone(nil),
+		vol0Opt:            v.vol0Opt.Clone(),
 	}
 
 	vv.volEnv = v.volEnv.Clone(func(v voice.Voice) {

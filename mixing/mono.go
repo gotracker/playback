@@ -100,11 +100,7 @@ func (m *Mixer) MixMono(dst MixBuffer, pan panning.PanMixer, src sampling.Sample
 		return pos, false
 	}
 
-	if m.mono == nil {
-		m.mono = new(monoBuffer)
-	}
-
-	return m.mono.render(src, out, pos, step, len(dst), func(offset int, buf []volume.Volume) {
+	return m.blockScratch().mono.render(src, out, pos, step, len(dst), func(offset int, buf []volume.Volume) {
 		for idx, sample := range buf {
 			dry := volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{sample.ApplySingle(1)}}
 			dst[offset+idx].Accumulate(pan.ApplyToMatrix(dry))
