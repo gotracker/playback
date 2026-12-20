@@ -148,6 +148,17 @@ func (work itWorkload) player(tb testing.TB) machine.MachineTicker {
 }
 
 func TestITStreamTelemetry(t *testing.T) {
+	testITStreamTelemetry(t, settings.VoiceBudget{})
+}
+
+func TestITStreamVoiceBudget(t *testing.T) {
+	testITStreamTelemetry(t, settings.VoiceBudget{
+		MaxPhysical:        1,
+		ResetAndFadeFrames: 8,
+	})
+}
+
+func testITStreamTelemetry(t *testing.T, budget settings.VoiceBudget) {
 	data := (itWorkload{channels: 2, speed: 4, noteRows: 1}).song()
 	resume := make(chan struct{})
 	stream, err := pcm.NewStream(257, 2, pcm.StreamConfig{}, func(ctx context.Context, first int, dst []volume.Matrix) error {
@@ -172,7 +183,9 @@ func TestITStreamTelemetry(t *testing.T) {
 		inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning]).Sample = stream
 	}
 
-	player, err := machine.NewMachine(data, settings.UserSettings{})
+	player, err := machine.NewMachine(data, settings.UserSettings{
+		VoiceBudget: budget,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +199,11 @@ func TestITStreamTelemetry(t *testing.T) {
 
 	if err := player.Tick(out); err != nil {
 		t.Fatal(err)
+	}
+
+	if stats.Voices.Physical != 2 || stats.Voices.Virtual != 0 {
+		t.Fatalf("both streaming voices must keep reading pages: %+v",
+			stats.Voices)
 	}
 
 	misses := uint64(2 * len(out.Stereo.Frames))

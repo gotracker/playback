@@ -200,8 +200,9 @@ hysteresis are rejected. The other values shown are the defaults for a
 positive budget. Selection runs once per rendered tick, before mixing:
 
 1. Preserve sources that cannot safely skip audio work. They consume budget
-   first and can exceed it if necessary. This includes unknown sources, OPL2
-   and filters requiring exact history. Draining effects run separately.
+  first and can exceed it if necessary. This includes page-backed streams,
+  unknown sources, OPL2 and filters requiring exact history. Draining effects
+  run separately.
 2. Prefer new foreground attacks for `ProtectTicks`. The most recent change
    between physical and virtual is held for `HoldTicks`, subject to protected
   attacks and mandatory physical voices. A held virtual voice can fill a
@@ -218,9 +219,17 @@ Physical voices use normal sampling, inserts, channel DSP and mixing. Virtual
 PCM voices skip those operations but advance the same fractional cursor,
 tick effects, envelopes and releases. Promotion resumes at the current cursor,
 including across loops. The premix slot remains present with silent samples.
+
+For built-in sampler voices, the active PCM frame reader must implement
+`CanSkipSamples() bool` and return true. Resident encoded and native PCM do.
+`pcm.Stream` stays physical because its reads request and prefetch pages,
+even when filter reset is enabled. A custom reader returned by a factory
+must opt in itself; a seekable asset alone does not make skipping safe.
+
 Custom seekable voices may implement `render.VirtualSource` by returning their
 PCM channel count and voice insert from `VirtualSample()`; zero channels opts
-out. Only advertise sources for which skipped reads require no state updates.
+out. A voice can also return false from `CanSkipSamples()` to keep reporting
+its layout and insert while requiring physical playback.
 
 Set `ResetAndFadeFrames` to a positive frame count **only** when a lossy
 transition is acceptable. This allows demotion of voices whose filters all
@@ -266,7 +275,9 @@ and check the returned error. This replaces that foreground channel's output
 filter. Give each channel its own instance. The wrapper uses scalar filtering.
 
 When the source finishes, its insert and channel stages receive silence for
-the sum of their declared frame counts. The slot retains its panning and
+the sum of their declared frame counts. Silence uses the rendered mono, stereo
+or quad layout on both scalar and block paths. Channel filter tails do not
+require `render.VirtualSource`. The slot retains its panning and
 instrument routing without advancing the sample or ticking the note. Once
 drained it is free. Reusing the slot for another note ends the old drain.
 No filter tails are added to existing songs unless a stage declares one.

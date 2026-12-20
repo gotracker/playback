@@ -66,6 +66,12 @@ type BlockChannel interface {
 	PrepareBlockChannel() (BlockStage, bool)
 }
 
+func recordBlockLayout(out SampleFilter, channels int) {
+	if recorder, ok := out.(interface{ RecordSampleChannels(int) }); ok {
+		recorder.RecordSampleChannels(channels)
+	}
+}
+
 type blockBuffer []monoBuffer
 
 func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos sampling.Pos, step float32, frames int,
@@ -95,6 +101,10 @@ func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos
 	}
 
 	return scratch.render(source, pos, step, frames, stats, func(offset, size int, lanes blockBuffer) {
+		if offset == 0 {
+			recordBlockLayout(out, len(lanes))
+		}
+
 		for lane := range lanes {
 			buf := lanes[lane][:size:size]
 			voiceStage.process(lane, buf)

@@ -14,6 +14,8 @@ import (
 	"github.com/gotracker/playback/player/pull"
 	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/song"
+	"github.com/gotracker/playback/voice/component"
+	"github.com/gotracker/playback/voice/pcm"
 )
 
 type budgetPeriod struct{ stubPeriodCalc }
@@ -299,6 +301,100 @@ func TestVoiceTail(t *testing.T) {
 
 		if current.ticks != 1 || current.samples != 4 || stage.calls != 10 || stats.Voices.Free != 1 {
 			t.Fatal(current.ticks, current.samples, stage.calls, stats.Voices)
+		}
+	}
+}
+
+type tailLayoutVoice struct {
+	errorRenderVoice
+	source component.Sampler[stubPeriod, stubGV, stubGV]
+}
+
+func (current *tailLayoutVoice) GetSample(pos sampling.Pos) volume.Matrix {
+	return current.source.GetSample(pos)
+}
+
+func (current *tailLayoutVoice) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoStage, bool) {
+	return &current.source, mixing.MonoStage{Gain: 1}, true
+}
+
+func (current *tailLayoutVoice) PrepareBlockVoice() (mixing.BlockSource, mixing.BlockStage, bool) {
+	return &current.source, mixing.BlockStage{Gain: 1}, true
+}
+
+type tailLayoutFilter struct {
+	*filter.AmigaLPF
+	channels int
+}
+
+func (*tailLayoutFilter) TailFrames() int { return 1 }
+
+func (stage *tailLayoutFilter) Filter(input volume.Matrix) volume.Matrix {
+	stage.channels = input.Channels
+	return stage.AmigaLPF.Filter(input)
+}
+
+func TestVoiceTailLayout(t *testing.T) {
+	for _, channels := range []int{1, 2, 4} {
+		for _, direct := range []bool{false, true} {
+			for _, scalar := range []bool{false, true} {
+				engine := premixFixture(0)
+				data := make([]byte, 8*channels)
+				for frame := range 8 {
+					data[frame*channels+channels-1] = 64
+				}
+
+				var current tailLayoutVoice
+				current.source.Setup(component.SamplerSettings[stubPeriod, stubGV, stubGV]{
+					Sample:    pcm.NewSample(data, 8, channels, pcm.SampleDataFormat8BitSigned),
+					MixVolume: 1,
+				})
+				stage := &tailLayoutFilter{AmigaLPF: filter.NewAmigaLPF(4)}
+				engine.actualOutputs[0].StartVoice(&current, nil)
+				engine.actualOutputs[0].OutputFilter = stage
+				var stats mixing.Telemetry
+				out := sampler.NewSampler(4, 2, 1, func(*output.PremixData) {})
+				if direct {
+					out.OnGenerate = nil
+					out.Stereo = &mixing.StereoMixer{DisableBlockVoices: scalar, Telemetry: &stats}
+				} else {
+					out.Mixer().DisableBlockVoices = scalar
+					out.Mixer().Telemetry = &stats
+				}
+
+				if err := engine.Render(out); err != nil {
+					t.Fatal(err)
+				}
+
+				if (stats.VoiceBlocks.Count() == 0) != scalar {
+					t.Fatalf("channels=%d direct=%v scalar=%v: unexpected block count %d", channels, direct, scalar, stats.VoiceBlocks.Count())
+				}
+
+				stage.channels = 0
+				if direct {
+					if !out.Stereo.Drain() {
+						t.Fatal("missing tail")
+					}
+
+					left, right := out.Stereo.Frames[0][0], out.Stereo.Frames[0][1]
+					if right == 0 || (channels == 1 && left != right) || (channels > 1 && left != 0) {
+						t.Errorf("channels=%d scalar=%v: misrouted tail %v",
+							channels,
+							scalar,
+							out.Stereo.Frames[0])
+					}
+				} else if drained, err := engine.DrainPremix(out); err != nil || !drained {
+					t.Fatal(drained, err)
+				}
+
+				if stage.channels != channels {
+					t.Errorf("direct=%v scalar=%v: tail used %d channels, want %d",
+						direct,
+						scalar,
+						stage.channels,
+						channels)
+				}
+			}
 		}
 	}
 }

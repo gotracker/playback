@@ -34,6 +34,8 @@ type SampleData struct {
 	data      []byte
 }
 
+func (*SampleData) CanSkipSamples() bool { return true }
+
 // Channels returns the channel count from the sample data
 func (s *SampleData) Channels() int {
 	return s.channels

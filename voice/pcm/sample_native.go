@@ -26,6 +26,8 @@ type SampleReaderNative struct {
 	NativeSampleData
 }
 
+func (*NativeSampleData) CanSkipSamples() bool { return true }
+
 // Channels returns the channel count from the sample data
 func (s *NativeSampleData) Channels() int {
 	return s.channels

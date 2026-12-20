@@ -69,6 +69,11 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixin
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Underruns() uint64 { return s.misses }
 
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) CanSkipSamples() bool {
+	reader, ok := s.reader.(interface{ CanSkipSamples() bool })
+	return ok && reader.CanSkipSamples()
+}
+
 // SetPos sets the current position of the sampler in the pcm data (and loops)
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetPos(pos sampling.Pos) {
 	s.unkeyed.pos = pos

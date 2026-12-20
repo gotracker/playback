@@ -32,7 +32,7 @@ func tailFrames(stage filter.Filter) int {
 }
 
 func (c *Channel[TPeriod]) prepareTail(samples int) {
-	channels := 2
+	var channels int
 	var insert filter.Filter
 	if source, ok := c.v.(VirtualSource); ok {
 		channels, insert = source.VirtualSample()
@@ -43,7 +43,7 @@ func (c *Channel[TPeriod]) prepareTail(samples int) {
 		remaining += min(tailFrames(stage), math.MaxInt-remaining)
 	}
 
-	if remaining == 0 || channels <= 0 {
+	if remaining == 0 {
 		if c.tail.remaining != 0 {
 			c.tail = voiceTail{}
 		}
@@ -71,7 +71,19 @@ func (c *Channel[TPeriod]) prepareTail(samples int) {
 	}
 }
 
-func (c *Channel[TPeriod]) TailFrames() int { return c.tail.remaining }
+func (c *Channel[TPeriod]) RecordSampleChannels(channels int) {
+	if c.tail.remaining > 0 && channels > 0 {
+		c.tail.channels = channels
+	}
+}
+
+func (c *Channel[TPeriod]) TailFrames() int {
+	if c.tail.channels <= 0 {
+		return 0
+	}
+
+	return c.tail.remaining
+}
 
 func (tail *voiceTail) InstrumentNumber() int { return tail.instrument }
 

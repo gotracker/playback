@@ -27,6 +27,11 @@ func (v *xmVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
 	return v.voicer.GetNumChannels(), v.voiceFilter
 }
 
+func (v *xmVoice[TPeriod]) CanSkipSamples() bool {
+	source, ok := v.voicer.(interface{ CanSkipSamples() bool })
+	return ok && source.CanSkipSamples()
+}
+
 func (v *xmVoice[TPeriod]) Underruns() uint64 {
 	if source, ok := v.voicer.(interface{ Underruns() uint64 }); ok {
 		return source.Underruns()

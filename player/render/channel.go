@@ -101,6 +101,10 @@ func (c *Channel[TPeriod]) CanVirtualize(allowReset bool) bool {
 		return false
 	}
 
+	if reader, ok := source.(interface{ CanSkipSamples() bool }); ok && !reader.CanSkipSamples() {
+		return false
+	}
+
 	channels, insert := source.VirtualSample()
 	if channels <= 0 {
 		return false
@@ -156,6 +160,7 @@ func applyFilters(dry volume.Matrix, plugin filter.Filter, gain volume.Volume, o
 
 // ApplyFilter will apply the channel filter, if there is one.
 func (c *Channel[TPeriod]) ApplyFilter(dry volume.Matrix) volume.Matrix {
+	c.RecordSampleChannels(dry.Channels)
 	wet := applyFilters(dry, c.PluginFilter, c.GlobalVolume, c.OutputFilter)
 	if c.fadeLeft > 0 {
 		c.fadeLeft--
