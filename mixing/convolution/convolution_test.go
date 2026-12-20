@@ -105,6 +105,60 @@ func TestConvolutionSilence(t *testing.T) {
 	}
 }
 
+func TestConvolutionIdleRestart(t *testing.T) {
+	response := make([]volume.Volume, 2*block+17)
+	response[0], response[block+1], response[2*block+16] = 0.25, -0.5, 0.75
+	effect, err := New(response)(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	frames := make([]volume.StaticMatrix, 4*block)
+	frames[0][0] = 1
+	frames[block][1] = 1
+	effect.Process(frames)
+	if frames[2*block+16][0] != 0.75 || frames[3*block+16][1] != 0.75 {
+		t.Fatal("lost a final tap while the other channel was silent")
+	}
+
+	engine := effect.(*processor)
+	engine.samples[0] = 1
+	clear(frames)
+	effect.Process(frames[:block+5])
+	if engine.samples[0] != 1 {
+		t.Error("silent lanes used FFT scratch after their tails expired")
+	}
+
+	frames[0][0] = -1
+	effect.Process(frames[:block-5])
+	effect.Process(frames[block-5:])
+	for index, frame := range frames {
+		var want volume.Volume
+		if index < len(response) {
+			want = -response[index]
+		}
+
+		if !(math.Abs(float64(frame[0]-want)) < 1e-6) || frame[1] != 0 {
+			t.Fatalf("restart frame %d: got %v, want [%g 0]", index, frame, want)
+		}
+	}
+}
+
+func BenchmarkConvolutionSilence(b *testing.B) {
+	response := make([]volume.Volume, 48000)
+	response[0], response[len(response)-1] = 1, 0.5
+	effect, err := New(response)(2)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	frames := make([]volume.StaticMatrix, 960)
+	b.ReportAllocs()
+	for b.Loop() {
+		effect.Process(frames)
+	}
+}
+
 func TestInvalidResponses(t *testing.T) {
 	for _, prepare := range []mixing.BusEffect{New(), New(nil), New([]volume.Volume{volume.Volume(math.NaN())}), New(nil, nil, nil)} {
 		if _, err := prepare(2); err == nil {

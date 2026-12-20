@@ -15,11 +15,11 @@ func Reverb(sampleRate int, decay time.Duration) BusEffect {
 			return nil, errors.New("invalid reverb settings")
 		}
 
-		room := &busReverb{tail: int(length), lanes: make([][4]reflection, channels)}
+		room := &busReverb{tail: int(length), lanes: make([]reverbLane, channels)}
 		for channel := range room.lanes {
 			for index, base := range [...]int{1493, 1601, 1747, 1867} {
 				size := max(1, int(math.Round(float64(base+channel*23)*float64(sampleRate)/48000)))
-				room.lanes[channel][index] = reflection{
+				room.lanes[channel].lines[index] = reflection{
 					line:     make([]volume.Volume, size),
 					feedback: volume.Volume(.5 * math.Pow(0.001, float64(size)/length)),
 				}
@@ -36,25 +36,31 @@ type reflection struct {
 	feedback volume.Volume
 }
 
+type reverbLane struct {
+	lines     [4]reflection
+	remaining int
+}
+
 type busReverb struct {
-	lanes           [][4]reflection
-	tail, remaining int
+	lanes []reverbLane
+	tail  int
 }
 
 func (room *busReverb) TailFrames() int { return room.tail }
 
 func (room *busReverb) Process(frames []volume.StaticMatrix) {
 	for index, input := range frames {
-		if input != (volume.StaticMatrix{}) {
-			room.remaining = room.tail
-		} else if room.remaining == 0 {
-			continue
-		} else {
-			room.remaining--
-		}
-
 		for channel := range room.lanes {
-			lines := &room.lanes[channel]
+			current := &room.lanes[channel]
+			if input[channel] != 0 {
+				current.remaining = room.tail
+			} else if current.remaining == 0 {
+				continue
+			} else {
+				current.remaining--
+			}
+
+			lines := &current.lines
 			var taps [4]volume.Volume
 			for lane := range lines {
 				delay := &lines[lane]
@@ -77,7 +83,7 @@ func (room *busReverb) Process(frames []volume.StaticMatrix) {
 					delay.cursor = 0
 				}
 
-				if room.remaining == 0 {
+				if current.remaining == 0 {
 					clear(delay.line)
 				}
 			}

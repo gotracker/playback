@@ -25,6 +25,7 @@ type lane struct {
 	impulse   []spectrum
 	inputs    []spectrum
 	cursor    int
+	filled    int
 }
 
 type processor struct {
@@ -126,12 +127,23 @@ func (effect *processor) Process(frames []volume.StaticMatrix) {
 }
 
 func (effect *processor) nextPartition(current *lane) {
+	if current.remaining == 0 {
+		if current.filled != 0 {
+			current.filled, current.cursor = 0, 0
+			clear(current.late[:])
+			clear(current.overlap[:])
+		}
+
+		return
+	}
+
 	copy(effect.samples[:block], current.history[:block])
 	clear(effect.samples[block:])
 	effect.fft.Coefficients(current.inputs[current.cursor][:], effect.samples[:])
+	current.filled = min(current.filled+1, len(current.inputs))
 	clear(effect.sum[:])
 	input := current.cursor
-	for part := range current.impulse {
+	for part := range current.filled {
 		for bin := range effect.sum {
 			effect.sum[bin] += current.inputs[input][bin] * current.impulse[part][bin]
 		}

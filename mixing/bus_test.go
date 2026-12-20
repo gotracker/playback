@@ -200,6 +200,30 @@ func TestQuadMaster(t *testing.T) {
 	}
 }
 
+func TestBusReverbIndependentTails(t *testing.T) {
+	room, err := Reverb(48000, 50*time.Millisecond)(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	frames := make([]volume.StaticMatrix, 3401)
+	frames[0][0] = 1
+	frames[1000][1] = 1
+	room.Process(frames[:1000])
+	room.Process(frames[1000:])
+	if frames[1493][0] == 0 || frames[2516][1] == 0 {
+		t.Fatal("expected both channels to produce their own early reflections")
+	}
+
+	for index := room.TailFrames() + 1; index < len(frames); index++ {
+		if frames[index][0] != 0 {
+			t.Fatalf("right input prolonged left reverb at frame %d: %g",
+				index,
+				frames[index][0])
+		}
+	}
+}
+
 func TestBusSharedReverb(t *testing.T) {
 	const rate = 8000
 	const frames = rate / 2
