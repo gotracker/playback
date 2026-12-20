@@ -265,24 +265,31 @@ func (batch *voiceBatch[TPeriod]) flush(frame *renderFrame) error {
 	}
 
 	frame.workers.Render(batch.queued, frame.stereo, frame.details.Mix, frame.centerAheadPan)
+	jobs := batch.jobs[:batch.queued]
 	var err error
-	for _, job := range batch.jobs[:batch.queued] {
+	for index := range jobs {
+		job := &jobs[index]
 		source := job.Source.(voice.RenderSampler[TPeriod])
 		err = source.SetPos(job.Pos)
 		source.Tick()
 		if err != nil {
+			for later := index + 1; later < len(jobs); later++ {
+				jobs[later].RestoreInsert()
+			}
+
 			break
 		}
 	}
 
-	clear(batch.jobs[:batch.queued])
+	clear(jobs)
 	batch.queued = 0
 	return err
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queueVoice(batch *voiceBatch[TPeriod], frame *renderFrame, slot int, mixData []mixing.Data) (bool, error) {
 	channel := m.voiceChannel(slot)
-	source := channel.ParallelSource()
+	job := &batch.jobs[batch.queued]
+	source := channel.PrepareParallel(job)
 	if source == nil {
 		return false, nil
 	}
@@ -290,15 +297,18 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queu
 	pos, step, err := voice.PrepareSample(source, m.ms.PeriodConverter, frame.details)
 	if err != nil {
 		if prior := batch.flush(frame); prior != nil {
-			return false, prior
+			job.RestoreInsert()
+			err = prior
+		} else {
+			source.Tick()
 		}
 
-		source.Tick()
+		*job = mixing.VoiceJob{}
 		return false, err
 	}
 
-	job := &batch.jobs[batch.queued]
-	*job = mixing.VoiceJob{Slot: slot, Source: source, Filter: channel, Pos: pos, Step: step, Pan: source.GetFinalPan()}
+	job.Slot, job.Source, job.Filter = slot, source, channel
+	job.Pos, job.Step, job.Pan = pos, step, source.GetFinalPan()
 	if frame.stereo == nil {
 		mixData[slot] = *frame.details.PrepareVoiceData(job.Pan)
 		job.Stem = mixData[slot].Data

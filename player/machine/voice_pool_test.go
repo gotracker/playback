@@ -403,14 +403,20 @@ func TestVoiceTailLayout(t *testing.T) {
 
 type workerVoice struct {
 	tailLayoutVoice
-	slot  int
-	order *[]int
+	slot   int
+	order  *[]int
+	insert filter.Filter
 }
 
 func (current *workerVoice) CanRenderParallel() bool { return current.source.BlockChannels() > 0 }
 
 func (current *workerVoice) VirtualSample() (int, filter.Filter) {
-	return current.source.GetNumChannels(), nil
+	return current.source.GetNumChannels(), current.insert
+}
+
+func (current *workerVoice) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoStage, bool) {
+	stage, ok := mixing.NewMonoStage(nil, 1, current.insert)
+	return &current.source, stage, ok
 }
 
 func (current *workerVoice) Tick() error {
@@ -508,6 +514,49 @@ func TestWorkerError(t *testing.T) {
 			}
 		})
 	}
+
+	for _, test := range []struct {
+		name   string
+		insert filter.Filter
+	}{
+		{"Amiga", filter.NewAmigaLPF(48000)},
+		{"Resonant", filter.NewITResonantFilter(0xb0, 0xa0, false, false)},
+	} {
+		t.Run("FilteredRetry"+test.name, func(t *testing.T) {
+			test.insert.SetPlaybackRate(48000)
+			test.insert.Filter(volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{0.75}})
+			retry := func(workers *mixing.VoiceWorkers) []mixing.StereoFrame {
+				t.Helper()
+				out.Workers = workers
+				for slot := range voices {
+					voices[slot].pos = sampling.Pos{}
+					voices[slot].insert = test.insert.Clone()
+				}
+
+				before := out.Stereo.Telemetry.WorkerVoices
+				voices[1].setPosErr = commitErr
+				if err := engine.Render(out); err != commitErr {
+					t.Fatal("unexpected cursor error", err)
+				}
+
+				voices[1].setPosErr = nil
+				if workers != nil && out.Stereo.Telemetry.WorkerVoices-before != 3 {
+					t.Fatal("expected all three filtered voices to render in the failed batch")
+				}
+
+				if err := engine.Render(out); err != nil {
+					t.Fatal(err)
+				}
+
+				return slices.Clone(out.Stereo.Frames)
+			}
+
+			want, got := retry(nil), retry(pool)
+			if !slices.Equal(got, want) {
+				t.Fatalf("filtered retry differs: got %v, want %v", got, want)
+			}
+		})
+	}
 }
 
 func TestWorkerReuse(t *testing.T) {
@@ -522,6 +571,14 @@ func TestWorkerReuse(t *testing.T) {
 	order := make([]int, 0, engine.VoiceSlots())
 	for slot, channels := range []int{1, 2, 4, 1, 2, 4} {
 		current := &workerVoice{slot: slot, order: &order}
+		switch slot {
+		case 0:
+			current.insert = filter.NewAmigaLPF(48000)
+		case 3:
+			current.insert = filter.NewITResonantFilter(0xb0, 0xa0, false, false)
+			current.insert.SetPlaybackRate(48000)
+		}
+
 		current.source.Setup(component.SamplerSettings[stubPeriod, stubGV, stubGV]{
 			Sample:    pcm.NewSample([]byte{1, 2, 3, 4}, 4/channels, channels, pcm.SampleDataFormat8BitSigned),
 			MixVolume: 1,

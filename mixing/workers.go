@@ -5,6 +5,7 @@ import (
 	"math"
 	"sync"
 
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 )
@@ -17,6 +18,34 @@ type VoiceJob struct {
 	Step   float32
 	Pan    panning.Position
 	Stem   MixBuffer
+
+	insert   filter.Filter
+	amiga    filter.AmigaLPF
+	resonant filter.ResonantFilter
+}
+
+func (job *VoiceJob) SaveInsert(insert filter.Filter) bool {
+	switch stage := insert.(type) {
+	case nil:
+	case *filter.AmigaLPF:
+		job.amiga = *stage
+	case *filter.ResonantFilter:
+		job.resonant = *stage
+	default:
+		return false
+	}
+
+	job.insert = insert
+	return true
+}
+
+func (job *VoiceJob) RestoreInsert() {
+	switch stage := job.insert.(type) {
+	case *filter.AmigaLPF:
+		*stage = job.amiga
+	case *filter.ResonantFilter:
+		*stage = job.resonant
+	}
 }
 
 type VoiceWorkers struct {
@@ -167,7 +196,8 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 
 	if stereo != nil {
 		size := len(stereo.Frames)
-		for index, job := range pool.jobs[:count] {
+		for index := range count {
+			job := &pool.jobs[index]
 			frames := pool.frames[index*size : (index+1)*size]
 			if graph := stereo.Graph; graph != nil && graph.sources != nil {
 				if taps, ok := graph.sources.lookup(job.Slot, job.Source); ok {
