@@ -96,5 +96,5 @@ func (f AutoVibratoModulator[TPeriod]) DumpState(ch index.Channel, t tracing.Tra
 	t.TraceChannelWithComment(ch, fmt.Sprintf("enabled{%v} age{%v}",
 		f.unkeyed.enabled,
 		f.keyed.age,
-	), comment)
+	), "%s", comment)
 }

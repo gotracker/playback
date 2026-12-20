@@ -1,7 +1,10 @@
 package component
 
 import (
+	"bytes"
+	"context"
 	"math"
+	"sync"
 	"testing"
 
 	"github.com/gotracker/playback/mixing/sampling"
@@ -34,6 +37,260 @@ func makePCMSampler(sample pcm.Sample, whole, sustain loop.Loop) *Sampler[types.
 	})
 	sampler.Attack()
 	return &sampler
+}
+
+type seekOnlySample struct{ pcm.Sample }
+
+type privateSample struct {
+	pcm.Sample
+	readers int
+}
+
+func (s *privateSample) NewFrameReader() pcm.FrameReader {
+	s.readers++
+	return &privateReader{source: s.Sample.(pcm.FrameReader)}
+}
+
+type privateReader struct {
+	source pcm.FrameReader
+	last   int
+}
+
+func (r *privateReader) ReadFrame(index int) (volume.Matrix, error) {
+	r.last = index
+	return r.source.ReadFrame(index)
+}
+
+func TestSamplerCloneReaders(t *testing.T) {
+	asset := pcm.NewSample([]byte{10, 20, 30, 40, 50}, 5, 1, pcm.SampleDataFormat8BitSigned)
+	factory := &privateSample{Sample: asset}
+	for _, sample := range []pcm.Sample{asset, seekOnlySample{asset}, factory} {
+		asset.Seek(3)
+		whole := &loop.Normal{Settings: loop.Settings{Begin: 1, End: 5}}
+		sustain := &loop.Normal{Settings: loop.Settings{Begin: 1, End: 3}}
+		voice := makePCMSampler(sample, whole, sustain)
+		voice.SetPos(sampling.Pos{Pos: 3, Frac: .25})
+		past := voice.Clone().(*Sampler[types.Period, testVolume, testVolume])
+		if past.GetPos() != voice.GetPos() || past.settings.Sample != sample {
+			t.Fatal("clone lost its playhead or copied the asset")
+		}
+
+		past.Release()
+		past.SetPos(sampling.Pos{Pos: 4})
+		if voice.GetSample(sampling.Pos{Pos: 3}) != past.GetSample(sampling.Pos{Pos: 1}) || voice.GetSample(sampling.Pos{Pos: 3}) == past.GetSample(sampling.Pos{Pos: 3}) {
+			t.Fatal("releasing the past note changed the foreground sustain loop")
+		}
+
+		voice.Fadeout()
+		voice.SetPos(sampling.Pos{})
+		voice.Attack()
+		if past.GetPos().Pos != 4 || past.keyOn || !voice.keyOn || asset.Tell() != 3 {
+			t.Fatal("retrigger affected the past note or source cursor")
+		}
+
+		if sample == factory && (factory.readers != 2 || voice.reader == past.reader || voice.reader.(*privateReader).last != 1 || past.reader.(*privateReader).last != 3) {
+			t.Fatal("factory did not supply independent readers")
+		}
+	}
+}
+
+func TestConcurrentSharedSamples(t *testing.T) {
+	const length = 128
+	data := make([]byte, length*2)
+	for idx := range data {
+		data[idx] = byte(idx * 31)
+	}
+
+	raw := pcm.NewSample(data, length, 2, pcm.SampleDataFormat8BitSigned)
+	packed, err := pcm.DecodeNative(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stream, err := pcm.NewPCMStream(bytes.NewReader(data), length, 2, raw.Format(), pcm.StreamConfig{PageFrames: 32, Pages: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	for page := range 4 {
+		if err := stream.Prime(t.Context(), page*32); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	frames := make([]volume.Matrix, length)
+	reader := pcm.NewFrameReader(raw)
+	for idx := range frames {
+		frames[idx], err = reader.ReadFrame(idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, sample := range []pcm.Sample{raw, packed, pcm.NewSampleNative(frames, length, 2), seekOnlySample{raw}, &privateSample{Sample: raw}, stream} {
+		sample.Seek(7)
+		voice := makePCMSampler(sample, nil, nil)
+		voice.settings.CubicInterpolation = true
+		start := make(chan struct{})
+		var workers sync.WaitGroup
+		for worker := range 6 {
+			clone := voice.Clone().(*Sampler[types.Period, testVolume, testVolume])
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				<-start
+				for iteration := range 1024 {
+					index := (iteration*17 + worker*11) % (length - 3)
+					pos := sampling.Pos{Pos: index, Frac: .25}
+					clone.SetPos(pos)
+					if iteration%32 == 0 {
+						clone.Release()
+						clone.Attack()
+					}
+
+					got := clone.GetSample(clone.GetPos())
+					for lane := range 2 {
+						value := catmullRom(frames[max(0, index-1)].Get(lane), frames[index].Get(lane), frames[index+1].Get(lane), frames[index+2].Get(lane), pos.Frac)
+						if got.Get(lane) != volume.Volume(.713).ApplySingle(value) {
+							t.Errorf("%T worker %d frame %d lane %d: %v",
+								sample,
+								worker,
+								index,
+								lane,
+								got)
+							return
+						}
+					}
+				}
+			}()
+		}
+
+		close(start)
+		workers.Wait()
+		if sample.Tell() != 7 || voice.GetPos() != (sampling.Pos{}) {
+			t.Fatalf("%T: concurrent playback changed the original playhead",
+				sample)
+		}
+	}
+}
+
+func TestStreamInterpolationUnderrun(t *testing.T) {
+	resume := make(chan struct{})
+	stream, err := pcm.NewStream(8, 2, pcm.StreamConfig{PageFrames: 4}, func(ctx context.Context, first int, dst []volume.Matrix) error {
+		if first != 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-resume:
+			}
+		}
+
+		for idx := range dst {
+			dst[idx] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{.25, -.125}}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	if err := stream.Prime(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	voice := makePCMSampler(stream, &loop.Normal{Settings: loop.Settings{End: 8}}, nil)
+	if voice.BlockChannels() != 0 {
+		t.Fatal("stream must use indexed scalar reads")
+	}
+
+	for _, cubic := range []bool{false, true} {
+		voice.settings.CubicInterpolation = cubic
+		index := 3
+		if cubic {
+			index = 2
+		}
+
+		if got := voice.GetSample(sampling.Pos{Pos: index, Frac: .5}); got != (volume.Matrix{Channels: 2}) {
+			t.Fatalf("partial frame on underrun: %v",
+				got)
+		}
+	}
+
+	close(resume)
+	if err := stream.Prime(t.Context(), 4); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := voice.GetSample(sampling.Pos{Pos: 7, Frac: .5}); got.Get(0) <= 0 || got.Get(1) >= 0 || stream.Underruns() != 2 {
+		t.Fatalf("recovery across loop: %v (%d misses)",
+			got,
+			stream.Underruns())
+	}
+}
+
+func TestDeferredRetriggerClone(t *testing.T) {
+	var foreground, background []bool
+	settings := func(dst *[]bool) KeyModulatorSettings {
+		return KeyModulatorSettings{
+			DeferredAttack:  func() { *dst = append(*dst, true) },
+			DeferredRelease: func() { *dst = append(*dst, false) },
+		}
+	}
+
+	var key KeyModulator
+	key.Setup(settings(&foreground))
+	key.Attack()
+	past := key.Clone(settings(&background))
+	key.Release()
+	past.Attack()
+	key.DeferredUpdate()
+	past.DeferredUpdate()
+	if len(foreground) != 2 || !foreground[0] || foreground[1] || len(background) != 2 || !background[0] || !background[1] {
+		t.Fatalf("foreground %v, past note %v",
+			foreground,
+			background)
+	}
+}
+
+func TestScalarPreservesSampleCursor(t *testing.T) {
+	frames := []volume.Matrix{
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{0.25, -0.5}},
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{-0.75, 0.125}},
+	}
+
+	native := pcm.NewSampleNative(frames, len(frames), 2)
+	packed, err := pcm.DecodeNative(native)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	samples := []pcm.Sample{native, packed}
+	for format := pcm.SampleDataFormat8BitUnsigned; format <= pcm.SampleDataFormat64BitBEFloat; format++ {
+		native.Seek(0)
+		sample, err := pcm.ConvertTo(native, format)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		samples = append(samples, sample)
+	}
+
+	for _, sample := range samples {
+		sample.Seek(1)
+		voice := makePCMSampler(sample, &loop.Disabled{}, &loop.Disabled{})
+		voice.settings.CubicInterpolation = true
+		got := voice.GetSample(sampling.Pos{Frac: 0.5})
+		if got.Channels != 2 || got.Get(0) >= 0 || got.Get(1) >= 0 || sample.Tell() != 1 {
+			t.Fatalf("%T format %v: frame %v, cursor %d",
+				sample,
+				sample.Format(),
+				got,
+				sample.Tell())
+		}
+	}
 }
 
 func TestPCMBlocksMatchScalar(t *testing.T) {

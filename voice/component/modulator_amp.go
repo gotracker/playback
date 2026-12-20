@@ -151,5 +151,5 @@ func (a AmpModulator[TMixingVolume, TVolume]) DumpState(ch index.Channel, t trac
 		a.keyed.mixingOverride,
 		a.keyed.delta,
 		a.final,
-	), comment)
+	), "%s", comment)
 }

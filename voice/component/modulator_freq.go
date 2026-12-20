@@ -78,7 +78,7 @@ func (f FreqModulator[TPeriod]) DumpState(ch index.Channel, t tracing.Tracer, co
 		f.unkeyed.period,
 		f.keyed.delta,
 		f.final,
-	), comment)
+	), "%s", comment)
 }
 
 func (f *FreqModulator[TPeriod]) updateFinal() error {

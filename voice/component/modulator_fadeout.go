@@ -80,5 +80,5 @@ func (a FadeoutModulator) DumpState(ch index.Channel, t tracing.Tracer, comment 
 	t.TraceChannelWithComment(ch, fmt.Sprintf("enabled{%v} vol{%v}",
 		a.unkeyed.enabled,
 		a.keyed.vol,
-	), comment)
+	), "%s", comment)
 }

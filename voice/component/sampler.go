@@ -15,6 +15,7 @@ import (
 // Sampler is a sampler component
 type Sampler[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 	settings SamplerSettings[TPeriod, TMixingVolume, TVolume]
+	reader   pcm.FrameReader
 
 	unkeyed struct {
 		pos    sampling.Pos
@@ -38,7 +39,16 @@ type SamplerSettings[TPeriod types.Period, TMixingVolume, TVolume types.Volume] 
 
 // Setup sets up the sampler
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Setup(settings SamplerSettings[TPeriod, TMixingVolume, TVolume]) {
+	if settings.WholeLoop == nil {
+		settings.WholeLoop = &loop.Disabled{}
+	}
+
+	if settings.SustainLoop == nil {
+		settings.SustainLoop = &loop.Disabled{}
+	}
+
 	s.settings = settings
+	s.reader = pcm.NewFrameReader(settings.Sample)
 	s.unkeyed.pos = sampling.Pos{}
 	s.unkeyed.mixVol = settings.MixVolume.ToVolume()
 	s.Reset()
@@ -50,6 +60,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Reset() {
 
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixingVolume, TVolume] {
 	m := s
+	m.reader = pcm.NewFrameReader(s.settings.Sample)
 	return &m
 }
 
@@ -102,11 +113,7 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetNumChannels() int {
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) volume.Matrix {
 	v0 := s.getConvertedSample(pos.Pos)
 	if v0.Channels == 0 {
-		if s.canLoop() {
-			v01 := s.getConvertedSample(pos.Pos)
-			panic(v01)
-		}
-		return v0
+		return volume.Matrix{Channels: s.GetNumChannels()}
 	}
 
 	if pos.Frac == 0 {
@@ -114,9 +121,17 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 	}
 
 	v1 := s.getConvertedSample(pos.Pos + 1)
+	if v1.Channels == 0 {
+		return volume.Matrix{Channels: v0.Channels}
+	}
+
 	if s.settings.CubicInterpolation && pos.Frac > 0 {
 		prev := s.getConvertedSample(max(0, pos.Pos-1))
 		next := s.getConvertedSample(pos.Pos + 2)
+		if prev.Channels == 0 || next.Channels == 0 {
+			return volume.Matrix{Channels: v0.Channels}
+		}
+
 		if prev.Channels == v0.Channels && v1.Channels == v0.Channels && next.Channels == v0.Channels {
 			for channel := range v0.Channels {
 				v0.Set(channel, catmullRom(prev.Get(channel), v0.Get(channel), v1.Get(channel), next.Get(channel), pos.Frac))
@@ -165,8 +180,8 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos int) v
 	if pos < 0 || pos >= sl {
 		return volume.Matrix{}
 	}
-	s.settings.Sample.Seek(pos)
-	data, err := s.settings.Sample.Read()
+
+	data, err := s.reader.ReadFrame(pos)
 	if err != nil {
 		return volume.Matrix{}
 	}
@@ -186,5 +201,5 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) DumpState(ch index.Channel, t 
 	t.TraceChannelWithComment(ch, fmt.Sprintf("pos{%v} loopsEnabled{%v}",
 		s.unkeyed.pos,
 		s.keyed.loopsEnabled,
-	), comment)
+	), "%s", comment)
 }

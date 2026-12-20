@@ -136,7 +136,7 @@ func (e baseEnvelope[TIn, TOut]) DumpState(ch index.Channel, t tracing.Tracer, c
 		e.keyed.pos,
 		e.keyed.done,
 		e.value,
-	), comment)
+	), "%s", comment)
 }
 
 func (e *baseEnvelope[TIn, TOut]) stateReset() error {

@@ -2,6 +2,7 @@ package component
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/tracing"
@@ -99,6 +100,7 @@ func (k *KeyModulator) Advance() {
 func (k KeyModulator) Clone(settings KeyModulatorSettings) KeyModulator {
 	m := k
 	m.settings = settings
+	m.deferredUpdates = slices.Clone(k.deferredUpdates)
 	return m
 }
 
@@ -106,7 +108,7 @@ func (k KeyModulator) DumpState(ch index.Channel, t tracing.Tracer, comment stri
 	t.TraceChannelWithComment(ch, fmt.Sprintf("keyOn{%v} prevKeyOn{%v}",
 		k.keyOn,
 		k.prevKeyOn,
-	), comment)
+	), "%s", comment)
 }
 
 func (k KeyModulator) String() string {
