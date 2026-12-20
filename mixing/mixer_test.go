@@ -56,6 +56,66 @@ func TestMixerFlattenAppliesPanAndVolume(t *testing.T) {
 	}
 }
 
+func TestReusableFlatten(t *testing.T) {
+	pan := &fakePanMixer{matrix: volume.Matrix{StaticMatrix: volume.StaticMatrix{1, 0.5}, Channels: 2}}
+	flushes := 0
+	row := []ChannelData{
+		{
+			{
+				Data: MixBuffer{
+					{
+						StaticMatrix: volume.StaticMatrix{-0.75, 0.25},
+						Channels:     2,
+					},
+				},
+				PanMatrix: pan,
+				Pos:       1,
+				Volume:    0.5,
+				Flush:     func() { flushes++ },
+			},
+		},
+	}
+
+	var scratch MixBuffer
+	var pcm []byte
+	for _, size := range []int{3, 960, 2, 129} {
+		scratch.Flatten(size, row)
+		for _, format := range []sampling.Format{
+			sampling.Format8BitSigned,
+			sampling.Format8BitUnsigned,
+			sampling.Format16BitLESigned,
+			sampling.Format32BitLEFloat,
+			sampling.Format64BitBEFloat,
+		} {
+			formatter := sampling.GetFormatter(format)
+			pcm = scratch.AppendPCM(pcm[:0], 2, 0.75, formatter)
+			if !bytes.Equal(pcm, scratch.ToRenderData(size, 2, 0.75, formatter)) {
+				t.Fatalf("PCM mismatch for format %v, size %d",
+					format,
+					size)
+			}
+		}
+	}
+
+	if flushes != 4 || pan.calls != 4 || scratch[0].Channels != 0 || scratch[1].Get(0) != -0.375 {
+		t.Fatal("unexpected flush, pan or accumulation")
+	}
+
+	formatter := sampling.GetFormatter(sampling.Format16BitLESigned)
+	ints := make([][]int32, 2)
+	for lane := range ints {
+		ints[lane] = make([]int32, 960)
+	}
+
+	if allocs := testing.AllocsPerRun(50, func() {
+		scratch.Flatten(960, row)
+		pcm = scratch.AppendPCM(pcm[:0], 2, 0.75, formatter)
+		scratch.WriteInts(ints, 16, 0.75)
+	}); allocs != 0 {
+		t.Fatalf("warmed conversion allocated %g objects", allocs)
+	}
+}
+
 func TestMixerFlattenToInts(t *testing.T) {
 	pan := &fakePanMixer{matrix: volume.Matrix{StaticMatrix: volume.StaticMatrix{1, 0.5}, Channels: 2}}
 	row := []ChannelData{

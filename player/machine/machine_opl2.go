@@ -2,6 +2,7 @@ package machine
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/gotracker/opl2"
 
@@ -53,8 +54,15 @@ type opl2Synth struct {
 }
 
 func (o opl2Synth) RenderTick(centerAheadPan panning.PanMixer, details mixer.Details) (mixing.Data, mixerVolumeAdjuster, error) {
-	data := details.Mix.NewMixBuffer(details.Samples)
-	opl2data := make([]int32, details.Samples)
+	data := details.PrepareData()
+	var opl2data []int32
+	if buf := details.Buffer; buf != nil {
+		buf.Hardware = slices.Grow(buf.Hardware[:0], details.Samples)[:details.Samples]
+		opl2data = buf.Hardware
+		clear(opl2data)
+	} else {
+		opl2data = make([]int32, details.Samples)
+	}
 
 	if chip := o.chip; chip != nil {
 		chip.GenerateBlock2(uint(details.Samples), opl2data)
@@ -62,19 +70,15 @@ func (o opl2Synth) RenderTick(centerAheadPan panning.PanMixer, details mixer.Det
 
 	for i, s := range opl2data {
 		sv := volume.Volume(s) / 32768.0
-		data[i].Assign(1, []volume.Volume{sv})
+		data.Data[i].Assign(1, []volume.Volume{sv})
 	}
 
-	mixerData := mixing.Data{
-		Data:       data,
-		PanMatrix:  centerAheadPan,
-		Volume:     o.gv(),
-		SamplesLen: details.Samples,
-	}
+	data.PanMatrix = centerAheadPan
+	data.Volume = o.gv()
 
 	adjust := func(mv volume.Volume) volume.Volume {
 		return mv / (mv + 1)
 	}
 
-	return mixerData, adjust, nil
+	return *data, adjust, nil
 }

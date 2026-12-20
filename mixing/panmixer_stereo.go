@@ -58,27 +58,27 @@ func (w stereoWidth) apply(l, r volume.Volume) (volume.Volume, volume.Volume) {
 }
 
 func (p panMixerStereo) GetMixingMatrix(pan panning.Position, stereoSeparation float32) panning.PanMixer {
+	matrix, width := stereoPan(pan, stereoSeparation)
+	return panning.MixerStereo{Matrix: matrix, StereoSeparationFunc: width.applyMatrix}
+}
+
+func stereoPan(pan panning.Position, stereoSeparation float32) (volume.Matrix, stereoWidth) {
 	g := stereoLevels(pan)
 	if pan == panning.SurroundPosition {
 		stereoSeparation = 1
 	}
 
-	w := newStereoWidth(stereoSeparation)
-	return panning.MixerStereo{
-		Matrix: volume.Matrix{
-			StaticMatrix: volume.StaticMatrix{g[0], g[1]},
-			Channels:     2,
-		},
-		StereoSeparationFunc: func(in volume.Matrix) volume.Matrix {
-			if w.separation <= 0 {
-				return in.AsMono().AsStereo()
-			}
+	return volume.Matrix{StaticMatrix: volume.StaticMatrix{g[0], g[1]}, Channels: 2}, newStereoWidth(stereoSeparation)
+}
 
-			dry := in.AsStereo()
-			dry.StaticMatrix[0], dry.StaticMatrix[1] = w.apply(dry.StaticMatrix[0], dry.StaticMatrix[1])
-			return dry
-		},
+func (w stereoWidth) applyMatrix(in volume.Matrix) volume.Matrix {
+	if w.separation <= 0 {
+		return in.AsMono().AsStereo()
 	}
+
+	dry := in.AsStereo()
+	dry.StaticMatrix[0], dry.StaticMatrix[1] = w.apply(dry.StaticMatrix[0], dry.StaticMatrix[1])
+	return dry
 }
 
 func (p panMixerStereo) NumChannels() int {

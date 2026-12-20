@@ -2,12 +2,12 @@ package machine
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
-	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
@@ -35,20 +35,57 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 
 	if frame.stereo != nil {
 		frame.stereo.ApplyMaster(frame.premix.MixerVolume)
+		if s.OnStereo != nil {
+			s.OnStereo(frame.renderRow, frame.stereo)
+		}
+
 		return nil, nil
 	}
 
 	m.normalizePremix(&frame)
+	if frame.buffers != nil {
+		frame.buffers.result = frame.premix
+		return &frame.buffers.result, nil
+	}
+
 	result := frame.premix
 	return &result, nil
 }
 
+type renderBuffers struct {
+	row    render.RowRender
+	result output.PremixData
+	center mixing.PanBuffer
+	slots  []mixer.Buffer
+	data   mixing.ChannelData
+}
+
+func (buf *renderBuffers) prepare(slots int) {
+	if len(buf.slots) < slots {
+		buf.slots = slices.Grow(buf.slots, slots-len(buf.slots))[:slots]
+		buf.data = make(mixing.ChannelData, slots)
+	}
+}
+
 type renderFrame struct {
+	buffers        *renderBuffers
 	renderRow      render.RowRender
 	premix         output.PremixData
 	details        mixer.Details
 	centerAheadPan panning.PanMixer
 	stereo         *mixing.StereoMixer
+}
+
+func (frame *renderFrame) silentData() mixing.Data {
+	details := frame.details
+	var samples mixing.MixBuffer
+	if details.Buffer != nil {
+		samples = details.PrepareData().Data
+	} else {
+		samples = details.Mix.NewMixBuffer(details.Samples)
+	}
+
+	return mixing.Data{Data: samples, PanMatrix: frame.centerAheadPan, SamplesLen: details.Samples}
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareRenderFrame(s *sampler.Sampler) (renderFrame, error) {
@@ -74,39 +111,64 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 		},
 	}
 
-	if frame.stereo != nil {
-		frame.stereo.Begin(samples, s.StereoSeparation)
-		if len(m.hardwareSynths) == 0 {
-			return frame, nil
-		}
-	} else {
-		row := render.RowRender{
+	if frame.stereo == nil || s.OnStereo != nil {
+		frame.renderRow = render.RowRender{
 			Order: int(m.ticker.current.Order),
 			Row:   int(m.ticker.current.Row),
 			Tick:  m.ticker.current.Tick,
 		}
 
-		if row.Tick == 0 {
-			row.RowText = m.rowStringer
+		if frame.renderRow.Tick == 0 {
+			frame.renderRow.RowText = m.rowStringer
 		}
-
-		frame.renderRow = row
-		frame.premix.Userdata = &row
 	}
 
-	frame.centerAheadPan = frame.details.Panmixer.GetMixingMatrix(panning.CenterAhead, s.StereoSeparation)
+	if frame.stereo != nil {
+		frame.stereo.Begin(samples, s.StereoSeparation)
+		if len(m.hardwareSynths) == 0 {
+			return frame, nil
+		}
+
+		m.buffers.prepare(len(m.hardwareSynths))
+	} else if s.ReusePremix {
+		m.buffers.prepare(max(1, len(m.actualOutputs)+len(m.virtualOutputs)+len(m.hardwareSynths)))
+		m.buffers.row = frame.renderRow
+		frame.premix.Userdata = &m.buffers.row
+		frame.premix.Data = m.buffers.result.Data[:0]
+	} else {
+		row := frame.renderRow
+		frame.premix.Userdata = &row
+		frame.centerAheadPan = frame.details.Panmixer.GetMixingMatrix(panning.CenterAhead, s.StereoSeparation)
+		return frame, nil
+	}
+
+	frame.buffers = &m.buffers
+	frame.centerAheadPan = m.buffers.center.Set(frame.details.Panmixer, panning.CenterAhead, s.StereoSeparation)
 	return frame, nil
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderVoices(frame renderFrame) ([]mixing.Data, error) {
 	var mixData []mixing.Data
 	actual := len(m.actualOutputs)
-	for slot := range actual + len(m.virtualOutputs) {
+	total := actual + len(m.virtualOutputs)
+	if frame.stereo == nil {
+		if frame.buffers != nil {
+			mixData = frame.buffers.data[:total:total]
+		} else {
+			mixData = make(mixing.ChannelData, total)
+		}
+	}
+
+	for slot := range total {
 		var rc *render.Channel[TPeriod]
 		if slot < actual {
 			rc = &m.actualOutputs[slot]
 		} else {
 			rc = &m.virtualOutputs[slot-actual]
+		}
+
+		if frame.buffers != nil && frame.stereo == nil {
+			frame.details.Buffer = &frame.buffers.slots[slot]
 		}
 
 		var data *mixing.Data
@@ -136,16 +198,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 			continue
 		}
 
-		if data != nil {
-			mixData = append(mixData, *data)
-			continue
+		if data == nil {
+			mixData[slot] = frame.silentData()
+		} else {
+			mixData[slot] = *data
 		}
-
-		mixData = append(mixData, mixing.Data{
-			Data:       frame.details.Mix.NewMixBuffer(frame.details.Samples),
-			PanMatrix:  frame.centerAheadPan,
-			SamplesLen: frame.details.Samples,
-		})
 	}
 
 	return mixData, nil
@@ -156,7 +213,16 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) mixH
 		return nil
 	}
 
-	for _, synth := range m.hardwareSynths {
+	for idx, synth := range m.hardwareSynths {
+		slot := idx
+		if frame.stereo == nil {
+			slot += len(m.actualOutputs) + len(m.virtualOutputs)
+		}
+
+		if frame.buffers != nil {
+			frame.details.Buffer = &frame.buffers.slots[slot]
+		}
+
 		data, adjust, err := synth.RenderTick(frame.centerAheadPan, frame.details)
 		if err != nil {
 			return err
@@ -166,6 +232,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) mixH
 			if err := frame.stereo.AddPremix(data); err != nil {
 				return err
 			}
+		} else if frame.buffers != nil {
+			frame.buffers.data[slot] = data
+			premix.Data = append(premix.Data, frame.buffers.data[slot:slot+1:slot+1])
 		} else {
 			premix.Data = append(premix.Data, mixing.ChannelData{data})
 		}
@@ -183,13 +252,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) norm
 		return
 	}
 
-	frame.premix.Data = append(frame.premix.Data, mixing.ChannelData{
-		mixing.Data{
-			Data:       frame.details.Mix.NewMixBuffer(frame.details.Samples),
-			PanMatrix:  frame.centerAheadPan,
-			Volume:     volume.Volume(0),
-			Pos:        0,
-			SamplesLen: frame.details.Samples,
-		},
-	})
+	if frame.buffers != nil {
+		frame.details.Buffer = &frame.buffers.slots[0]
+		frame.buffers.data[0] = frame.silentData()
+		frame.premix.Data = append(frame.premix.Data, frame.buffers.data[:1:1])
+	} else {
+		frame.premix.Data = append(frame.premix.Data, mixing.ChannelData{frame.silentData()})
+	}
 }

@@ -12,6 +12,34 @@ func almostEqual(a, b float64, tol float64) bool {
 	return math.Abs(a-b) <= tol
 }
 
+func TestPanBuffer(t *testing.T) {
+	var buf PanBuffer
+	input := volume.Matrix{
+		Channels:     4,
+		StaticMatrix: volume.StaticMatrix{1, -0.2, 0.5, 0.25},
+	}
+
+	for _, channels := range []int{1, 2, 4} {
+		mixer := GetPanMixer(channels)
+		for _, pan := range []panning.Position{
+			panning.CenterAhead,
+			panning.SurroundPosition,
+			{Angle: 0.37, Distance: 1.25},
+		} {
+			for _, width := range []float32{0, 0.6, 1} {
+				want := mixer.GetMixingMatrix(pan, width)
+				got := buf.Set(mixer, pan, width)
+				if got.Apply(0.7) != want.Apply(0.7) || got.ApplyToMatrix(input) != want.ApplyToMatrix(input) {
+					t.Fatalf("pan mismatch: channels %d position %v width %g",
+						channels,
+						pan,
+						width)
+				}
+			}
+		}
+	}
+}
+
 func TestPanMixerMonoMatrix(t *testing.T) {
 	mixer := GetPanMixer(1)
 	if mixer == nil {

@@ -2,6 +2,7 @@ package mixing
 
 import (
 	"bytes"
+	"slices"
 	"time"
 
 	"github.com/gotracker/playback/mixing/panning"
@@ -22,6 +23,27 @@ type SampleMixIn struct {
 // be eventually sent out to the sound output device after
 // conversion to the output format
 type MixBuffer []volume.Matrix
+
+func (m *MixBuffer) Reset(samples int) {
+	*m = slices.Grow((*m)[:0], samples)[:samples]
+	clear(*m)
+}
+
+func (m MixBuffer) AppendPCM(dst []byte, channels int, gain volume.Volume, formatter sampling.Formatter) []byte {
+	stride := formatter.Size()
+	offset := len(dst)
+	size := len(m) * channels * stride
+	dst = slices.Grow(dst, size)[:offset+size]
+	for _, frame := range m {
+		mixed := frame.Apply(gain).ToChannels(channels)
+		for channel := range channels {
+			_ = formatter.WriteAt(dst, int64(offset), mixed.Get(channel))
+			offset += stride
+		}
+	}
+
+	return dst
+}
 
 // C returns a channel and a function that flushes any outstanding mix-ins and closes the channel
 func (m *MixBuffer) C() (chan<- SampleMixIn, func()) {
@@ -83,14 +105,17 @@ func (m *MixBuffer) ToIntStream(outputChannels int, samples int, bitsPerSample i
 	for c := range data {
 		data[c] = make([]int32, samples)
 	}
-	for i, samp := range *m {
-		buf := samp.Apply(mixerVolume)
-		d := buf.ToChannels(outputChannels)
-		for c := 0; c < outputChannels; c++ {
-			data[c][i] = d.StaticMatrix[c].ToIntSample(bitsPerSample)
+	m.WriteInts(data, bitsPerSample, mixerVolume)
+	return data
+}
+
+func (m MixBuffer) WriteInts(dst [][]int32, bitsPerSample int, gain volume.Volume) {
+	for idx, frame := range m {
+		mixed := frame.Apply(gain).ToChannels(len(dst))
+		for channel := range dst {
+			dst[channel][idx] = mixed.Get(channel).ToIntSample(bitsPerSample)
 		}
 	}
-	return data
 }
 
 // ToRenderDataWithBufs converts a mixbuffer into a byte stream intended to be

@@ -4,18 +4,25 @@ import (
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/output"
+	"github.com/gotracker/playback/player/render"
 )
 
 // Sampler is a container of sampler/mixer settings.
 //
 // Concurrency and ownership:
-// - OnGenerate runs synchronously during rendering; long-running callbacks will stall playback.
-// - Mixer should be configured before playback starts; do not mutate it while playback or callbacks run.
-// - External goroutines must not race with Sampler state (SampleRate, StereoSeparation, Mixer).
+//   - OnGenerate and OnStereo run synchronously. OnGenerate receives independent
+//     premix data unless ReusePremix is true. Reused data, including metadata,
+//     belongs to the machine and must be consumed or copied during the callback.
+//   - OnStereo requires Stereo and nil OnGenerate. It receives the row and the
+//     final, mastered bus. Copy or swap out Frames before asynchronous use.
+//   - Mixer should be configured before playback starts; do not mutate it while playback or callbacks run.
+//   - External goroutines must not race with Sampler state (SampleRate, StereoSeparation, Mixer).
 type Sampler struct {
 	SampleRate       int
 	BaseClockRate    frequency.Frequency
 	OnGenerate       func(premix *output.PremixData)
+	ReusePremix      bool
+	OnStereo         func(render.RowRender, *mixing.StereoMixer)
 	StereoSeparation float32
 
 	// Stereo opts into direct, built-in stereo mixing. Set OnGenerate to nil
