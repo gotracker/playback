@@ -59,7 +59,7 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	}
 
 	data := details.PrepareData()
-	next, mixed := details.Mix.MixMono(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
+	next, mixed := details.Mix.MixBlocks(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
 	if !mixed {
 		for idx := range data.Data {
 			sample := out.ApplyFilter(rs.GetSample(next)).Apply(1)
