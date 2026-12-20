@@ -35,6 +35,8 @@ Take a look at a few examples provided in the [internal/examples](internal/examp
 
 For caller-owned stereo buffers, device callbacks and sample-timed gain or balance changes, see [pull rendering](mixing/STEREO.md#pull-rendering).
 
+For instrument and group routing, shared effects, convolution and spatial output, see [audio buses](mixing/STEREO.md#audio-buses).
+
 ## Bugs
 
 ### Known bugs

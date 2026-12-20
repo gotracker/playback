@@ -16,6 +16,8 @@ type voicerSampler interface {
 	GetSample(pos sampling.Pos) volume.Matrix
 }
 
+func (v *xmVoice[TPeriod]) InstrumentNumber() int { return v.inst.InstrumentNumber() }
+
 func (v *xmVoice[TPeriod]) Underruns() uint64 {
 	if source, ok := v.voicer.(interface{ Underruns() uint64 }); ok {
 		return source.Underruns()

@@ -30,6 +30,7 @@ type StereoMixer struct {
 
 	DisableBlockVoices bool
 	Telemetry          *Telemetry
+	Graph              *BusGraph
 	mono               monoBuffer
 	multi              blockBuffer
 	center             StereoFrame
@@ -51,6 +52,9 @@ func (m *StereoMixer) Begin(frames int, separation float32) {
 
 	m.center = stereoLevels(panning.CenterAhead)
 	m.width = newStereoWidth(separation)
+	if m.Graph != nil {
+		m.Graph.begin(frames, m.Telemetry)
+	}
 }
 
 func (m *StereoMixer) matrix(slot int, pan panning.Position) StereoMatrix {
@@ -78,6 +82,22 @@ type SampleFilter interface {
 func (m *StereoMixer) MixVoice(slot int, pan panning.Position, src sampling.SampleStream,
 	filter SampleFilter, pos sampling.Pos, step float32) sampling.Pos {
 	a := m.matrix(slot, pan)
+	if graph := m.Graph; graph != nil && graph.sources != nil {
+		if taps, ok := graph.sources.lookup(slot, src); ok {
+			direct := m.Frames
+			m.Frames = graph.scratch
+			clear(m.Frames)
+			next := m.mixVoice(a, src, filter, pos, step)
+			m.Frames = direct
+			graph.sendVoice(taps)
+			return next
+		}
+	}
+
+	return m.mixVoice(a, src, filter, pos, step)
+}
+
+func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step float32) sampling.Pos {
 	if m.DisableBlockVoices {
 		m.Telemetry.fallback(FallbackDisabled)
 	} else {
@@ -164,11 +184,32 @@ func (m *StereoMixer) AddPremix(d Data) error {
 
 // ApplyMaster applies the final gain once, after all synth adjustments.
 func (m *StereoMixer) ApplyMaster(gain volume.Volume) {
+	if m.Graph != nil {
+		m.Graph.process(m.Frames, gain, false)
+		return
+	}
+
 	dst := m.Frames
 	for i := range dst {
 		dst[i][0] = gain.ApplySingle(dst[i][0])
 		dst[i][1] = gain.ApplySingle(dst[i][1])
 	}
+}
+
+func (m *StereoMixer) Drain() bool {
+	graph := m.Graph
+	if graph == nil || graph.remaining == 0 {
+		return false
+	}
+
+	size := min(graph.remaining, cap(graph.scratch))
+	if cap(m.Frames) > 0 {
+		size = min(size, cap(m.Frames))
+	}
+
+	m.Begin(size, 1)
+	graph.process(m.Frames, graph.lastGain, true)
+	return true
 }
 
 // AppendPCM16LE appends clipped, signed interleaved PCM. Reuse dst[:0]

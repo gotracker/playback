@@ -40,6 +40,133 @@ s.Stereo.Route = func(slot int, a mixing.StereoMatrix) mixing.StereoMatrix {
 }
 ```
 
+## Audio buses
+
+Leave `StereoMixer.Graph` nil for the original single-bus path. A graph is
+optional on the direct stereo sampler, including when using `pull`. It does
+not change premix stems. For example, before the tick loop above, send
+instrument 1 to a dry group and to a shared room at a quarter level:
+
+```go
+const (
+    instrumentBus = iota
+    dryGroup
+    room
+    master
+)
+identity := mixing.BusMatrix{{1}, {0, 1}}
+toMaster := mixing.BusSend{To: master, Matrix: identity}
+graph, err := mixing.NewBusGraph([]mixing.Bus{
+    {Kind: mixing.InstrumentBus, Channels: 2, Sends: []mixing.BusSend{
+        {To: dryGroup, Matrix: identity},
+        {To: room, Matrix: mixing.BusMatrix{{.25}, {0, .25}}},
+    }},
+    {Kind: mixing.GroupBus, Channels: 2, Sends: []mixing.BusSend{toMaster}},
+    {Kind: mixing.AuxiliaryBus, Channels: 2, Sends: []mixing.BusSend{toMaster},
+        Effects: []mixing.BusEffect{mixing.Reverb(48000, 750*time.Millisecond)}},
+    {Kind: mixing.MasterBus, Channels: 2},
+}, 2048)
+if err != nil {
+    return err
+}
+plan, err := graph.PrepareSources(mixing.SourceRoutes{
+    Instruments: map[int][]mixing.BusSend{1: {{To: instrumentBus, Matrix: identity}}},
+})
+if err != nil {
+    return err
+}
+if err := graph.SetSources(plan); err != nil {
+    return err
+}
+s.Stereo.Graph = graph
+```
+
+Bus indices are positions in the declaration. Use one master with no outgoing
+sends. Each bus has 1, 2 or 4 channels. Each `BusMatrix[output][input]` is a
+signed finite gain. The compiler skips zeros, preserves send, row and column
+order, and rejects invalid lanes and zero-delay cycles, including self-sends.
+Processors run in a stable dependency order, once per bus per block of frames.
+Put feedback inside an effect, not on an edge between buses.
+
+Each software voice advances once. Sends see the stereo pair **after** voice
+inserts, channel filters, width, panning and `Stereo.Route`. Omit the dry send
+for wet-only audio. A zero `Stereo.Route` silences all sends for that voice.
+Unmapped voices and hardware go straight to the master. The final gain is
+applied once, after master effects and hardware adjustments.
+
+- `SourceRoutes.Slots` uses zero-based render slots and takes precedence over
+  `Instruments`, which uses one-based tracker numbers. Instrument routes follow
+  sampled voices into past-note slots. Custom streams can implement
+  `InstrumentNumber() int`. An explicitly empty send list mutes while advancing.
+- Prepare the graph and plans outside rendering. Size the graph reservation
+  and `StereoMixer.Frames` for the largest tick; larger ticks grow buffers.
+  Plans own their compiled taps. `PrepareSources` and `SetSources` can run on
+  a control goroutine. Each `Begin` snapshots the latest published plan for
+  the whole tick. `SetSources(nil)` restores direct inputs. Swapping plans
+  keeps effect history; a plan belongs to its graph only.
+- Give each playback stream its own graph. Only the render owner may process
+  it or replace `StereoMixer.Graph` between ticks. Rebuilding the graph starts
+  fresh effect state. Do not copy a graph or mutate live processors.
+
+### Shared effects and tails
+
+`Bus.Effects` runs in slice order. Each `BusEffect` factory prepares a private
+`BusProcessor` for the bus width. `Process` modifies the active lanes of
+`[]volume.StaticMatrix` in place. Accept arbitrary block lengths and silence;
+do not retain the frames. `TailFrames()` declares the maximum additional
+frames after the last nonzero input. Serial durations add; parallel paths use
+the longest duration reaching the master. Disconnected buses do not extend it.
+
+- `mixing.Delay(spacing, repeats, decay)` is wet-only. Positive spacing is in
+  frames. The first echo has unity gain, and each subsequent echo is scaled
+  by `decay` in `[-1, 1]`. The tail is `spacing * repeats` frames.
+- `mixing.Reverb(rate, decay)` is a wet-only room with four feedback delay
+  lines per channel. Use the output sample rate and at least 50 ms of decay.
+- For an impulse response, import
+  `github.com/gotracker/playback/mixing/convolution` and use
+  `convolution.New(ir)` or `convolution.New(leftIR, rightIR)`. Supply one
+  nonempty `[]volume.Volume` for all lanes or one per lane, at the output
+  rate. The processor includes tap zero; omit a dry tap in a wet-only IR.
+  Preparation copies the responses and allocates the FFT plans and per-lane
+  state. The first 128 taps run directly, with 128-frame FFT partitions for
+  later taps and no additional block latency. The longest IR length minus one
+  sets the tail. Only this optional package imports Gonum's pure-Go FFT.
+
+When `Tick` returns `song.ErrStopSong`, process any remaining tail **before**
+returning from the loop. `Drain` uses the last master gain without advancing
+the tracker or invoking `OnStereo`. Consume each borrowed block immediately:
+
+```go
+for s.Stereo.Drain() {
+    pcm = s.Stereo.AppendPCM16LE(pcm[:0])
+    if _, err := out.Write(pcm); err != nil {
+        return err
+    }
+}
+```
+
+`graph.TailFrames()` reports the remaining duration. For native output, read
+`frames, channels := graph.MasterFrames()` after a successful tick or drain.
+The frames are borrowed until the next `Begin`. Mono masters average direct
+stereo inputs; quad takes direct stereo on the front pair. `StereoMixer.Frames`
+and pull output always use the stereo fold: mono at equal power or quad at the
+average of front and rear on each side.
+
+### Spatial sends
+
+`mixing.SpatialMatrix(inputs, outputs, azimuth, distance)` prepares a point
+source matrix for mono, stereo or quad. Use two inputs for a voice send.
+Azimuth is in radians, zero ahead and positive to the right. Distance must be
+positive; gain is unity through one unit, then falls with inverse square.
+Stereo pans at equal power; quad interpolates between adjacent speakers
+(lane order front left, front right, rear left, rear right). The source lanes
+are averaged, so use an explicit matrix to preserve discrete stereo or route
+opposite-phase channels independently.
+
+Run `go test ./mixing -run '^$' -bench '^BenchmarkBusGraph$' -benchmem` from
+the playback module to compare a 16-voice direct mix, two sends per voice,
+shared delay plus room, and one second of convolution at 48 kHz.
+
 ## Pull rendering
 
 Use `github.com/gotracker/playback/player/pull` when the caller chooses the
@@ -68,8 +195,10 @@ take longer than a short device deadline.
 
 Use `dst[:n]` even on error. A short result has a silent suffix. The original
 `song.ErrStopSong` or source error is retained; a successful tick producing
-no frames stops with `io.ErrNoProgress`. If a request ends exactly at the
-song boundary, the next nonempty request discovers the stop.
+no frames stops with `io.ErrNoProgress`. On normal song end, both `Render`
+and the ring producer automatically drain graph tails through host automation
+before returning the stop. Other source errors do not drain. If a request ends
+exactly at the final frame, the next nonempty request discovers the stop.
 
 ### Device callbacks
 
@@ -369,11 +498,6 @@ their matrices; custom panners and callbacks control their own allocations.
   it has copied, written or finished playing the audio. Row snapshots can
   outlive the audio slot. `--disable-block-voices` changes voice processing,
   not the output mode or the ownership rules.
-- For more outputs, keep one stereo pair or mono lane per destination bus.
-  Prepare a flat list of nonzero sends per source. Render a source once and
-  fan it out to each send, advancing the sample and filter only once. For
-  several destinations, benchmark a short reusable source block against
-  an inner loop over sends. Preserve the single-bus fast path.
 
 ## Render telemetry
 
