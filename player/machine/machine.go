@@ -131,7 +131,7 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	globals[TGlobalVolume]
 	singleRow
 	channels  []channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
-	pastNotes []pastNote[TPeriod]
+	pastNotes []pastNote
 
 	ticker ticker
 	age    int
@@ -144,6 +144,7 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	hardwareSynths []hardwareSynth
 	buffers        renderBuffers
 	voiceSteals    uint64
+	pool           voicePool
 
 	rowStringer render.RowStringer
 	// 1:1 with channels

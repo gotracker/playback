@@ -11,6 +11,7 @@ import (
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/render"
 	voiceCore "github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/pcm"
 )
@@ -65,6 +66,29 @@ func TestS3MVoiceSetupAndSample(t *testing.T) {
 	}
 	if fv := v.GetFinalVolume(); fv <= 0 {
 		t.Fatalf("expected final volume > 0, got %v", fv)
+	}
+}
+
+func TestOPL2NeverVirtual(t *testing.T) {
+	current := makeS3MVoice()
+	inst := makeS3MInstrument()
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	var output render.Channel[period.Amiga]
+	output.StartVoice(current, nil)
+	if !output.CanVirtualize(false) {
+		t.Fatal("PCM voice should allow cursor-only playback")
+	}
+
+	inst.Inst = &instrument.OPL2{}
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	if output.CanVirtualize(false) || output.CanVirtualize(true) {
+		t.Fatal("shared chip voice must remain physical under both policies")
 	}
 }
 

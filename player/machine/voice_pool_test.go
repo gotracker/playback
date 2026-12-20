@@ -1,0 +1,450 @@
+package machine
+
+import (
+	"math"
+	"testing"
+
+	"github.com/gotracker/playback/filter"
+	"github.com/gotracker/playback/frequency"
+	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/mixing/volume"
+	"github.com/gotracker/playback/output"
+	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/player/pull"
+	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/song"
+)
+
+type budgetPeriod struct{ stubPeriodCalc }
+
+func (budgetPeriod) GetSamplerAdd(stubPeriod, frequency.Frequency, frequency.Frequency) float64 {
+	return 0.227
+}
+
+type budgetVoice struct {
+	stereoTestVoice
+	level volume.Volume
+	done  bool
+}
+
+func (source *budgetVoice) VirtualSample() (int, filter.Filter) { return 2, nil }
+func (source *budgetVoice) GetFinalVolume() volume.Volume       { return source.level }
+func (source *budgetVoice) IsDone() bool                        { return source.done }
+
+func TestVoiceBudget(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		engine := premixFixture(2)
+		engine.ms.PeriodConverter = budgetPeriod{}
+		var priority [3]int
+		budget := settings.VoiceBudget{
+			MaxPhysical: 1,
+			HoldTicks:   2,
+			Hysteresis:  0.1,
+			Priority:    func(slot int) int { return priority[slot] },
+		}
+
+		if err := engine.pool.prepare(engine.VoiceSlots(), budget); err != nil {
+			t.Fatal(err)
+		}
+
+		voices := [3]budgetVoice{{level: 0.1}, {level: 0.5}, {level: 0.5}}
+		for slot := range voices {
+			engine.voiceChannel(slot).StartVoice(&voices[slot], nil)
+		}
+
+		var stats mixing.Telemetry
+		out := sampler.NewSampler(129, 2, 1, nil)
+		out.ReusePremix = true
+		if direct {
+			out.Stereo = &mixing.StereoMixer{Telemetry: &stats}
+		} else {
+			out.Mixer().Telemetry = &stats
+		}
+
+		var cursor sampling.Pos
+		var samples [3]int
+		for tick, winner := range []int{0, 0, 1, 1, 1, 2, 2, 1, 0} {
+			switch tick {
+			case 3:
+				voices[2].level = 1
+			case 4:
+				voices[2].level = 0.54
+			case 5:
+				voices[2].level = 0.56
+			case 6:
+				priority[1] = 1
+			case 8:
+				engine.actualOutputs[0].BeginNote()
+			}
+
+			if err := engine.Render(out); err != nil {
+				t.Fatal(err)
+			}
+
+			for range 129 {
+				cursor.Add(0.227)
+			}
+
+			samples[winner] += 129
+			for slot := range voices {
+				current := &voices[slot]
+				if current.pos != cursor || current.samples != samples[slot] || current.ticks != tick+1 {
+					t.Fatalf("direct=%v tick %d slot %d: cursor %v vs %v, reads %d vs %d, ticks %d",
+						direct,
+						tick,
+						slot,
+						current.pos,
+						cursor,
+						current.samples,
+						samples[slot],
+						current.ticks)
+				}
+			}
+
+			if stats.Voices != (mixing.VoiceCounts{
+				Physical:   1,
+				Virtual:    2,
+				Foreground: 1,
+				PastNotes:  2,
+			}) {
+				t.Fatal(stats.Voices)
+			}
+		}
+
+		if allocs := testing.AllocsPerRun(100, func() {
+			if err := engine.Render(out); err != nil {
+				t.Fatal(err)
+			}
+		}); allocs != 0 {
+			t.Fatalf("direct=%v: warmed budget allocated %g objects",
+				direct,
+				allocs)
+		}
+	}
+}
+
+func TestVoiceBudgetSettings(t *testing.T) {
+	for _, budget := range []settings.VoiceBudget{
+		{MaxPhysical: -1},
+		{HoldTicks: -1},
+		{ProtectTicks: -1},
+		{ResetAndFadeFrames: -1},
+		{Hysteresis: -1},
+		{Hysteresis: math.NaN()},
+		{Hysteresis: math.Inf(1)},
+	} {
+		var pool voicePool
+		if err := pool.prepare(2, budget); err == nil {
+			t.Fatalf("accepted invalid voice budget: %+v",
+				budget)
+		}
+	}
+
+	var user settings.UserSettings
+	user.VoiceBudget.MaxPhysical = 1
+	user.Reset()
+	var pool voicePool
+	if err := pool.prepare(2, user.VoiceBudget); err != nil || pool.slots != nil || pool.candidates != nil {
+		t.Fatal("reset must bypass scheduling", err)
+	}
+}
+
+func TestVoiceBudgetSpareCapacity(t *testing.T) {
+	engine := premixFixture(2)
+	if err := engine.pool.prepare(3, settings.VoiceBudget{MaxPhysical: 1, HoldTicks: 4}); err != nil {
+		t.Fatal(err)
+	}
+
+	voices := [3]budgetVoice{{level: 1}, {level: 0.5}, {level: 1}}
+	for slot := range voices {
+		engine.voiceChannel(slot).StartVoice(&voices[slot], nil)
+	}
+
+	var stats mixing.Telemetry
+	out := sampler.NewSampler(4, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{Telemetry: &stats}
+	if err := engine.Render(out); err != nil {
+		t.Fatal(err)
+	}
+
+	voices[0].done = true
+	if err := engine.Render(out); err != nil {
+		t.Fatal(err)
+	}
+	if voices[0].samples != 4 || voices[1].samples != 0 || voices[2].samples != 4 || stats.Voices.Physical != 1 {
+		t.Fatal("loudest held voice did not fill the vacant slot", stats.Voices)
+	}
+
+	for slot := range engine.virtualOutputs {
+		engine.virtualOutputs[slot].OutputFilter = filter.NewAmigaLPF(48000)
+	}
+
+	if err := engine.Render(out); err != nil {
+		t.Fatal(err)
+	}
+
+	if voices[1].samples != 4 || voices[2].samples != 8 || stats.Voices.Physical != 2 || stats.Voices.Virtual != 0 {
+		t.Fatal("exact filter histories must take precedence over the budget", stats.Voices)
+	}
+}
+
+func TestVoiceBudgetWetOnly(t *testing.T) {
+	engine := premixFixture(1)
+	if err := engine.pool.prepare(2, settings.VoiceBudget{MaxPhysical: 1, HoldTicks: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	voices := [2]budgetVoice{{level: 1}, {level: 0.75}}
+	for slot := range voices {
+		engine.voiceChannel(slot).StartVoice(&voices[slot], nil)
+	}
+
+	identity := mixing.BusMatrix{{1}, {0, 1}}
+	graph, err := mixing.NewBusGraph([]mixing.Bus{
+		{Kind: mixing.AuxiliaryBus, Channels: 2, Sends: []mixing.BusSend{{To: 1, Matrix: identity}}},
+		{Kind: mixing.MasterBus, Channels: 2},
+	}, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := graph.PrepareSources(mixing.SourceRoutes{Slots: map[int][]mixing.BusSend{
+		0: {{To: 1, Matrix: mixing.BusMatrix{{0.25}}}}, 1: {{To: 0, Matrix: identity}},
+	}})
+	if err != nil || graph.SetSources(plan) != nil {
+		t.Fatal(err)
+	}
+
+	out := sampler.NewSampler(16, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{Graph: graph}
+	for range 2 {
+		if err := engine.Render(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if voices[0].samples != 16 || voices[1].samples != 16 || out.Stereo.Frames[0] == (mixing.StereoFrame{}) {
+		t.Fatal("wet-only voice did not win after foreground attack")
+	}
+}
+
+type resetFilter struct {
+	*filter.AmigaLPF
+	resets int
+}
+
+func (stage *resetFilter) Filter(input volume.Matrix) volume.Matrix { return input }
+func (stage *resetFilter) ResetHistory()                            { stage.resets++ }
+
+type tailFilter struct {
+	*filter.AmigaLPF
+	frames int
+	calls  int
+	last   volume.Matrix
+}
+
+func (stage *tailFilter) TailFrames() int { return stage.frames }
+
+func (stage *tailFilter) Filter(input volume.Matrix) volume.Matrix {
+	stage.calls++
+	if input.StaticMatrix != (volume.StaticMatrix{}) {
+		stage.last = input
+	}
+
+	return stage.last
+}
+
+func TestVoiceTail(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		engine := premixFixture(0)
+		current := &budgetVoice{level: 1}
+		engine.actualOutputs[0].StartVoice(current, nil)
+		stage := &tailFilter{AmigaLPF: filter.NewAmigaLPF(48000), frames: 6}
+		engine.actualOutputs[0].PluginFilter = stage
+		var stats mixing.Telemetry
+		var stem mixing.MixBuffer
+		out := sampler.NewSampler(4, 2, 1, func(data *output.PremixData) { stem = data.Data[0][0].Data })
+		out.ReusePremix = true
+		if direct {
+			out.OnGenerate = nil
+			out.Stereo = &mixing.StereoMixer{Telemetry: &stats}
+		} else {
+			out.Mixer().Telemetry = &stats
+		}
+
+		for tick, audible := range []int{4, 4, 2, 0} {
+			if err := engine.Render(out); err != nil {
+				t.Fatal(err)
+			}
+
+			current.done = true
+			for frame := range 4 {
+				var heard bool
+				if direct {
+					heard = out.Stereo.Frames[frame] != (mixing.StereoFrame{})
+				} else {
+					heard = stem[frame].StaticMatrix != (volume.StaticMatrix{})
+				}
+
+				if heard != (frame < audible) {
+					t.Fatal(direct, tick, frame, heard)
+				}
+			}
+
+			if (tick == 1 || tick == 2) && stats.Voices.Draining != 1 {
+				t.Fatal("expected draining voice", stats.Voices)
+			}
+		}
+
+		if current.ticks != 1 || current.samples != 4 || stage.calls != 10 || stats.Voices.Free != 1 {
+			t.Fatal(current.ticks, current.samples, stage.calls, stats.Voices)
+		}
+	}
+}
+
+func TestVoicePremixEnd(t *testing.T) {
+	for _, reuse := range []bool{false, true} {
+		engine := premixFixture(1)
+		current := &budgetVoice{level: 1}
+		engine.actualOutputs[0].StartVoice(current, nil)
+		stage := &tailFilter{AmigaLPF: filter.NewAmigaLPF(48000), frames: 6}
+		engine.actualOutputs[0].PluginFilter = stage
+		synth := &stubHardwareSynth{}
+		engine.hardwareSynths = []hardwareSynth{synth}
+		var gain volume.Volume
+		calls := 0
+		out := sampler.NewSampler(4, 2, 1, func(data *output.PremixData) {
+			if calls == 0 {
+				gain = data.MixerVolume
+			} else if data.Userdata != nil || data.MixerVolume != gain || data.SamplesLen != 6-2*calls ||
+				len(data.Data[0]) != 2 || len(data.Data[0][0].Data) != data.SamplesLen || data.Data[0][0].Data[0].Get(0) == 0 {
+				t.Fatalf("bad tail callback %d: %+v",
+					calls,
+					data)
+			}
+
+			calls++
+		})
+		out.ReusePremix = reuse
+		if err := engine.Render(out); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, want := range []bool{true, true, false} {
+			if got, err := engine.DrainPremix(out); err != nil || got != want {
+				t.Fatal(got, err)
+			}
+		}
+
+		if calls != 3 || current.ticks != 1 || stage.calls != 10 || synth.called != 1 {
+			t.Fatal(calls, current.ticks, stage.calls, synth.called)
+		}
+	}
+}
+
+type singleTick struct {
+	MachineTicker
+	calls int
+}
+
+func (source *singleTick) Tick(out *sampler.Sampler) error {
+	source.calls++
+	if source.calls > 1 {
+		return song.ErrStopSong
+	}
+
+	return source.Render(out)
+}
+
+func TestPullVoiceAndBusTails(t *testing.T) {
+	engine := premixFixture(0)
+	current := &budgetVoice{level: 1}
+	engine.actualOutputs[0].StartVoice(current, nil)
+	stage := &tailFilter{AmigaLPF: filter.NewAmigaLPF(48000), frames: 6}
+	engine.actualOutputs[0].PluginFilter = stage
+	graph, err := mixing.NewBusGraph([]mixing.Bus{{
+		Kind: mixing.MasterBus, Channels: 2, Effects: []mixing.BusEffect{mixing.Delay(2, 1, 0)},
+	}}, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := sampler.NewSampler(4, 2, 0.5, nil)
+	out.Stereo = &mixing.StereoMixer{Graph: graph}
+	source := &singleTick{MachineTicker: engine}
+	player, err := pull.New(source, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var frames [15]mixing.StereoFrame
+	if count, err := player.Render(frames[:5]); err != nil || count != 5 {
+		t.Fatal(count, err)
+	}
+
+	if count, err := player.Render(frames[5:]); err != song.ErrStopSong || count != 7 {
+		t.Fatal(count, err)
+	}
+
+	for index, sample := range frames {
+		var want mixing.StereoFrame
+		if index >= 2 && index < 12 {
+			want = frames[2]
+		}
+
+		if sample != want || frames[2] == (mixing.StereoFrame{}) {
+			t.Fatal(index, sample, want)
+		}
+	}
+
+	if source.calls != 2 || current.ticks != 1 || current.samples != 4 || stage.calls != 10 || out.Stereo.Drain() {
+		t.Fatal("unexpected tracker, sample or effect advancement")
+	}
+}
+
+func TestVoiceBudgetStateful(t *testing.T) {
+	for _, fade := range []int{0, 8} {
+		engine := premixFixture(1)
+		if err := engine.pool.prepare(2, settings.VoiceBudget{MaxPhysical: 1, HoldTicks: 1, ResetAndFadeFrames: fade}); err != nil {
+			t.Fatal(err)
+		}
+
+		front, past := &budgetVoice{level: 0.25}, &budgetVoice{level: 1}
+		engine.actualOutputs[0].StartVoice(front, nil)
+		engine.virtualOutputs[0].StartVoice(past, nil)
+		stage := &resetFilter{AmigaLPF: filter.NewAmigaLPF(48000)}
+		engine.virtualOutputs[0].PluginFilter = stage
+		out := sampler.NewSampler(4, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		if err := engine.Render(out); err != nil {
+			t.Fatal(err)
+		}
+
+		full := out.Stereo.Frames[0][0]
+		if fade == 0 {
+			if stage.resets != 0 || past.samples != 4 || front.samples != 0 {
+				t.Fatal("exact filter continuity not preserved")
+			}
+
+			continue
+		}
+
+		if stage.resets != 1 || past.samples != 0 || front.samples != 4 || full == 0 {
+			t.Fatal("expected explicit filter reset on demotion")
+		}
+
+		for tick := range 2 {
+			if err := engine.Render(out); err != nil {
+				t.Fatal(err)
+			}
+
+			for frame, sample := range out.Stereo.Frames {
+				want := full * volume.Volume(tick*4+frame+1) / 8
+				if math.Abs(float64(sample[0]-want)) > 1e-6 {
+					t.Fatal(tick, frame, sample, want)
+				}
+			}
+		}
+	}
+}

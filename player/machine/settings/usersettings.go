@@ -7,6 +7,15 @@ import (
 	"github.com/gotracker/playback/tracing"
 )
 
+type VoiceBudget struct {
+	MaxPhysical        int
+	ProtectTicks       int
+	HoldTicks          int
+	Hysteresis         float64
+	ResetAndFadeFrames int
+	Priority           func(slot int) int
+}
+
 type UserSettings struct {
 	Tracer        tracing.TracerWithClose
 	SongLoopCount int
@@ -25,6 +34,7 @@ type UserSettings struct {
 	IgnoreUnknownEffect  bool
 	EnableNewNoteActions bool
 	CubicInterpolation   bool
+	VoiceBudget          VoiceBudget
 }
 
 type QuirkOverride[T any] = optional.Value[T]
@@ -58,6 +68,7 @@ func (s *UserSettings) Reset() {
 	s.IgnoreUnknownEffect = false
 	s.EnableNewNoteActions = true
 	s.CubicInterpolation = false
+	s.VoiceBudget = VoiceBudget{}
 }
 
 func (s *UserSettings) SetupTracingWithFilename(filename string) error {

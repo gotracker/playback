@@ -145,7 +145,9 @@ for s.Stereo.Drain() {
 }
 ```
 
-`graph.TailFrames()` reports the remaining duration. For native output, read
+`graph.TailFrames()` reports the remaining bus duration, excluding any
+upstream note tails. `Drain` processes note tails first, including when
+there is no graph. For native output, read
 `frames, channels := graph.MasterFrames()` after a successful tick or drain.
 The frames are borrowed until the next `Begin`. Mono masters average direct
 stereo inputs; quad takes direct stereo on the front pair. `StereoMixer.Frames`
@@ -166,6 +168,114 @@ opposite-phase channels independently.
 Run `go test ./mixing -run '^$' -bench '^BenchmarkBusGraph$' -benchmem` from
 the playback module to compare a 16-voice direct mix, two sends per voice,
 shared delay plus room, and one second of convolution at 48 kHz.
+
+## Voice pools and virtualization
+
+The default is unlimited physical rendering. Both stereo and premix render
+foreground and past notes in slot order. A past note is a note that survived
+a new-note action, not necessarily a virtual voice. A fading note can still
+produce audio. Hardware synthesis follows software voices and is never
+virtualized per note.
+
+To opt in, configure `github.com/gotracker/playback/player/machine/settings`
+before creating a machine. For example, to target 16 physical voices:
+
+```go
+var user settings.UserSettings
+user.Reset()
+user.VoiceBudget = settings.VoiceBudget{
+  MaxPhysical: 16,
+  ProtectTicks: 1,
+  HoldTicks: 2,
+  Hysteresis: 0.10,
+}
+player, err := machine.NewMachine(data, user)
+if err != nil {
+  return err
+}
+```
+
+`MaxPhysical: 0` bypasses selection entirely. Negative fields and non-finite
+hysteresis are rejected. The other values shown are the defaults for a
+positive budget. Selection runs once per rendered tick, before mixing:
+
+1. Preserve sources that cannot safely skip audio work. They consume budget
+   first and can exceed it if necessary. This includes unknown sources, OPL2
+   and filters requiring exact history. Draining effects run separately.
+2. Prefer new foreground attacks for `ProtectTicks`. The most recent change
+   between physical and virtual is held for `HoldTicks`, subject to protected
+  attacks and mandatory physical voices. A held virtual voice can fill a
+  vacant slot but cannot displace another candidate. For simultaneous
+  attacks beyond capacity the normal ranking breaks ties.
+3. Higher `Priority(slot int) int` wins (nil means equal priority). Then rank
+   by absolute final voice volume times estimated dry plus auxiliary gain.
+   Gains follow the compiled sends to master, ignoring phase cancellation,
+   custom pan callbacks and DSP amplification. A physical incumbent gets a
+   relative `Hysteresis` bonus, 10% by default. Lower slot number wins ties.
+
+`Priority` runs on the render owner. Keep it bounded and allocation-free.
+Physical voices use normal sampling, inserts, channel DSP and mixing. Virtual
+PCM voices skip those operations but advance the same fractional cursor,
+tick effects, envelopes and releases. Promotion resumes at the current cursor,
+including across loops. The premix slot remains present with silent samples.
+Custom seekable voices may implement `render.VirtualSource` by returning their
+PCM channel count and voice insert from `VirtualSample()`; zero channels opts
+out. Only advertise sources for which skipped reads require no state updates.
+
+Set `ResetAndFadeFrames` to a positive frame count **only** when a lossy
+transition is acceptable. This allows demotion of voices whose filters all
+support `ResetHistory()` and have no declared tail. The built-in Amiga low-pass
+and IT resonant filters support it. Demotion clears their histories; promotion
+fades in after channel DSP over the specified frames, using scalar processing
+while the fade is active. With zero, filtered voices retain exact continuity.
+
+### Slot ownership and delayed actions
+
+Machines reserve the song's foreground slots followed by the format's
+past-note capacity. Slot ownership records and budget scratch are allocated
+at setup. Cloning a format voice or changing instruments can still allocate.
+Past-note allocation prefers a free slot, then the shortest remaining drain,
+then the quietest live note with the lowest slot breaking ties. Reassignment
+ends the old lifetime. A new attack on the same foreground object also
+changes its generation.
+
+Use the optional `machine.VoiceController` on the render owner. Capture the
+handle when scheduling an action, not when delivering it:
+
+```go
+voices := player.(machine.VoiceController)
+handle, live := voices.VoiceAt(0)
+// Later, between ticks on the same machine:
+if live {
+  applied := voices.ApplyVoiceAction(handle, note.ActionRelease)
+  _ = applied
+}
+```
+
+`VoiceSlots()` is the fixed capacity. A handle is scoped to its machine.
+`ApplyVoiceAction` accepts cut, release or fadeout, returning false for stale,
+free or unsupported targets. These are owner operations, not concurrent queue
+methods. Do not call them from a device thread while the producer is rendering.
+
+### Per-voice tails
+
+Filters can declare `TailFrames() int` or use `filter.WithTail` to give an
+existing filter a finite duration. For example, before rendering, use
+`voices.SetChannelFilter(0, filter.WithTail(filter.NewAmigaLPF(48000), 64))`
+and check the returned error. This replaces that foreground channel's output
+filter. Give each channel its own instance. The wrapper uses scalar filtering.
+
+When the source finishes, its insert and channel stages receive silence for
+the sum of their declared frame counts. The slot retains its panning and
+instrument routing without advancing the sample or ticking the note. Once
+drained it is free. Reusing the slot for another note ends the old drain.
+No filter tails are added to existing songs unless a stage declares one.
+
+At normal song end, use `s.Stereo.Drain()` as shown above; pull rendering
+does this automatically. For premix, call `voices.DrainPremix(s)` with the
+same sampler until it returns false, checking the error each time. Each true
+result delivers a block through `OnGenerate`, with the last master gain, no
+row metadata or hardware work, and a possibly shorter final block.
 
 ## Pull rendering
 
@@ -303,7 +413,7 @@ playback leave the built-in sample's `Tell()` unchanged. Use the voice's
 
 The built-in panner applies separation to both the centered signal and the
 final gains. Keep these stages in order to preserve rounding and small-value
-suppression. Accumulate actual voices, virtual voices, then hardware, with
+suppression. Accumulate foreground voices, past notes, then hardware, with
 no clipping between voices. Apply master volume after hardware adjustments.
 The PCM writer uses the same integer conversion as the existing formatters.
 
@@ -486,8 +596,9 @@ their matrices; custom panners and callbacks control their own allocations.
 - A stereo frame takes eight bytes. Reserve eight bytes per maximum tick frame
   plus four for PCM16 if needed. The example reserves 2,048 frames. Larger
   ticks grow the slices. The mixer retains the largest capacity.
-- `Stereo.Route` runs once per active software voice, in slot order. A virtual
-  slot can be reassigned. A zero route still advances samples and filters.
+- `Stereo.Route` runs once per mixed software voice or tail in slot order.
+  Physical voices with a zero route still advance samples and filters.
+  Virtual voices skip routing. Past-note slots can be reassigned.
 - For row metadata with direct stereo, set `s.OnStereo` to a function taking
   `(render.RowRender, *mixing.StereoMixer)` and leave `s.OnGenerate` nil.
   It runs once after hardware and master gain. Row text is present on tick
@@ -533,11 +644,12 @@ overhead only when telemetry is attached.
 - `VoiceBlocks` times individual mono, stereo or quad chunks of up to 128
   frames, including gain, effects and routing. A multichannel chunk counts
   once. Scalar work contributes only to the output timing.
-- `Voices` is the latest pre-render slot census. `Physical` counts occupied
-  foreground slots, `Virtual` counts occupied past-note slots (still mixed),
-  `Draining` counts fading voices in either pool instead, and `Free` counts
-  empty or finished slots. Hardware synths are separate. `VoiceSteals` is
-  the current machine's lifetime count of replaced live past notes.
+- `Voices` counts one render state per software slot: `Physical`, `Virtual`,
+  `Draining` (effect tail only), or `Free`. `Foreground` and `PastNotes`
+  count ownership of live notes independently, and `Fading` is the subset
+  with tracker fadeout active. Do not add these overlapping counts to the
+  render states. `VoiceSteals` counts forced replacement of live or draining
+  past-note slots, not demotions. Hardware synthesis is separate.
 - `Fallbacks` counts one final decline per voice, not intermediate mono
   probes. Index it with `mixing.FallbackDisabled`, `FallbackOutput` (layout
   or panner), `FallbackVoice` or `FallbackChannel` (missing interface),
@@ -587,6 +699,7 @@ go test ./player/pull -run '^$' -bench '^BenchmarkBufferedRead$' -benchtime=5000
 GOTRACKER_TEST_FULL_MOD=1 go test ./internal/examples/fileload -run '^TestMODStereo$' -count=1 -v
 GOTRACKER_TEST_FULL_CORPUS=1 go test ./internal/examples/fileload -run '^Test(StereoCorpus|ITStereoStress)$' -count=1 -v
 go test ./internal/examples/fileload -run '^$' -bench '^BenchmarkITStress$' -benchtime=256x -benchmem -count=1
+go test ./internal/examples/fileload -run '^TestITVoiceBudget$' -bench '^BenchmarkITVoiceBudget$' -benchtime=3x -benchmem -count=3
 go test ./internal/examples/fileload -run '^$' -bench BenchmarkMODStereo -cpu=1 -benchtime=4077x -benchmem -count=3
 go test ./player/machine -run '^TestPremixReuse$' -bench BenchmarkPremixBuffers -cpu=1 -benchtime=100x -benchmem -v
 go test ./format/s3m/voice -run '^$' -bench BenchmarkPolyphony -cpu=1 -benchmem

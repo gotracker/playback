@@ -46,7 +46,7 @@ type channel[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	nna           note.Action
 
 	cv        voice.RenderVoice[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
-	pastNotes []index.Channel
+	pastNotes pastNoteList
 
 	instructions []instruction.Instruction
 }

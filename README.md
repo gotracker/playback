@@ -37,6 +37,8 @@ For caller-owned stereo buffers, device callbacks and sample-timed gain or balan
 
 For instrument and group routing, shared effects, convolution and spatial output, see [audio buses](mixing/STEREO.md#audio-buses).
 
+For an optional physical voice budget, generation-safe note actions and per-voice effect tails, see [voice pools and virtualization](mixing/STEREO.md#voice-pools-and-virtualization).
+
 ## Bugs
 
 ### Known bugs

@@ -16,6 +16,10 @@ type StereoMatrix [2][2]volume.Volume
 // StereoFrame is one interleaved pair of floating-point samples.
 type StereoFrame [2]volume.Volume
 
+type VoiceTailSource interface {
+	DrainVoiceTails(*StereoMixer)
+}
+
 // StereoMixer is owned by one renderer. After a successful Render, Frames
 // contains the master-scaled, unclipped tick. Copy before the next Render
 // if sending it to another goroutine. Preallocate Frames to the maximum
@@ -35,6 +39,10 @@ type StereoMixer struct {
 	multi              blockBuffer
 	center             StereoFrame
 	width              stereoWidth
+	separation         float32
+	tails              VoiceTailSource
+	tailFrames         int
+	tailGain           volume.Volume
 }
 
 // Begin resets the bus for one tick. Separation uses the built-in stereo law.
@@ -52,6 +60,8 @@ func (m *StereoMixer) Begin(frames int, separation float32) {
 
 	m.center = stereoLevels(panning.CenterAhead)
 	m.width = newStereoWidth(separation)
+	m.separation = separation
+	m.tails, m.tailFrames = nil, 0
 	if m.Graph != nil {
 		m.Graph.begin(frames, m.Telemetry)
 	}
@@ -184,6 +194,7 @@ func (m *StereoMixer) AddPremix(d Data) error {
 
 // ApplyMaster applies the final gain once, after all synth adjustments.
 func (m *StereoMixer) ApplyMaster(gain volume.Volume) {
+	m.tailGain = gain
 	if m.Graph != nil {
 		m.Graph.process(m.Frames, gain, false)
 		return
@@ -196,7 +207,24 @@ func (m *StereoMixer) ApplyMaster(gain volume.Volume) {
 	}
 }
 
+func (m *StereoMixer) SetVoiceTails(source VoiceTailSource, frames int) {
+	m.tails, m.tailFrames = source, frames
+}
+
 func (m *StereoMixer) Drain() bool {
+	if m.tails != nil && m.tailFrames > 0 {
+		source, remaining := m.tails, m.tailFrames
+		size := min(remaining, max(1, cap(m.Frames)))
+		m.Begin(size, m.separation)
+		source.DrainVoiceTails(m)
+		if size < remaining {
+			m.SetVoiceTails(source, remaining-size)
+		}
+
+		m.ApplyMaster(m.tailGain)
+		return true
+	}
+
 	graph := m.Graph
 	if graph == nil || graph.remaining == 0 {
 		return false

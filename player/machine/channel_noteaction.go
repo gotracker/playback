@@ -78,6 +78,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 
 		c.cv.Reset()
 
+		m.actualOutputs[ch].BeginNote()
 		c.cv.Attack()
 
 	case note.ActionContinue:

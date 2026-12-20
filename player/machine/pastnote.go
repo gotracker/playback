@@ -1,17 +1,49 @@
 package machine
 
-import (
-	"github.com/gotracker/playback/mixing"
-	"github.com/gotracker/playback/mixing/volume"
-	"github.com/gotracker/playback/period"
-	"github.com/gotracker/playback/player/render"
-	"github.com/gotracker/playback/voice/mixer"
-)
-
-type pastNote[TPeriod Period] struct {
-	rc *render.Channel[TPeriod]
+type pastNoteList struct {
+	first, last *pastNote
 }
 
-func (p pastNote[TPeriod]) RenderAndAdvance(pc period.PeriodConverter[TPeriod], centerAheadPan volume.Matrix, details mixer.Details) (*mixing.Data, error) {
-	return p.rc.RenderAndTick(pc, centerAheadPan, details)
+type pastNote struct {
+	slot       int
+	owner      *pastNoteList
+	prev, next *pastNote
+	onStop     func()
+}
+
+func newPastNotes(size int) []pastNote {
+	notes := make([]pastNote, size)
+	for slot := range notes {
+		notes[slot].slot = slot
+		notes[slot].onStop = notes[slot].detach
+	}
+
+	return notes
+}
+
+func (list *pastNoteList) append(entry *pastNote) {
+	entry.owner, entry.prev = list, list.last
+	if list.last == nil {
+		list.first = entry
+	} else {
+		list.last.next = entry
+	}
+
+	list.last = entry
+}
+
+func (entry *pastNote) detach() {
+	if entry.prev == nil {
+		entry.owner.first = entry.next
+	} else {
+		entry.prev.next = entry.next
+	}
+
+	if entry.next == nil {
+		entry.owner.last = entry.prev
+	} else {
+		entry.next.prev = entry.prev
+	}
+
+	entry.owner, entry.prev, entry.next = nil, nil, nil
 }

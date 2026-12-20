@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
@@ -17,6 +18,14 @@ type voicerSampler interface {
 }
 
 func (v *xmVoice[TPeriod]) InstrumentNumber() int { return v.inst.InstrumentNumber() }
+
+func (v *xmVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
+	if _, ok := v.voicer.(voicerPos); !ok {
+		return 0, nil
+	}
+
+	return v.voicer.GetNumChannels(), v.voiceFilter
+}
 
 func (v *xmVoice[TPeriod]) Underruns() uint64 {
 	if source, ok := v.voicer.(interface{ Underruns() uint64 }); ok {

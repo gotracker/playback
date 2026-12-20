@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
@@ -17,6 +19,33 @@ import (
 )
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) render(s *sampler.Sampler) (*output.PremixData, error) {
+	return m.renderBlock(s, 0)
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DrainPremix(s *sampler.Sampler) (bool, error) {
+	if s == nil || s.Stereo != nil || s.OnGenerate == nil || s.SampleRate <= 0 {
+		return false, errors.New("premix drain requires a positive sample rate and OnGenerate")
+	}
+
+	remaining := 0
+	for slot := range m.VoiceSlots() {
+		remaining = max(remaining, m.voiceChannel(slot).TailFrames())
+	}
+
+	if remaining == 0 {
+		return false, nil
+	}
+
+	data, err := m.renderBlock(s, remaining)
+	if err != nil {
+		return false, err
+	}
+
+	s.OnGenerate(data)
+	return true, nil
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderBlock(s *sampler.Sampler, tailFrames int) (*output.PremixData, error) {
 	stats := s.Mixer().Telemetry
 	if s.Stereo != nil {
 		stats = s.Stereo.Telemetry
@@ -36,6 +65,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	}
 
 	frame.details.Telemetry = stats
+	if tailFrames > 0 {
+		frame.draining = true
+		frame.details.Samples = min(tailFrames, max(1, frame.details.Samples))
+		frame.premix.SamplesLen = frame.details.Samples
+		frame.premix.MixerVolume = m.buffers.lastGain
+		frame.premix.Userdata = nil
+	}
+
 	if stats != nil && cap(m.buffers.slots) > oldSlots {
 		stats.BufferGrowth++
 	}
@@ -49,8 +86,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		frame.premix.Data = append(frame.premix.Data, mixData)
 	}
 
-	if err := m.mixHardwareSynths(frame, &frame.premix); err != nil {
-		return nil, err
+	if !frame.draining {
+		if err := m.mixHardwareSynths(frame, &frame.premix); err != nil {
+			return nil, err
+		}
+
+		m.buffers.lastGain = frame.premix.MixerVolume
 	}
 
 	if frame.stereo != nil {
@@ -81,11 +122,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 }
 
 type renderBuffers struct {
-	row    render.RowRender
-	result output.PremixData
-	center mixing.PanBuffer
-	slots  []mixer.Buffer
-	data   mixing.ChannelData
+	lastGain volume.Volume
+	row      render.RowRender
+	result   output.PremixData
+	center   mixing.PanBuffer
+	slots    []mixer.Buffer
+	data     mixing.ChannelData
 }
 
 func (buf *renderBuffers) prepare(slots int) {
@@ -96,6 +138,7 @@ func (buf *renderBuffers) prepare(slots int) {
 }
 
 type renderFrame struct {
+	draining       bool
 	buffers        *renderBuffers
 	renderRow      render.RowRender
 	premix         output.PremixData
@@ -175,12 +218,18 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 	return frame, nil
 }
 
-func countVoice(counts *mixing.VoiceCounts, current voice.Voice, virtual bool) {
-	if current == nil || current.IsDone() {
-		counts.Free++
-	} else if fading, ok := current.(interface{ IsFadeout() bool }); ok && fading.IsFadeout() {
-		counts.Draining++
-	} else if virtual {
+func countVoice(counts *mixing.VoiceCounts, current voice.Voice, past, virtual bool) {
+	if past {
+		counts.PastNotes++
+	} else {
+		counts.Foreground++
+	}
+
+	if fading, ok := current.(interface{ IsFadeout() bool }); ok && fading.IsFadeout() {
+		counts.Fading++
+	}
+
+	if virtual {
 		counts.Virtual++
 	} else {
 		counts.Physical++
@@ -199,13 +248,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		}
 	}
 
+	if m.pool.slots != nil && !frame.draining {
+		m.selectVoices(frame)
+	}
+
+	remaining := 0
 	for slot := range total {
-		var rc *render.Channel[TPeriod]
-		if slot < actual {
-			rc = &m.actualOutputs[slot]
-		} else {
-			rc = &m.virtualOutputs[slot-actual]
-		}
+		rc := m.voiceChannel(slot)
 
 		if frame.buffers != nil && frame.stereo == nil {
 			frame.details.Buffer = &frame.buffers.slots[slot]
@@ -213,33 +262,49 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 
 		var data *mixing.Data
 		v := rc.GetVoice()
-		if stats := frame.details.Telemetry; stats != nil {
-			countVoice(&stats.Voices, v, slot >= actual)
-		}
+		stats := frame.details.Telemetry
+		if frame.draining || v == nil || v.IsDone() {
+			if rc.TailFrames() > 0 {
+				if stats != nil {
+					stats.Voices.Draining++
+				}
 
-		if v != nil {
+				if frame.stereo != nil {
+					rc.DrainStereo(frame.stereo, slot)
+				} else {
+					data = rc.DrainPremix(frame.centerAheadPan, frame.details)
+				}
+			} else if stats != nil {
+				stats.Voices.Free++
+			}
+		} else {
+			virtual := m.pool.slots != nil && m.pool.slots[slot].virtual
+			if stats != nil {
+				countVoice(&stats.Voices, v, slot >= actual, virtual)
+			}
+
 			rc.GlobalVolume = m.gv.ToVolume()
 			if slot < actual {
 				v.DumpState(index.Channel(slot), m.us.Tracer)
 			}
 
-			if frame.stereo != nil {
-				err := rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, frame.stereo, slot)
-				if err != nil {
-					return nil, err
-				}
-
-				continue
+			var err error
+			switch {
+			case virtual:
+				err = voice.AdvanceAndTick(v, m.ms.PeriodConverter, frame.details)
+			case frame.stereo != nil:
+				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, frame.stereo, slot)
+			default:
+				data, err = rc.RenderAndTick(m.ms.PeriodConverter, frame.centerAheadPan, frame.details)
 			}
 
-			var err error
-			data, err = rc.RenderAndTick(m.ms.PeriodConverter, frame.centerAheadPan, frame.details)
 			if err != nil {
 				return nil, err
 			}
 		}
 
 		if frame.stereo != nil {
+			remaining = max(remaining, rc.TailFrames())
 			continue
 		}
 
@@ -250,7 +315,29 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		}
 	}
 
+	if remaining > 0 {
+		frame.stereo.SetVoiceTails(m, remaining)
+	}
+
 	return mixData, nil
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DrainVoiceTails(bus *mixing.StereoMixer) {
+	var counts mixing.VoiceCounts
+	for slot := range m.VoiceSlots() {
+		output := m.voiceChannel(slot)
+		if output.TailFrames() == 0 {
+			counts.Free++
+			continue
+		}
+
+		counts.Draining++
+		output.DrainStereo(bus, slot)
+	}
+
+	if bus.Telemetry != nil {
+		bus.Telemetry.Voices = counts
+	}
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) mixHardwareSynths(frame renderFrame, premix *output.PremixData) error {

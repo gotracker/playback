@@ -299,6 +299,36 @@ func TestBusSharedReverb(t *testing.T) {
 	}
 }
 
+func TestBusSourceLevels(t *testing.T) {
+	graph, err := NewBusGraph([]Bus{
+		{Kind: MasterBus, Channels: 2},
+		{Kind: AuxiliaryBus, Channels: 1, Sends: []BusSend{{To: 0, Matrix: BusMatrix{{-0.5}}}}},
+		{Kind: InstrumentBus, Channels: 2, Sends: []BusSend{{To: 1, Matrix: BusMatrix{{0, 0.25}}}}},
+		{Kind: GroupBus, Channels: 1},
+	}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := graph.PrepareSources(SourceRoutes{Slots: map[int][]BusSend{
+		0: {{To: 2, Matrix: BusMatrix{{}, {0, 2}}}},
+		1: {{To: 0, Matrix: BusMatrix{{-0.75}}}, {To: 1, Matrix: BusMatrix{{1}}}},
+		2: {{To: 3, Matrix: BusMatrix{{1}}}},
+		3: nil,
+	}})
+	if err != nil || graph.SetSources(plan) != nil {
+		t.Fatal(err)
+	}
+
+	graph.begin(1, nil)
+	for slot, want := range [][2]float64{{0, 0.25}, {0.75, 0.5}, {}, {}, {1, 0}} {
+		dry, wet := graph.SourceLevels(slot, nil)
+		if dry != want[0] || wet != want[1] {
+			t.Fatal(slot, dry, wet, want)
+		}
+	}
+}
+
 func TestBusCompilation(t *testing.T) {
 	master := Bus{Kind: MasterBus, Channels: 2}
 	stereo := BusMatrix{{1, 0}, {0, -0.5}}

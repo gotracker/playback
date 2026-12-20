@@ -21,7 +21,13 @@ const (
 type FallbackCounts [noFallback]uint64
 
 type VoiceCounts struct {
-	Physical, Virtual, Draining, Free int
+	Physical   int
+	Virtual    int
+	Draining   int
+	Free       int
+	Foreground int
+	PastNotes  int
+	Fading     int
 }
 
 type Telemetry struct {

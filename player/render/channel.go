@@ -24,8 +24,12 @@ type Channel[TPeriod period.Period] struct {
 	GetOPL2Chip  func() *opl2.Chip
 	GlobalVolume volume.Volume // this is the channel's version of the GlobalVolume
 
-	v    voice.Voice
-	vrem func() // function to call when voice is stopped/removed
+	v          voice.Voice
+	generation uint64
+	vrem       func() // function to call when voice is stopped/removed
+	fadeLength int
+	fadeLeft   int
+	tail       voiceTail
 }
 
 func (c *Channel[TPeriod]) RenderAndTick(pc period.PeriodConverter[TPeriod], centerAheadPan panning.PanMixer, details mixer.Details) (*mixing.Data, error) {
@@ -48,6 +52,8 @@ func (c *Channel[TPeriod]) prepareFilters(details mixer.Details) {
 	if filt := c.OutputFilter; filt != nil {
 		filt.SetPlaybackRate(details.SampleRate)
 	}
+
+	c.prepareTail(details.Samples)
 }
 
 func (c Channel[TPeriod]) GetVoice() voice.Voice {
@@ -56,9 +62,18 @@ func (c Channel[TPeriod]) GetVoice() voice.Voice {
 
 func (c *Channel[TPeriod]) StartVoice(v voice.Voice, vrem func()) {
 	c.StopVoice()
+	c.BeginNote()
 	c.v = v
 	c.vrem = vrem
 }
+
+func (c *Channel[TPeriod]) BeginNote() {
+	c.generation++
+	c.fadeLeft = 0
+	c.tail = voiceTail{}
+}
+
+func (c *Channel[TPeriod]) Generation() uint64 { return c.generation }
 
 func (c *Channel[TPeriod]) StopVoice() {
 	if c.v == nil {
@@ -74,27 +89,95 @@ func (c *Channel[TPeriod]) StopVoice() {
 	}
 }
 
-// ApplyFilter will apply the channel filter, if there is one.
-func (c *Channel[TPeriod]) ApplyFilter(dry volume.Matrix) volume.Matrix {
+type VirtualSource interface {
+	VirtualSample() (channels int, insert filter.Filter)
+}
+
+type resettable interface{ ResetHistory() }
+
+func (c *Channel[TPeriod]) CanVirtualize(allowReset bool) bool {
+	source, ok := c.v.(VirtualSource)
+	if !ok {
+		return false
+	}
+
+	channels, insert := source.VirtualSample()
+	if channels <= 0 {
+		return false
+	}
+
+	for _, stage := range [...]filter.Filter{insert, c.PluginFilter, c.OutputFilter} {
+		if stage != nil {
+			if _, ok := stage.(resettable); !allowReset || !ok || tailFrames(stage) > 0 {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+func (c *Channel[TPeriod]) ResetHistory() {
+	var insert filter.Filter
+	if source, ok := c.v.(VirtualSource); ok {
+		_, insert = source.VirtualSample()
+	}
+
+	for _, stage := range [...]filter.Filter{insert, c.PluginFilter, c.OutputFilter} {
+		if state, ok := stage.(resettable); ok {
+			state.ResetHistory()
+		}
+	}
+
+	c.fadeLeft = 0
+}
+
+func (c *Channel[TPeriod]) FadeIn(frames int) {
+	c.fadeLength, c.fadeLeft = frames, frames
+}
+
+func applyFilters(dry volume.Matrix, plugin filter.Filter, gain volume.Volume, output filter.Filter) volume.Matrix {
 	if dry.Channels == 0 {
 		return dry
 	}
+
 	wet := dry
-	if c.PluginFilter != nil {
-		wet = c.PluginFilter.Filter(wet)
+	if plugin != nil {
+		wet = plugin.Filter(wet)
 	}
-	wet = wet.Apply(c.GlobalVolume)
-	if c.OutputFilter != nil {
-		wet = c.OutputFilter.Filter(wet)
+
+	wet = wet.Apply(gain)
+	if output != nil {
+		wet = output.Filter(wet)
 	}
+
+	return wet
+}
+
+// ApplyFilter will apply the channel filter, if there is one.
+func (c *Channel[TPeriod]) ApplyFilter(dry volume.Matrix) volume.Matrix {
+	wet := applyFilters(dry, c.PluginFilter, c.GlobalVolume, c.OutputFilter)
+	if c.fadeLeft > 0 {
+		c.fadeLeft--
+		wet = wet.Apply(volume.Volume(c.fadeLength-c.fadeLeft) / volume.Volume(c.fadeLength))
+	}
+
 	return wet
 }
 
 func (c *Channel[TPeriod]) PrepareMonoChannel() (mixing.MonoStage, bool) {
+	if c.fadeLeft > 0 {
+		return mixing.MonoStage{}, false
+	}
+
 	return mixing.NewMonoStage(c.PluginFilter, c.GlobalVolume, c.OutputFilter)
 }
 
 func (c *Channel[TPeriod]) PrepareBlockChannel() (mixing.BlockStage, bool) {
+	if c.fadeLeft > 0 {
+		return mixing.BlockStage{}, false
+	}
+
 	return mixing.NewBlockStage(c.PluginFilter, c.GlobalVolume, c.OutputFilter)
 }
 
