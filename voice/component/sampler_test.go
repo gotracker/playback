@@ -593,6 +593,40 @@ func TestLivePingPongCursor(t *testing.T) {
 	}
 }
 
+func TestPingPongReleaseAtTurn(t *testing.T) {
+	raw := []byte{0, 1, 2, 3, 4, 5, 6, 7}
+	asset := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	for _, test := range []struct {
+		mode loop.Mode
+		want sampling.Pos
+	}{
+		{loop.ModeITPingPong, sampling.Pos{Pos: 4, Frac: 0.25}},
+		{loop.ModePingPong, sampling.Pos{Pos: 5}},
+	} {
+		sustain := loop.NewLoop(test.mode, loop.Settings{Begin: 2, End: 6})
+		current := makePCMSampler(asset, nil, sustain)
+		current.unkeyed.mixVol = 128
+		current.SetPos(sampling.Pos{Pos: 2})
+		pos := current.GetPos()
+		for range 3 {
+			pos.Add(1.25)
+		}
+
+		current.SetPos(pos)
+		held := current.GetSample(pos)
+		current.Release()
+		released := current.GetPos()
+		if got := current.GetSample(released); released != test.want || got != held {
+			t.Errorf("mode %v: release at %v gave %v, want %v at %v",
+				test.mode,
+				released,
+				got,
+				held,
+				test.want)
+		}
+	}
+}
+
 func TestITPingPongPlayback(t *testing.T) {
 	data := []byte{0, 1, 2, 3, 4, 5, 6, 7}
 	sample := pcm.NewSample(data, len(data), 1, pcm.SampleDataFormat8BitSigned)

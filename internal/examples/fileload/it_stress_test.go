@@ -952,17 +952,110 @@ func TestITEchoRouting(t *testing.T) {
 	}
 }
 
+func echoRampSong() *layout.Song[period.Linear] {
+	data := echoSong(false)
+	for slot := range 2 {
+		data.Patterns[0][1].(layout.Row[period.Linear])[slot] = channel.Data[period.Linear]{}
+		payload := data.Instruments[slot].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+		payload.Sample = pcm.NewSample([]byte{96}, 1, 1, pcm.SampleDataFormat8BitSigned)
+	}
+
+	return data
+}
+
+func TestITEchoSourceRoutes(t *testing.T) {
+	identity := mixing.BusMatrix{{1}, {0, 1}}
+	render := func(routes mixing.SourceRoutes, drain bool) []mixing.StereoFrame {
+		t.Helper()
+		player, err := machine.NewMachine(echoRampSong(), settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		graph, err := mixing.NewBusGraph([]mixing.Bus{
+			{Kind: mixing.MasterBus, Channels: 2},
+			{Kind: mixing.AuxiliaryBus, Channels: 2, Effects: []mixing.BusEffect{mixing.Delay(1, 1, 0)}, Sends: []mixing.BusSend{{To: 0, Matrix: identity}}},
+		}, 160)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		plan, err := graph.PrepareSources(routes)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := graph.SetSources(plan); err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		out.Stereo.Graph = graph
+		var frames []mixing.StereoFrame
+		for len(frames) < 800 {
+			if drain && len(frames) > 0 {
+				if !out.Stereo.Drain() {
+					t.Fatalf("echo stopped at frame %d",
+						len(frames))
+				}
+			} else if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			frames = append(frames, out.Stereo.Frames...)
+		}
+
+		return frames[:800]
+	}
+
+	ref := render(mixing.SourceRoutes{}, false)
+	if ref[320][1] == 0 || ref[480][1] == 0 || ref[640][0] == 0 {
+		t.Fatal("missing reference cross echo, sample tail or feedback")
+	}
+
+	for _, mute := range []bool{false, true} {
+		routes := mixing.SourceRoutes{
+			Instruments: map[int][]mixing.BusSend{
+				2: {{To: 1, Matrix: mixing.BusMatrix{{0, 1}, {1}}}},
+			},
+		}
+
+		if mute {
+			routes.Instruments[1] = []mixing.BusSend{{To: 0, Matrix: identity}}
+			routes.Slots = map[int][]mixing.BusSend{0: nil}
+		}
+
+		for _, drain := range []bool{false, true} {
+			for frame, got := range render(routes, drain) {
+				var want mixing.StereoFrame
+				if !mute {
+					want = mixing.StereoFrame{ref[frame][0] / 2, ref[frame][1] / 2}
+				}
+
+				if frame > 0 {
+					want[0] += ref[frame-1][1] / 2
+					want[1] += ref[frame-1][0] / 2
+				}
+
+				if got != want {
+					t.Errorf("mute=%t drain=%t frame %d: got %v, want %v",
+						mute,
+						drain,
+						frame,
+						got,
+						want)
+					break
+				}
+			}
+		}
+	}
+}
+
 func TestITEndRampRouting(t *testing.T) {
 	var reference []byte
 	for _, mode := range []string{"ticks", "stereo", "premix"} {
-		data := echoSong(false)
-		for slot := range 2 {
-			data.Patterns[0][1].(layout.Row[period.Linear])[slot] = channel.Data[period.Linear]{}
-			payload := data.Instruments[slot].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
-			payload.Sample = pcm.NewSample([]byte{96}, 1, 1, pcm.SampleDataFormat8BitSigned)
-		}
-
-		player, err := machine.NewMachine(data, settings.UserSettings{})
+		player, err := machine.NewMachine(echoRampSong(), settings.UserSettings{})
 		if err != nil {
 			t.Fatal(err)
 		}

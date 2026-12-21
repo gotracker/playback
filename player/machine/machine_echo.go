@@ -8,6 +8,12 @@ import (
 )
 
 type echoSlot struct {
+	settings filter.EchoFilterSettings
+	paths    []*echoPath
+}
+
+type echoPath struct {
+	route      mixing.SourceRoute
 	effect     filter.EchoFilter
 	bus        mixing.StereoMixer
 	active     bool
@@ -40,7 +46,7 @@ func (rack *echoSlots) setup(data any) {
 			rack.slots = make([]*echoSlot, 251)
 		}
 
-		rack.slots[slot+1] = &echoSlot{effect: filter.EchoFilter{EchoFilterSettings: params}}
+		rack.slots[slot+1] = &echoSlot{settings: params}
 	}
 }
 
@@ -56,19 +62,55 @@ func (rack *echoSlots) route(channel int, instrument uint32) uint32 {
 	return instrument
 }
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) echoSend(slot int) *echoSlot {
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) echoSend(slot int, output *mixing.StereoMixer, draining bool) *echoPath {
 	if len(m.echoes.slots) == 0 {
 		return nil
 	}
 
+	var send *echoSlot
 	if slot < len(m.actualOutputs) {
-		return m.echoes.slots[m.channels[slot].pluginSlot]
+		send = m.echoes.slots[m.channels[slot].pluginSlot]
+	} else {
+		send = m.echoes.slots[m.pastNotes[slot-len(m.actualOutputs)].pluginSlot]
 	}
 
-	return m.echoes.slots[m.pastNotes[slot-len(m.actualOutputs)].pluginSlot]
+	if send == nil {
+		return nil
+	}
+
+	var route mixing.SourceRoute
+	if output != nil && output.Graph != nil {
+		route = m.voiceChannel(slot).SourceRoute(output.Graph, slot, draining)
+		if route.Muted() {
+			return nil
+		}
+	}
+
+	return send.path(route)
 }
 
-func (slot *echoSlot) begin(samples int, rate frequency.Frequency, separation float32, output *mixing.StereoMixer) {
+func (slot *echoSlot) path(route mixing.SourceRoute) *echoPath {
+	var idle *echoPath
+	for _, path := range slot.paths {
+		if path.route.Equal(route) {
+			return path
+		}
+
+		if !path.active && path.effect.PendingFrames() == 0 {
+			idle = path
+		}
+	}
+
+	if idle == nil {
+		idle = &echoPath{effect: filter.EchoFilter{EchoFilterSettings: slot.settings}}
+		slot.paths = append(slot.paths, idle)
+	}
+
+	idle.route = route
+	return idle
+}
+
+func (slot *echoPath) begin(samples int, rate frequency.Frequency, separation float32, output *mixing.StereoMixer) {
 	if slot.active {
 		return
 	}
@@ -92,7 +134,9 @@ func (rack *echoSlots) pending() int {
 	frames := 0
 	for _, slot := range rack.slots {
 		if slot != nil {
-			frames = max(frames, slot.effect.PendingFrames())
+			for _, path := range slot.paths {
+				frames = max(frames, path.effect.PendingFrames())
+			}
 		}
 	}
 
@@ -103,33 +147,45 @@ func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequen
 	rack.rate = rate
 	var returns mixing.ChannelData
 	for _, slot := range rack.slots {
-		if slot == nil || !slot.active && slot.effect.PendingFrames() == 0 {
+		if slot == nil {
 			continue
 		}
 
-		slot.begin(samples, rate, slot.separation, output)
-		var buffer mixing.MixBuffer
-		if output == nil {
-			buffer = make(mixing.MixBuffer, samples)
-		}
+		for _, path := range slot.paths {
+			if !path.active && path.effect.PendingFrames() == 0 {
+				continue
+			}
 
-		for frame, pair := range slot.bus.Frames {
-			wet := slot.effect.Filter(volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{pair[0], pair[1]}})
-			if output == nil {
-				buffer[frame] = wet
-			} else {
-				output.Frames[frame][0] += wet.StaticMatrix[0]
-				output.Frames[frame][1] += wet.StaticMatrix[1]
+			if buffer := path.mix(output, samples, rate); buffer != nil {
+				unity := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}
+				returns = append(returns, mixing.Data{Data: buffer, PanMatrix: unity, Volume: 1, SamplesLen: samples})
 			}
 		}
-
-		if output == nil {
-			unity := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}
-			returns = append(returns, mixing.Data{Data: buffer, PanMatrix: unity, Volume: 1, SamplesLen: samples})
-		}
-
-		slot.active = false
 	}
 
 	return returns
+}
+
+func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequency.Frequency) mixing.MixBuffer {
+	path.begin(samples, rate, path.separation, output)
+	var buffer mixing.MixBuffer
+	if output == nil {
+		buffer = make(mixing.MixBuffer, samples)
+	}
+
+	for frame, pair := range path.bus.Frames {
+		wet := path.effect.Filter(volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{pair[0], pair[1]}})
+		if output == nil {
+			buffer[frame] = wet
+		} else {
+			path.bus.Frames[frame] = mixing.StereoFrame{wet.StaticMatrix[0], wet.StaticMatrix[1]}
+		}
+	}
+
+	if output != nil {
+		path.route.AddReturn(output, path.bus.Frames)
+	}
+
+	path.active = false
+	return buffer
 }

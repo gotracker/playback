@@ -138,6 +138,14 @@ func (c *Channel[TPeriod]) TailFrames() int {
 
 func (tail *voiceTail) InstrumentNumber() int { return tail.instrument }
 
+func (c *Channel[TPeriod]) SourceRoute(graph *mixing.BusGraph, slot int, draining bool) mixing.SourceRoute {
+	if draining {
+		return graph.SourceRoute(slot, &c.tail)
+	}
+
+	return graph.SourceRoute(slot, c.v)
+}
+
 func (tail *voiceTail) GetSample(sampling.Pos) volume.Matrix {
 	silent := volume.Matrix{Channels: tail.channels}
 	if tail.remaining > 0 && tail.insert != nil {

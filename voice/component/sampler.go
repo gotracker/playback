@@ -128,9 +128,9 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Release() {
 		pos.SetPingPong(0, 0, false)
 		length := s.settings.Sample.Length()
 		active := s.settings.SustainLoop
-		physical, _ := active.CalcPos(pos.Pos, length)
-		if bounce, ok := active.(*loop.PingPong); ok && pos.Phase() != 0 && pos.Pos >= bounce.End {
-			next, _ := bounce.CalcPos(pos.Pos+1, length)
+		physical := loop.Tap(active, pos.Pos, 0, length)
+		if _, ok := active.(*loop.PingPong); ok && pos.Phase() != 0 {
+			next := loop.Tap(active, pos.Pos, 1, length)
 			if next < physical {
 				physical = next
 				pos.SetPhase(-pos.Phase())

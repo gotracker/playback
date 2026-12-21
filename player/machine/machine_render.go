@@ -376,7 +376,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 					stats.Voices.Draining++
 				}
 
-				if send := m.echoSend(slot); send != nil {
+				if send := m.echoSend(slot, frame.stereo, true); send != nil {
 					send.begin(frame.details.Samples, frame.details.SampleRate, frame.details.StereoSeparation, frame.stereo)
 					rc.DrainStereo(&send.bus, slot)
 				} else if frame.stereo != nil {
@@ -402,7 +402,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 				v.DumpState(index.Channel(slot), m.us.Tracer)
 			}
 
-			send := m.echoSend(slot)
+			send := m.echoSend(slot, frame.stereo, false)
 			if len(batch.jobs) > 0 && !virtual && send == nil {
 				queued, err := m.queueVoice(&batch, &frame, slot, mixData)
 				if err != nil {
@@ -478,7 +478,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Drai
 		}
 
 		counts.Draining++
-		if send := m.echoSend(slot); send != nil {
+		if send := m.echoSend(slot, bus, true); send != nil {
 			send.begin(len(bus.Frames), m.echoes.rate, send.separation, bus)
 			output.DrainStereo(&send.bus, slot)
 		} else {
