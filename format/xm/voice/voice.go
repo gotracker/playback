@@ -26,6 +26,7 @@ type xmVoice[TPeriod Period] struct {
 	inst *instrument.Instrument[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]
 
 	fadeoutMode fadeout.Mode
+	sampleRate  frequency.Frequency
 
 	component.KeyModulator
 
@@ -102,6 +103,7 @@ func (v *xmVoice[TPeriod]) doAttack() {
 }
 
 func (v *xmVoice[TPeriod]) doRelease() {
+	v.autoVibrato.Release()
 	v.volEnv.Release()
 	v.panEnv.Release()
 	if v.voicer != nil {
@@ -127,8 +129,8 @@ func (v *xmVoice[TPeriod]) doDeferredRelease() {
 	}
 }
 
-func (v xmVoice[TPeriod]) getFadeoutEnabled() bool {
-	return v.fadeoutMode.IsFadeoutActive(v.IsKeyFadeout(), v.volEnv.IsEnabled(), v.volEnv.IsDone())
+func (v *xmVoice[TPeriod]) getFadeoutEnabled() bool {
+	return v.IsKeyFadeout() || !v.IsKeyOn() && v.fadeoutMode.IsFadeoutActive(false, v.volEnv.IsEnabled(), v.volEnv.IsDone())
 }
 
 func (v *xmVoice[TPeriod]) SetPlaybackRate(outputRate frequency.Frequency) error {
@@ -153,6 +155,7 @@ func (v *xmVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, xmVolume.X
 
 		volEnvSettings := component.EnvelopeSettings[xmVolume.XmVolume, xmVolume.XmVolume]{
 			Envelope: d.VolEnv,
+			Mode:     component.EnvelopeFT2Volume,
 		}
 		if d.VolEnvFinishFadesOut {
 			volEnvSettings.OnFinished = func(v voice.Voice) {
@@ -163,6 +166,7 @@ func (v *xmVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, xmVolume.X
 
 		v.panEnv.Setup(component.EnvelopeSettings[xmPanning.Panning, xmPanning.Panning]{
 			Envelope: d.PanEnv,
+			Mode:     component.EnvelopeFT2Pan,
 		})
 
 		if err := v.amp.SetMixingVolumeOverride(d.MixingVolume); err != nil {
@@ -189,6 +193,7 @@ func (v *xmVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, xmVolume.X
 
 	v.autoVibrato.Setup(autovibrato.AutoVibratoSettings[TPeriod]{
 		AutoVibratoConfig: inst.Static.AutoVibrato,
+		Mode:              autovibrato.FastTracker2,
 		Factory:           xmOscillator.Factory,
 	})
 
@@ -204,8 +209,16 @@ func (v *xmVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, xmVolume.X
 }
 
 func (v *xmVoice[TPeriod]) Reset() error {
+	v.sampleRate = 0
 	v.KeyModulator.Release()
-	v.stopped = false
+	if v.stopped {
+		if err := v.amp.SetActive(true); err != nil {
+			return err
+		}
+
+		v.stopped = false
+	}
+
 	return errors.Join(
 		v.amp.Reset(),
 		v.fadeout.Reset(),
@@ -223,8 +236,12 @@ func (v *xmVoice[TPeriod]) Stop() {
 	_ = v.amp.SetActive(false)
 }
 
+func (v xmVoice[TPeriod]) CanRestartSample() bool {
+	return !v.stopped && component.SampleEnded(v.voicer) && !v.vol0Opt.IsDone() && (!v.fadeout.IsActive() || v.fadeout.GetVolume() > 0)
+}
+
 func (v xmVoice[TPeriod]) IsDone() bool {
-	if v.voicer == nil || v.stopped {
+	if v.voicer == nil || v.stopped || component.SampleEnded(v.voicer) {
 		return true
 	}
 
@@ -271,12 +288,12 @@ func (v *xmVoice[TPeriod]) RowEnd() error {
 
 func (v *xmVoice[TPeriod]) Clone(bool) voice.Voice {
 	vv := xmVoice[TPeriod]{
+		sampleRate:         v.sampleRate,
 		cubicInterpolation: v.cubicInterpolation,
 		inst:               v.inst,
 		fadeoutMode:        v.fadeoutMode,
 		stopped:            v.stopped,
 		amp:                v.amp.Clone(),
-		fadeout:            v.fadeout.Clone(),
 		freq:               v.freq.Clone(),
 		autoVibrato:        v.autoVibrato.Clone(),
 		pan:                v.pan.Clone(),
@@ -284,9 +301,8 @@ func (v *xmVoice[TPeriod]) Clone(bool) voice.Voice {
 		vol0Opt:            v.vol0Opt.Clone(),
 	}
 
-	vv.volEnv = v.volEnv.Clone(func(v voice.Voice) {
-		vv.Fadeout()
-	})
+	vv.fadeout = v.fadeout.CloneFor(vv.getFadeoutEnabled)
+	vv.volEnv = v.volEnv.Clone(nil)
 
 	vv.KeyModulator = v.KeyModulator.Clone(component.KeyModulatorSettings{
 		Attack:          vv.doAttack,

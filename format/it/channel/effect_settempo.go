@@ -18,30 +18,25 @@ func (e SetTempo[TPeriod]) String() string {
 }
 
 func (e SetTempo[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
-	switch DataEffect(e >> 4) {
-	case 0: // decrease BPM
-		if tick != 0 {
-			mem, err := machine.GetChannelMemory[*Memory](m, ch)
-			if err != nil {
-				return err
-			}
-			val := int(mem.TempoDecrease(DataEffect(e & 0x0F)))
-			return m.SlideBPM(-val)
-		}
-	case 1: // increase BPM
-		if tick != 0 {
-			mem, err := machine.GetChannelMemory[*Memory](m, ch)
-			if err != nil {
-				return err
-			}
-			val := int(mem.TempoIncrease(DataEffect(e & 0x0F)))
-			return m.SlideBPM(val)
-		}
-	default:
-		if tick == 0 {
-			return m.SetBPM(int(e))
-		}
+	mem, err := machine.GetChannelMemory[*Memory](m, ch)
+	if err != nil {
+		return err
 	}
+
+	param := mem.tempo.Coalesce(DataEffect(e))
+	if param >= 0x20 {
+		if tick == 0 {
+			return m.SetBPM(int(param))
+		}
+	} else if tick != 0 && param&0xf != 0 {
+		delta := int(param & 0xf)
+		if param < 0x10 {
+			delta = -delta
+		}
+
+		return m.SlideBPM(delta)
+	}
+
 	return nil
 }
 

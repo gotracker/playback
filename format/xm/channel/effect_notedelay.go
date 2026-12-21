@@ -6,6 +6,7 @@ import (
 	xmPanning "github.com/gotracker/playback/format/xm/panning"
 	xmVolume "github.com/gotracker/playback/format/xm/volume"
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
@@ -20,7 +21,15 @@ func (e NoteDelay[TPeriod]) String() string {
 
 func (e NoteDelay[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) error {
 	x := DataEffect(e) & 0x0F
-	return m.SetChannelNoteAction(ch, note.ActionRetrigger, int(x))
+	if x == 0 {
+		return nil
+	}
+
+	if err := m.SetChannelPos(ch, sampling.Pos{}); err != nil {
+		return err
+	}
+
+	return m.SetChannelNoteAction(ch, note.ActionDelay, int(x))
 }
 
 func (e NoteDelay[TPeriod]) TraceData() string {

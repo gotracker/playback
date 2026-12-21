@@ -24,7 +24,7 @@ func (e FineVolumeSlideUp[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPe
 	}
 
 	x, _ := mem.VolumeSlide(DataEffect(e))
-	if x != 0x0F && tick == 0 {
+	if tick == 0 {
 		return m.SlideChannelVolume(ch, 1.0, float32(x))
 	}
 	return nil
@@ -49,7 +49,7 @@ func (e VolChanFineVolumeSlideUp[TPeriod]) Tick(ch index.Channel, m machine.Mach
 		return err
 	}
 
-	x, _ := mem.VolumeSlide(DataEffect(e))
+	x := mem.VolChanVolumeSlide(DataEffect(e))
 	if tick == 0 {
 		return m.SlideChannelVolume(ch, 1.0, float32(x))
 	}

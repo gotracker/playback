@@ -23,6 +23,19 @@ func (v *Value[T]) CoalesceXY(input T) (T, T) {
 	return xy >> 4, xy & 0x0f
 }
 
+func (v *Value[T]) CoalesceNibbles(input T) (T, T) {
+	if input&^0x0f == 0 {
+		input |= v.value &^ 0x0f
+	}
+
+	if input&0x0f == 0 {
+		input |= v.value & 0x0f
+	}
+
+	v.value = input
+	return input >> 4, input & 0x0f
+}
+
 func (v *Value[T]) Reset() {
 	v.value = 0
 }

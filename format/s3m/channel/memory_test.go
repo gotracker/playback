@@ -1,6 +1,49 @@
 package channel
 
-import "testing"
+import (
+	"testing"
+
+	s3mfile "github.com/gotracker/goaudiofile/music/tracked/s3m"
+	"github.com/gotracker/playback"
+)
+
+func TestST3ParameterMemory(t *testing.T) {
+	mem := Memory{Shared: &SharedMemory{}}
+	command := func(code byte, param DataEffect) playback.Effect {
+		return EffectFactory(&mem, Data{What: s3mfile.PatternFlagCommand, Command: code - '@', Info: param})
+	}
+
+	mem.Porta(0x12)
+	command('S', 0x83)
+	if got := command('S', 0); got != SetPanPosition(0x83) {
+		t.Fatalf("S83 S00: %v",
+			got)
+	}
+
+	command('D', 4)
+	if got := command('E', 0); got != PortaDown(4) {
+		t.Fatalf("D04 E00: %v",
+			got)
+	}
+
+	command('J', 0x37)
+	for code, want := range map[byte]playback.Effect{'D': VolumeSlideDown(0x37), 'E': PortaDown(0x37), 'F': PortaUp(0x37), 'J': Arpeggio(0x37), 'I': Tremor(0x37), 'Q': RetrigVolumeSlide(0x37), 'R': Tremolo(0x37)} {
+		if got := command(code, 0); got != want {
+			t.Fatalf("%c00: got %v want %v",
+				code,
+				got,
+				want)
+		}
+	}
+
+	if command('K', 0).(VibratoVolumeSlide).Effects[0] != VolumeSlideDown(0x37) || command('L', 0).(PortaVolumeSlide).Effects[0] != VolumeSlideDown(0x37) {
+		t.Fatal("combined slide lost shared parameter")
+	}
+
+	if command('G', 0) != PortaToNote(0) || mem.Porta(0) != 0x12 {
+		t.Fatal("shared parameter replaced tone portamento speed")
+	}
+}
 
 func TestMemoryVibratoNibbles(t *testing.T) {
 	var mem Memory

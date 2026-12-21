@@ -12,18 +12,19 @@ import (
 // VibratoVolumeSlide defines a combination vibrato and volume slide effect
 type VibratoVolumeSlide[TPeriod period.Period] struct { // 'K'
 	playback.CombinedEffect[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]
+	param DataEffect
 }
 
 // NewVibratoVolumeSlide creates a new VibratoVolumeSlide object
 func NewVibratoVolumeSlide[TPeriod period.Period](mem *Memory, cd Command, val DataEffect) VibratoVolumeSlide[TPeriod] {
-	vvs := VibratoVolumeSlide[TPeriod]{}
+	vvs := VibratoVolumeSlide[TPeriod]{param: val}
 	vs := volumeSlideFactory[TPeriod](mem, cd, val)
 	vvs.Effects = append(vvs.Effects, vs, Vibrato[TPeriod](0x00))
 	return vvs
 }
 
 func (e VibratoVolumeSlide[TPeriod]) String() string {
-	return fmt.Sprintf("K%0.2x", any(e.Effects[0]).(DataEffect))
+	return fmt.Sprintf("K%0.2x", e.param)
 }
 
 func (e VibratoVolumeSlide[TPeriod]) TraceData() string {

@@ -26,6 +26,10 @@ var (
 
 type Panning uint8
 
+func FromPan64(value uint8) Panning {
+	return Panning(min(int(value)*4, int(MaxPanning)))
+}
+
 var (
 	_ types.PanningInformationer[Panning] = Panning(0)
 	_ types.PanningDeltaer[Panning]       = Panning(0)

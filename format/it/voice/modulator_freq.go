@@ -28,3 +28,15 @@ func (v itVoice[TPeriod]) GetPeriodDelta() period.Delta {
 func (v itVoice[TPeriod]) GetFinalPeriod() (TPeriod, error) {
 	return v.finalPeriod, nil
 }
+
+func (v *itVoice[TPeriod]) SetArpeggioRatio(ratio float64) {
+	v.freq.SetArpeggioRatio(ratio)
+}
+
+func (v *itVoice[TPeriod]) SamplePitchRatio() float64 {
+	if v.pitchRatio == 0 {
+		return v.freq.SamplePitchRatio()
+	}
+
+	return v.pitchRatio * v.freq.SamplePitchRatio()
+}

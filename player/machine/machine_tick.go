@@ -53,7 +53,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Rend
 		return errors.New("direct stereo requires two channels, a positive sample rate and nil OnGenerate")
 	}
 
-	if m.opl2Enabled && m.opl2 == nil && m.ms.OPL2Enabled {
+	if m.opl2Enabled && (m.opl2 == nil || m.opl2Rate != s.SampleRate) && m.ms.OPL2Enabled {
 		if err := m.setupOPL2(s); err != nil {
 			return err
 		}
@@ -84,6 +84,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onTi
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onOrderStart() error {
+	m.sharedLoop = patternLoop{}
 	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
 		c := &m.channels[ch]
 		if err := c.OrderStart(ch, m); err != nil {

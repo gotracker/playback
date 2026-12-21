@@ -1,6 +1,14 @@
 package channel
 
+import "github.com/gotracker/playback/period"
+
 type SharedMemory struct {
+	ST3                 bool
+	SoundBlaster        bool
+	DeferOPLPorta       bool
+	OPLRealRetrig       bool
+	OPLPatchSwap        bool
+	IgnoreOffsetRecall  bool
 	VolSlideEveryTick   bool
 	ST300Portas         bool
 	LowPassFilterEnable bool
@@ -14,4 +22,13 @@ type SharedMemory struct {
 	AmigaLimits         bool
 	// Mod quirks mode
 	ModCompatibility bool
+	ProTracker       bool
+}
+
+func (m SharedMemory) portaStep() period.Delta {
+	if m.ModCompatibility || m.ST300Portas {
+		return 2
+	}
+
+	return 4
 }

@@ -18,21 +18,21 @@ func (e PanSlide[TPeriod]) String() string {
 }
 
 func (e PanSlide[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning], tick int) error {
-	xx := DataEffect(e)
-	x, y := xx>>4, xx&0x0F
-
-	if x == 0 {
-		// slide left y units
-		if err := m.SlideChannelPan(ch, 1, -float32(y)); err != nil {
-			return err
-		}
-	} else if y == 0 {
-		// slide right x units
-		if err := m.SlideChannelPan(ch, 1, float32(x)); err != nil {
-			return err
-		}
+	mem, err := machine.GetChannelMemory[*Memory](m, ch)
+	if err != nil {
+		return err
 	}
-	return nil
+
+	right, left := mem.panSlide.CoalesceXY(DataEffect(e))
+	if tick == 0 {
+		return nil
+	}
+
+	if right != 0 {
+		return m.SlideChannelPan(ch, 1, float32(right))
+	}
+
+	return m.SlideChannelPan(ch, 1, -float32(left))
 }
 
 func (e PanSlide[TPeriod]) TraceData() string {

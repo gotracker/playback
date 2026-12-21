@@ -45,31 +45,34 @@ type convertITInstrumentSettings struct {
 func convertITInstrumentOldToInstrument[TPeriod period.Period](inst *itfile.IMPIInstrumentOld, pc period.PeriodConverter[TPeriod], sampData []itfile.FullSample, convSettings convertITInstrumentSettings, features []feature.Feature) (map[int]*convInst[TPeriod], error) {
 	outInsts := make(map[int]*convInst[TPeriod])
 
-	if err := buildNoteSampleKeyboard(outInsts, inst.NoteSampleKeyboard[:]); err != nil {
+	if err := buildNoteSampleKeyboard(outInsts, inst.NoteSampleKeyboard[:], len(sampData)); err != nil {
 		return nil, err
 	}
 
-	for i, ci := range outInsts {
-		volEnvLoopMode := loop.ModeDisabled
-		volEnvLoopSettings := loop.Settings{
-			Begin: int(inst.VolumeLoopStart),
-			End:   int(inst.VolumeLoopEnd),
-		}
-		volEnvSustainMode := loop.ModeDisabled
-		volEnvSustainSettings := loop.Settings{
-			Begin: int(inst.SustainLoopStart),
-			End:   int(inst.SustainLoopEnd),
+	env := envelope.Envelope[itVolume.Volume]{Enabled: inst.Flags&itfile.IMPIOldFlagUseVolumeEnvelope != 0}
+	for _, node := range inst.NodePoints {
+		if node.Tick == 0xff {
+			break
 		}
 
+		env.Values = append(env.Values, envelope.Point[itVolume.Volume]{
+			Pos: int(node.Tick),
+			Y:   itVolume.Volume(min(node.Magnitude, 64)),
+		})
+	}
+
+	env.NormalizeTicks(false)
+	env.Loop = env.NodeLoop(inst.Flags&itfile.IMPIOldFlagUseVolumeLoop != 0, inst.VolumeLoopStart, inst.VolumeLoopEnd, true)
+	env.Sustain = env.NodeLoop(inst.Flags&itfile.IMPIOldFlagUseSustainVolumeLoop != 0, inst.SustainLoopStart, inst.SustainLoopEnd, true)
+
+	for i, ci := range outInsts {
 		id := instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			FadeOut: fadeout.Settings{
 				Mode:   fadeout.ModeAlwaysActive,
 				Amount: volume.Volume(inst.Fadeout) / 512,
 			},
-			VolEnv: envelope.Envelope[itVolume.Volume]{
-				Enabled: (inst.Flags & itfile.IMPIOldFlagUseVolumeEnvelope) != 0,
-				Values:  make([]envelope.Point[itVolume.Volume], 0),
-			},
+			VolEnv:               env,
+			VolEnvFinishFadesOut: true,
 		}
 
 		ii := instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
@@ -97,44 +100,6 @@ func convertITInstrumentOldToInstrument[TPeriod period.Period](inst *itfile.IMPI
 			return nil, err
 		}
 
-		if id.VolEnv.Enabled && id.VolEnv.Loop.Length() >= 0 {
-			if enabled := (inst.Flags & itfile.IMPIOldFlagUseVolumeLoop) != 0; enabled {
-				volEnvLoopMode = loop.ModeNormal
-			}
-			if enabled := (inst.Flags & itfile.IMPIOldFlagUseSustainVolumeLoop) != 0; enabled {
-				volEnvSustainMode = loop.ModeNormal
-			}
-
-			for i := range inst.VolumeEnvelope {
-				var out envelope.Point[itVolume.Volume]
-				in1 := inst.VolumeEnvelope[i]
-				vol := itVolume.Volume(uint8(in1))
-				if vol > itVolume.Volume(itVolume.MaxItVolume) {
-					vol = itVolume.Volume(itVolume.MaxItVolume)
-				}
-				out.Pos = i
-				out.Y = vol
-				ending := false
-				if i+1 >= len(inst.VolumeEnvelope) {
-					ending = true
-				} else {
-					in2 := inst.VolumeEnvelope[i+1]
-					if in2 == 0xFF {
-						ending = true
-					}
-				}
-				if !ending {
-					out.Length = 1
-				} else {
-					id.VolEnv.Length = i
-					out.Length = math.MaxInt64
-				}
-				id.VolEnv.Values = append(id.VolEnv.Values, out)
-			}
-
-			id.VolEnv.Loop = loop.NewLoop(volEnvLoopMode, volEnvLoopSettings)
-			id.VolEnv.Sustain = loop.NewLoop(volEnvSustainMode, volEnvSustainSettings)
-		}
 	}
 
 	return outInsts, nil
@@ -143,15 +108,13 @@ func convertITInstrumentOldToInstrument[TPeriod period.Period](inst *itfile.IMPI
 func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIInstrument, pc period.PeriodConverter[TPeriod], sampData []itfile.FullSample, convSettings convertITInstrumentSettings, pluginFilters map[int]filter.Info, features []feature.Feature) (map[int]*convInst[TPeriod], error) {
 	outInsts := make(map[int]*convInst[TPeriod])
 
-	if err := buildNoteSampleKeyboard(outInsts, inst.NoteSampleKeyboard[:]); err != nil {
+	if err := buildNoteSampleKeyboard(outInsts, inst.NoteSampleKeyboard[:], len(sampData)); err != nil {
 		return nil, err
 	}
 
-	var (
-		voiceFilter  filter.Info
-		pluginFilter filter.Info
-	)
-	if inst.InitialFilterResonance != 0 {
+	var voiceFilter filter.Info
+	var pluginSlot uint32
+	if (inst.InitialFilterCutoff|inst.InitialFilterResonance)&0x80 != 0 || inst.PitchEnvelope.Flags&0x80 != 0 {
 		voiceFilter.Name = "itresonant"
 		voiceFilter.Params = filter.ITResonantFilterParams{
 			Cutoff:              inst.InitialFilterCutoff,
@@ -162,8 +125,8 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 	}
 
 	if inst.MidiChannel >= 0x81 {
-		if pf, ok := pluginFilters[int(inst.MidiChannel)-0x81]; ok {
-			pluginFilter = pf
+		if _, ok := pluginFilters[int(inst.MidiChannel)-0x81]; ok {
+			pluginSlot = uint32(inst.MidiChannel) - 0x80
 		}
 	}
 
@@ -176,15 +139,15 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 			PitchPan: pitchpan.PitchPan{
 				Enabled:    inst.PitchPanSeparation != 0,
 				Center:     note.Semitone(inst.PitchPanCenter),
-				Separation: float32(inst.PitchPanSeparation) / 8,
+				Separation: float32(inst.PitchPanSeparation) / 2,
 			},
 		}
 
 		ii := instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			Static: instrument.StaticValues[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
-				PC:           pc,
-				VoiceFilter:  voiceFilter,
-				PluginFilter: pluginFilter,
+				PC:          pc,
+				VoiceFilter: voiceFilter,
+				PluginSlot:  pluginSlot,
 			},
 			Inst: &id,
 		}
@@ -202,7 +165,7 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 			ii.Static.NewNoteAction = note.ActionCut
 		}
 
-		mixVol := volume.Volume(inst.GlobalVolume.Value())
+		mixVol := volume.Volume(min(inst.GlobalVolume, 128).Value())
 		if !inst.DefaultPan.IsDisabled() {
 			ii.Static.Panning = optional.NewValue(util.Lerp(float64(inst.DefaultPan.Value()), 0, itPanning.MaxPanning))
 		}
@@ -231,14 +194,7 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 }
 
 func convertVolEnvValue(v int8) itVolume.Volume {
-	vol := itVolume.Volume(uint8(v))
-	if vol > itVolume.Volume(itVolume.MaxItVolume) {
-		// NOTE: there might be an incoming Y value == 0xFF, which really
-		// means "end of envelope" and should not mean "full volume",
-		// but we can cheat a little here and probably get away with it...
-		vol = itVolume.Volume(itVolume.MaxItVolume)
-	}
-	return vol
+	return itVolume.Volume(min(max(v, 0), 64))
 }
 
 func convertPanEnvValue(v int8) itPanning.Panning {
@@ -248,79 +204,42 @@ func convertPanEnvValue(v int8) itPanning.Panning {
 	if p < 0 {
 		p = 0
 	}
+
 	if p > int(itPanning.MaxPanning) {
 		p = int(itPanning.MaxPanning)
 	}
+
 	return itPanning.Panning(p)
 }
 
 func convertPitchEnvValue(v int8) types.PitchFiltValue {
-	return types.PitchFiltValue(v)
+	return types.PitchFiltValue(min(max(v, -32), 32))
 }
 
 func convertEnvelope[T any](outEnv *envelope.Envelope[T], inEnv *itfile.Envelope, convert func(int8) T) error {
 	outEnv.Enabled = (inEnv.Flags & itfile.EnvelopeFlagEnvelopeOn) != 0
-	if !outEnv.Enabled {
-		var disabled loop.Disabled
-		outEnv.Loop = &disabled
-		outEnv.Sustain = &disabled
-		return nil
-	}
 
-	envLoopMode := loop.ModeDisabled
-	envLoopSettings := loop.Settings{
-		Begin: int(inEnv.LoopBegin),
-		End:   int(inEnv.LoopEnd),
-	}
-	if enabled := (inEnv.Flags & itfile.EnvelopeFlagLoopOn) != 0; enabled {
-		envLoopMode = loop.ModeNormal
-	}
-	envSustainMode := loop.ModeDisabled
-	envSustainSettings := loop.Settings{
-		Begin: int(inEnv.SustainLoopBegin),
-		End:   int(inEnv.SustainLoopEnd),
-	}
-	if enabled := (inEnv.Flags & itfile.EnvelopeFlagSustainLoopOn) != 0; enabled {
-		envSustainMode = loop.ModeNormal
-	}
-	outEnv.Values = make([]envelope.Point[T], int(inEnv.Count))
+	outEnv.Values = make([]envelope.Point[T], min(int(inEnv.Count), len(inEnv.NodePoints)))
 	for i := range outEnv.Values {
-		in1 := inEnv.NodePoints[i]
-		y := convert(in1.Y)
-		if i+1 < len(outEnv.Values) {
-			in2 := inEnv.NodePoints[i+1]
-			ticks := int(in2.Tick) - int(in1.Tick)
-			var out envelope.Point[T]
-			out.Length = ticks
-			out.Pos = int(in1.Tick)
-			out.Y = y
-			outEnv.Values[i] = out
-		} else {
-			outEnv.Values[i] = envelope.Point[T]{
-				Pos:    int(in1.Tick),
-				Length: math.MaxInt,
-				Y:      y,
-			}
-			outEnv.Length = int(in1.Tick)
-		}
+		node := inEnv.NodePoints[i]
+		outEnv.Values[i] = envelope.Point[T]{Pos: int(node.Tick), Y: convert(node.Y)}
 	}
 
-	outEnv.Loop = loop.NewLoop(envLoopMode, envLoopSettings)
-	outEnv.Sustain = loop.NewLoop(envSustainMode, envSustainSettings)
+	outEnv.NormalizeTicks(true)
+
+	outEnv.Loop = outEnv.NodeLoop(inEnv.Flags&itfile.EnvelopeFlagLoopOn != 0, inEnv.LoopBegin, inEnv.LoopEnd, true)
+	outEnv.Sustain = outEnv.NodeLoop(inEnv.Flags&itfile.EnvelopeFlagSustainLoopOn != 0, inEnv.SustainLoopBegin, inEnv.SustainLoopEnd, true)
 
 	return nil
 }
 
-func buildNoteSampleKeyboard[TPeriod period.Period](noteKeyboard map[int]*convInst[TPeriod], nsk []itfile.NoteSample) error {
+func buildNoteSampleKeyboard[TPeriod period.Period](noteKeyboard map[int]*convInst[TPeriod], nsk []itfile.NoteSample, samples int) error {
 	for o, ns := range nsk {
-		s := int(ns.Sample)
-		if s == 0 {
-			continue
-		}
 		si := int(ns.Sample) - 1
-		if si < 0 {
+		if si < 0 || si >= samples {
 			continue
 		}
+
 		n := itNote.FromItNote(ns.Note)
 		if nn, ok := n.(note.Normal); ok {
 			st := note.Semitone(nn)
@@ -329,6 +248,7 @@ func buildNoteSampleKeyboard[TPeriod period.Period](noteKeyboard map[int]*convIn
 				ci = &convInst[TPeriod]{}
 				noteKeyboard[si] = ci
 			}
+
 			ci.NR = append(ci.NR, noteRemap{
 				Orig:  note.Semitone(o),
 				Remap: st,
@@ -347,7 +267,7 @@ func getSampleFormat(is16Bit bool, isSigned bool, isBigEndian bool) pcm.SampleDa
 			}
 			return pcm.SampleDataFormat16BitLESigned
 		} else if isBigEndian {
-			return pcm.SampleDataFormat16BitLEUnsigned
+			return pcm.SampleDataFormat16BitBEUnsigned
 		}
 		return pcm.SampleDataFormat16BitLEUnsigned
 	} else if isSigned {
@@ -357,7 +277,7 @@ func getSampleFormat(is16Bit bool, isSigned bool, isBigEndian bool) pcm.SampleDa
 }
 
 func itAutoVibratoWSToProtrackerWS(vibtype uint8) uint8 {
-	switch vibtype {
+	switch vibtype & 7 {
 	case 0:
 		return uint8(oscillatorImpl.WaveTableSelectSineRetrigger)
 	case 1:
@@ -377,29 +297,30 @@ func addSampleInfoToConvertedInstrument[TPeriod period.Period](ii *instrument.In
 	instLen := int(si.Header.Length)
 	numChannels := 1
 
-	id.MixingVolume.Set(max(itVolume.FineVolume(float32(itVolume.MaxItFineVolume)*si.Header.GlobalVolume.Value()*float32(instVol)), itVolume.MaxItFineVolume))
+	id.MixingVolume.Set(itVolume.ToItFineVolume(volume.Volume(min(si.Header.GlobalVolume, 64).Value()) * instVol))
 	loopMode := loop.ModeDisabled
 	loopSettings := loop.Settings{
-		Begin: int(si.Header.LoopBegin),
-		End:   int(si.Header.LoopEnd),
-	}
-	sustainMode := loop.ModeDisabled
-	sustainSettings := loop.Settings{
-		Begin: int(si.Header.SustainLoopBegin),
-		End:   int(si.Header.SustainLoopEnd),
+		Begin: int(min(si.Header.LoopBegin, si.Header.Length)),
+		End:   int(min(si.Header.LoopEnd, si.Header.Length)),
 	}
 
-	if si.Header.Flags.IsLoopEnabled() {
+	sustainMode := loop.ModeDisabled
+	sustainSettings := loop.Settings{
+		Begin: int(min(si.Header.SustainLoopBegin, si.Header.Length)),
+		End:   int(min(si.Header.SustainLoopEnd, si.Header.Length)),
+	}
+
+	if si.Header.Flags.IsLoopEnabled() && loopSettings.Begin < loopSettings.End {
 		if si.Header.Flags.IsLoopPingPong() {
-			loopMode = loop.ModePingPong
+			loopMode = loop.ModeITPingPong
 		} else {
 			loopMode = loop.ModeNormal
 		}
 	}
 
-	if si.Header.Flags.IsSustainLoopEnabled() {
+	if si.Header.Flags.IsSustainLoopEnabled() && sustainSettings.Begin < sustainSettings.End {
 		if si.Header.Flags.IsSustainLoopPingPong() {
-			sustainMode = loop.ModePingPong
+			sustainMode = loop.ModeITPingPong
 		} else {
 			sustainMode = loop.ModeNormal
 		}
@@ -412,102 +333,107 @@ func addSampleInfoToConvertedInstrument[TPeriod period.Period](ii *instrument.In
 		numChannels = 2
 	}
 
-	is16Bit := si.Header.Flags.Is16Bit()
-	isSigned := si.Header.ConvertFlags.IsSignedSamples()
-	isBigEndian := si.Header.ConvertFlags.IsBigEndian()
-	format := getSampleFormat(is16Bit, isSigned, isBigEndian)
-
-	isDeltaSamples := si.Header.ConvertFlags.IsSampleDelta()
-	var data []byte
-	if si.Header.Flags.IsCompressed() {
-		if is16Bit {
-			data = uncompress16IT214(si.Data, isBigEndian)
-		} else {
-			data = uncompress8IT214(si.Data)
-		}
-		isDeltaSamples = true
-	} else {
-		data = si.Data
-	}
-
-	if isDeltaSamples {
-		deltaDecode(data, format)
-	}
-
-	bytesPerFrame := numChannels
-
-	if is16Bit {
-		bytesPerFrame *= 2
-	}
-
-	if len(data) < int(si.Header.Length+1)*bytesPerFrame {
-		var value any
-		var order binary.ByteOrder = binary.LittleEndian
-		if is16Bit {
-			if isSigned {
-				value = int16(0)
-			} else {
-				value = uint16(0x8000)
-			}
-			if isBigEndian {
-				order = binary.BigEndian
-			}
-		} else {
-			if isSigned {
-				value = int8(0)
-			} else {
-				value = uint8(0x80)
-			}
-		}
-
-		buf := bytes.NewBuffer(data)
-		for buf.Len() < int(si.Header.Length+1)*bytesPerFrame {
-			if err := binary.Write(buf, order, value); err != nil {
-				return err
-			}
-		}
-		data = buf.Bytes()
+	data, format, err := decodeSample(si, numChannels)
+	if err != nil {
+		return err
 	}
 
 	samp, err := instrument.NewSample(data, instLen, numChannels, format, features)
 	if err != nil {
 		return err
 	}
+
 	id.Sample = samp
 
 	ii.Static.Filename = si.Header.GetFilename()
 	ii.Static.Name = si.Header.GetName()
 	ii.SampleRate = frequency.Frequency(si.Header.C5Speed)
 	ii.Static.AutoVibrato = autovibrato.AutoVibratoConfig[TPeriod]{
-		Enabled:           (si.Header.VibratoDepth != 0 && si.Header.VibratoSpeed != 0 && si.Header.VibratoSweep != 0),
-		Sweep:             255,
+		PC:                ii.Static.PC,
+		Enabled:           si.Header.VibratoDepth&127 != 0 && si.Header.VibratoSpeed != 0,
+		Sweep:             int(si.Header.VibratoSweep),
 		WaveformSelection: itAutoVibratoWSToProtrackerWS(si.Header.VibratoType),
-		Depth:             float32(si.Header.VibratoDepth),
+		Depth:             float32(si.Header.VibratoDepth & 127),
 		Rate:              int(si.Header.VibratoSpeed),
 		FactoryName:       "autovibrato",
 	}
+
 	ii.Static.Volume = itVolume.Volume(si.Header.Volume)
 
 	if ii.SampleRate == 0 {
 		ii.SampleRate = 8363.0
 	}
 
-	if si.Header.Flags.IsStereo() {
-		ii.SampleRate /= 2.0
-	}
-
-	if !convSettings.linearFrequencySlides {
-		ii.Static.AutoVibrato.Depth /= 64.0
-	}
-
-	if si.Header.VibratoSweep != 0 {
-		ii.Static.AutoVibrato.Sweep = int(si.Header.VibratoDepth) * 256 / int(si.Header.VibratoSweep)
-	}
-	if !si.Header.DefaultPan.IsDisabled() {
-		id.Panning.Set(itPanning.Panning(si.Header.DefaultPan))
+	if pan := si.Header.DefaultPan; !pan.IsDisabled() {
+		id.Panning.Set(itPanning.FromPan64(uint8(pan & 0x7f)))
 	}
 
 	return nil
+}
+
+func decodeSample(sample *itfile.FullSample, channels int) ([]byte, pcm.SampleDataFormat, error) {
+	flags := sample.Header.ConvertFlags
+	wide := sample.Header.Flags.Is16Bit()
+	width := 1
+	if wide {
+		width = 2
+	}
+
+	frames := int(sample.Header.Length)
+	if frames < 0 || frames > math.MaxInt/(channels*width) {
+		return nil, 0, fmt.Errorf("IT sample length %d exceeds addressable size", sample.Header.Length)
+	}
+
+	if sample.Header.Flags.IsCompressed() {
+		data, err := unpackSample(sample.Data, frames, width, channels, flags.IsSampleDelta())
+		return data, getSampleFormat(wide, true, false), err
+	}
+
+	byteDelta := wide && flags.IsByteDelta()
+	delta := flags.IsSampleDelta() || byteDelta
+	bigEndian := flags.IsBigEndian() && !byteDelta
+	format := getSampleFormat(wide, flags.IsSignedSamples() || delta, bigEndian)
+	planeSize := frames * width
+	data := sample.Data
+	if len(data) < planeSize*channels {
+		if sample.Header.Flags.DoesSampleExist() {
+			return nil, format, io.ErrUnexpectedEOF
+		}
+
+		return nil, format, nil
+	}
+
+	if !delta && channels == 1 {
+		return data, format, nil
+	}
+
+	out := make([]byte, planeSize*channels)
+	var order binary.ByteOrder = binary.LittleEndian
+	if bigEndian {
+		order = binary.BigEndian
+	}
+
+	for lane := range channels {
+		plane := data[lane*planeSize : (lane+1)*planeSize]
+		var predictor uint16
+		for frame := range frames {
+			src, dst := frame*width, (frame*channels+lane)*width
+			switch {
+			case !delta:
+				copy(out[dst:dst+width], plane[src:src+width])
+			case !wide || byteDelta:
+				for offset := range width {
+					predictor += uint16(plane[src+offset])
+					out[dst+offset] = byte(predictor)
+				}
+			default:
+				predictor += order.Uint16(plane[src:])
+				order.PutUint16(out[dst:], predictor)
+			}
+		}
+	}
+
+	return out, format, nil
 }
 
 func itReadbits(n int8, r io.ByteReader, bitnum *uint32, bitbuf *uint32) (uint32, error) {
@@ -530,248 +456,104 @@ func itReadbits(n int8, r io.ByteReader, bitnum *uint32, bitbuf *uint32) (uint32
 		(*bitbuf) >>= 1
 		(*bitnum)--
 	}
+
 	return value >> (32 - n), nil
 }
 
-// 8-bit sample uncompressor for IT 2.14+
-func uncompress8IT214(data []byte) []byte {
-	in := bytes.NewReader(data)
-	out := &bytes.Buffer{}
+func unpackSample(data []byte, frames, width, channels int, doubleDelta bool) ([]byte, error) {
+	if uint64(frames)*uint64(channels) > uint64(len(data))*8 {
+		return nil, io.ErrUnexpectedEOF
+	}
 
-	var (
-		blklen uint16 // length of compressed data block in samples
-		blkpos uint16 // position in block
-		width  uint8  // actual "bit width"
-		value  uint16 // value read from file to be processed
-		v      int8   // sample value
+	out := make([]byte, frames*width*channels)
+	for lane := range channels {
+		for start := 0; start < frames; {
+			if len(data) < 2 {
+				return nil, io.ErrUnexpectedEOF
+			}
 
-		// state for itReadbits
-		bitbuf uint32
-		bitnum uint32
-	)
+			size := int(binary.LittleEndian.Uint16(data))
+			data = data[2:]
+			if size > len(data) {
+				return nil, io.ErrUnexpectedEOF
+			}
 
-	// now unpack data till the dest buffer is full
-	for in.Len() > 0 {
-		// read a new block of compressed data and reset variables
-		// block layout: word size, <size> bytes data
-		bitbuf = 0
-		bitnum = 0
+			count := min(frames-start, 0x8000/width)
+			dst := out[(start*channels+lane)*width:]
+			if err := unpackBlock(data[:size], dst, count, width, channels, doubleDelta); err != nil {
+				return nil, fmt.Errorf("IT channel %d at frame %d: %w",
+					lane,
+					start,
+					err)
+			}
 
-		blklen = uint16(math.Min(0x8000, float64(in.Len())))
-		blkpos = 0
+			data = data[size:]
+			start += count
+		}
+	}
 
-		width = 9 // start with width of 9 bits
+	return out, nil
+}
 
-		var clen uint16
-		if err := binary.Read(in, binary.LittleEndian, &clen); err != nil {
-			panic(err)
+func unpackBlock(data, dst []byte, count, width, channels int, doubleDelta bool) error {
+	input := bytes.NewReader(data)
+	var bits, buffer uint32
+	var first, second uint16
+	depth := uint32(8 * width)
+	bitWidth := depth + 1
+	for frame := 0; frame < count; {
+		if bitWidth > depth+1 {
+			return fmt.Errorf("invalid IT bit width %d",
+				bitWidth)
 		}
 
-		// now uncompress the data block
-	blockLoop:
-		for blkpos < blklen {
-			if width > 9 {
-				// illegal width, abort
-				panic(fmt.Sprintf("Illegal bit width %d for 8-bit sample\n", width))
-			}
-			vv, err := itReadbits(int8(width), in, &bitnum, &bitbuf)
+		value, err := itReadbits(int8(bitWidth), input, &bits, &buffer)
+		if err != nil {
+			return err
+		}
+
+		sign := uint32(1) << (bitWidth - 1)
+		var change uint32
+		switch {
+		case bitWidth == depth+1 && value&sign != 0:
+			bitWidth = (value &^ sign) + 1
+			continue
+		case bitWidth <= 6 && value == sign:
+			code, err := itReadbits(int8(2+width), input, &bits, &buffer)
 			if err != nil {
-				break blockLoop
-			}
-			value = uint16(vv)
-
-			if width < 7 {
-				// method 1 (1-6 bits)
-				// check for "100..."
-				if value == 1<<(width-1) {
-					// yes!
-					vv, err := itReadbits(3, in, &bitnum, &bitbuf) // read new width
-					if err != nil {
-						break blockLoop
-					}
-					value = uint16(vv + 1)
-					if value < uint16(width) {
-						width = uint8(value)
-					} else {
-						width = uint8(value + 1)
-					}
-					continue blockLoop // ... next value
-				}
-			} else if width < 9 {
-				// method 2 (7-8 bits)
-				var border uint8 = (0xFF >> (9 - width)) - 4 // lower border for width chg
-				if value > uint16(border) && value <= (uint16(border)+8) {
-					value -= uint16(border) // convert width to 1-8
-					if value < uint16(width) {
-						width = uint8(value)
-					} else {
-						width = uint8(value + 1)
-					}
-					continue blockLoop // ... next value
-				}
-			} else {
-				// method 3 (9 bits)
-				// bit 8 set?
-				if (value & 0x100) != 0 {
-					width = uint8((value + 1) & 0xff) // new width...
-					continue blockLoop                // ... next value
-				}
+				return err
 			}
 
-			// now expand value to signed byte
-			if width < 8 {
-				var shift uint8 = 8 - width
-				v = int8(value << shift)
-				v >>= shift
-			} else {
-				v = int8(value)
-			}
-
-			if err := out.WriteByte(byte(v)); err != nil {
-				panic(err)
-			}
-			blkpos++
-		}
-	}
-	return out.Bytes()
-}
-
-// 16-bit sample uncompressor for IT 2.14+
-func uncompress16IT214(data []byte, isBigEndian bool) []byte {
-	in := bytes.NewReader(data)
-	out := &bytes.Buffer{}
-
-	var (
-		blklen uint16 // length of compressed data block in samples
-		blkpos uint16 // position in block
-		width  uint8  // actual "bit width"
-		value  uint32 // value read from file to be processed
-		v      int16  // sample value
-		order  binary.ByteOrder
-
-		// state for itReadbits
-		bitbuf uint32
-		bitnum uint32
-	)
-
-	if isBigEndian {
-		order = binary.BigEndian
-	} else {
-		order = binary.LittleEndian
-	}
-
-	// now unpack data till the dest buffer is full
-	for in.Len() > 0 {
-		// read a new block of compressed data and reset variables
-		// block layout: word size, <size> bytes data
-		bitbuf = 0
-		bitnum = 0
-
-		blklen = uint16(math.Min(0x4000, float64(in.Len())))
-		blkpos = 0
-
-		width = 17 // start with width of 17 bits
-
-		var clen uint16
-		if err := binary.Read(in, binary.LittleEndian, &clen); err != nil {
-			panic(err)
+			change = code + 1
+		case bitWidth > 6 && bitWidth <= depth && value >= sign-depth/2 && value < sign+depth/2:
+			change = value - (sign - depth/2) + 1
 		}
 
-		// now uncompress the data block
-	blockLoop:
-		for blkpos < blklen {
-			if width > 17 {
-				// illegal width, abort
-				panic(fmt.Sprintf("Illegal bit width %d for 16-bit sample\n", width))
-			}
-			vv, err := itReadbits(int8(width), in, &bitnum, &bitbuf)
-			if err != nil {
-				break blockLoop
-			}
-			value = vv
-
-			if width < 7 {
-				// method 1 (1-6 bits)
-				// check for "100..."
-				if value == 1<<(width-1) {
-					// yes!
-					vv, err := itReadbits(4, in, &bitnum, &bitbuf) // read new width
-					if err != nil {
-						break blockLoop
-					}
-					value = vv + 1
-					if value < uint32(width) {
-						width = uint8(value)
-					} else {
-						width = uint8(value + 1)
-					}
-					continue blockLoop // ... next value
-				}
-			} else if width < 17 {
-				// method 2 (7-16 bits)
-				var border uint16 = (0xFFFF >> (17 - width)) - 8 // lower border for width chg
-				if value > uint32(border) && value <= uint32(border+16) {
-					value -= uint32(border) // convert width to 1-16
-					if value < uint32(width) {
-						width = uint8(value)
-					} else {
-						width = uint8(value + 1)
-					}
-					continue blockLoop // ... next value
-				}
-			} else {
-				// method 3 (9 bits)
-				// bit 8 set?
-				if (value & 0x10000) != 0 {
-					width = uint8((value + 1) & 0xff) // new width...
-					continue blockLoop                // ... next value
-				}
+		if change != 0 {
+			if change >= bitWidth {
+				change++
 			}
 
-			// now expand value to signed byte
-			if width < 8 {
-				var shift uint8 = 16 - width
-				v = int16(value << shift)
-				v >>= shift
-			} else {
-				v = int16(value)
-			}
-
-			if err := binary.Write(out, order, v); err != nil {
-				panic(err)
-			}
-			blkpos++
+			bitWidth = change
+			continue
 		}
-	}
-	return out.Bytes()
-}
 
-func deltaDecode(data []byte, format pcm.SampleDataFormat) {
-	switch format {
-	case pcm.SampleDataFormat8BitSigned, pcm.SampleDataFormat8BitUnsigned:
-		deltaDecode8(data)
-	case pcm.SampleDataFormat16BitLESigned, pcm.SampleDataFormat16BitLEUnsigned:
-		deltaDecode16(data, binary.LittleEndian)
-	case pcm.SampleDataFormat16BitBESigned, pcm.SampleDataFormat16BitBEUnsigned:
-		deltaDecode16(data, binary.BigEndian)
-	}
-}
+		first += uint16((value ^ sign) - sign)
+		second += first
+		result := first
+		if doubleDelta {
+			result = second
+		}
 
-func deltaDecode8(data []byte) {
-	old := int8(0)
-	for i, s := range data {
-		new := int8(s) + old
-		data[i] = uint8(new)
-		old = new
-	}
-}
+		offset := frame * channels * width
+		if width == 1 {
+			dst[offset] = byte(result)
+		} else {
+			binary.LittleEndian.PutUint16(dst[offset:], result)
+		}
 
-func deltaDecode16(data []byte, order binary.ByteOrder) {
-	old := int16(0)
-	for i := 0; i < len(data); i += 2 {
-		s := order.Uint16(data[i:])
-		new := int16(s) + old
-		order.PutUint16(data[i:], uint16(new))
-		old = new
+		frame++
 	}
+
+	return nil
 }

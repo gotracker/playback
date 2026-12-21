@@ -29,11 +29,7 @@ func (e FinePortaDown) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3
 
 	y := DataEffect(e) & 0x0F
 
-	var mul period.Delta = 4
-	if mem.Shared.ST300Portas {
-		mul = 2
-	}
-	return m.DoChannelPortaDown(ch, period.Delta(y)*mul)
+	return m.DoChannelPortaDown(ch, period.Delta(y)*mem.Shared.portaStep())
 }
 
 func (e FinePortaDown) TraceData() string {

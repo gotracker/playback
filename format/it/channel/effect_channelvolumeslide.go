@@ -22,17 +22,28 @@ func (e ChannelVolumeSlide[TPeriod]) Tick(ch index.Channel, m machine.Machine[TP
 	if err != nil {
 		return err
 	}
+
 	x, y := mem.ChannelVolumeSlide(DataEffect(e))
-	switch {
-	case y == 0x0 && x != 0xF:
-		// slide up
-		return m.SlideChannelMixingVolume(ch, 1, float32(x))
-	case y != 0xF && x == 0x0:
-		// slide down
-		return m.SlideChannelMixingVolume(ch, 1, -float32(y))
-	default:
-		return nil
+	if delta := mixSlideDelta(x, y, tick); delta != 0 {
+		return m.SlideChannelMixingVolume(ch, 1, 2*delta)
 	}
+
+	return nil
+}
+
+func mixSlideDelta(up, down DataEffect, tick int) float32 {
+	switch {
+	case tick == 0 && down == 0xf && up != 0:
+		return float32(up)
+	case tick == 0 && up == 0xf && down != 0:
+		return -float32(down)
+	case tick != 0 && down == 0:
+		return float32(up)
+	case tick != 0 && up == 0:
+		return -float32(down)
+	}
+
+	return 0
 }
 
 func (e ChannelVolumeSlide[TPeriod]) TraceData() string {

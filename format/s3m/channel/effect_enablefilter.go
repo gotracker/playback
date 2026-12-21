@@ -22,8 +22,12 @@ func (e EnableFilter) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3m
 		return nil
 	}
 
-	x := DataEffect(e) & 0xf
-	return m.SetFilterOnAllChannelsByFilterName("amigalpf", x != 0, nil)
+	mem, err := machine.GetChannelMemory[*Memory](m, ch)
+	if err != nil || !mem.Shared.ModCompatibility {
+		return err
+	}
+
+	return m.SetFilterOnAllChannelsByFilterName("amigalpf", e&1 == 0, nil)
 }
 
 func (e EnableFilter) TraceData() string {

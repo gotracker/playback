@@ -46,7 +46,7 @@ func TestWavetableNegativePhase(t *testing.T) {
 
 	var dst [3]volume.Volume
 	next := source.RenderMono(dst[:], pos, -0.125)
-	if dst != [3]volume.Volume{1, 0.5, 0} || next != (sampling.Pos{Frac: -0.375}) {
+	if dst != [3]volume.Volume{1, 0.5, 0} || next != (sampling.Pos{Pos: -1, Frac: 0.625}) {
 		t.Fatalf("reverse wrap: %v, next %v",
 			dst,
 			next)

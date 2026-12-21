@@ -2,6 +2,7 @@ package filter
 
 import (
 	"math"
+	"slices"
 
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/mixing/volume"
@@ -18,6 +19,14 @@ type EchoFilterSettings struct {
 type EchoFilterFactory struct {
 	Reserved00 [4]byte
 	EchoFilterSettings
+}
+
+func echoParameter(value float32) float32 {
+	if value < 0 || math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+		return 0
+	}
+
+	return min(value, 1)
 }
 
 func (e *EchoFilterFactory) Factory() Factory {
@@ -40,6 +49,7 @@ type EchoFilter struct {
 	EchoFilterSettings
 	initialFeedback volume.Volume
 	writePos        int
+	pending         int
 	delay           [2]echoFilterDelayInfo // L,R
 	playbackRate    frequency.Frequency
 }
@@ -48,54 +58,64 @@ func (e *EchoFilter) SetPlaybackRate(playback frequency.Frequency) {
 	if e.playbackRate == playback {
 		return
 	}
-	e.playbackRate = playback
 
+	e.playbackRate = playback
+	e.writePos, e.pending = 0, 0
+	e.WetDryMix = echoParameter(e.WetDryMix)
+	e.Feedback = echoParameter(e.Feedback)
+	e.LeftDelay = echoParameter(e.LeftDelay)
+	e.RightDelay = echoParameter(e.RightDelay)
+	e.PanDelay = echoParameter(e.PanDelay)
 	e.initialFeedback = volume.Volume(math.Sqrt(float64(1.0 - (e.Feedback * e.Feedback))))
 
 	playbackRate := float32(playback)
-	bufferSize := int(playbackRate * 2)
+	bufferSize := max(1, int(playbackRate*2)) + 1
 
 	for c, delayMs := range [2]float32{e.LeftDelay, e.RightDelay} {
-		delay := int(delayMs * 2.0 * playbackRate)
-		e.delay[c].delay = delay
+		e.delay[c].delay = max(1, int((1+1999*delayMs)/1000*playbackRate))
 		e.delay[c].buf = make([]volume.Volume, bufferSize)
 	}
 }
 
 func (e *EchoFilter) Clone() Filter {
-	clone := EchoFilter{
-		EchoFilterSettings: e.EchoFilterSettings,
-		writePos:           e.writePos,
-	}
+	clone := *e
 	for i := range clone.delay {
-		clone.delay[i].buf = make([]volume.Volume, len(e.delay[i].buf))
-		copy(clone.delay[i].buf, e.delay[i].buf)
+		clone.delay[i].buf = slices.Clone(e.delay[i].buf)
 	}
+
 	return &clone
 }
 
-func (e *EchoFilter) Filter(dry volume.Matrix) volume.Matrix {
-	if dry.Channels == 0 {
-		return volume.Matrix{}
+func (e *EchoFilter) ResetHistory() {
+	e.writePos, e.pending = 0, 0
+	for channel := range e.delay {
+		clear(e.delay[channel].buf)
 	}
+}
+
+func (e *EchoFilter) PendingFrames() int { return e.pending }
+
+func (e *EchoFilter) Filter(dry volume.Matrix) volume.Matrix {
+	if dry.Channels == 0 || len(e.delay[0].buf) == 0 {
+		return dry
+	}
+
 	wetMix := volume.Volume(e.WetDryMix)
 	dryMix := 1 - wetMix
 	wet := dry.Apply(dryMix)
 
 	feedback := volume.Volume(e.Feedback)
 
-	crossEcho := e.PanDelay >= 0.5
+	crossEcho := e.PanDelay > 0.5
 
 	bufferLen := len(e.delay[0].buf)
+	e.pending = max(0, e.pending-1)
 
-	for e.writePos >= bufferLen {
-		e.writePos -= bufferLen
-	}
-	for e.writePos < 0 {
-		e.writePos += bufferLen
+	if e.writePos == bufferLen {
+		e.writePos = 0
 	}
 
-	for c := 0; c < dry.Channels; c++ {
+	for c := 0; c < min(dry.Channels, 2); c++ {
 		readChannel := c
 		if crossEcho {
 			readChannel = 1 - c
@@ -104,11 +124,8 @@ func (e *EchoFilter) Filter(dry volume.Matrix) volume.Matrix {
 		write := &e.delay[c]
 
 		readPos := e.writePos - read.delay
-		for readPos < 0 {
+		if readPos < 0 {
 			readPos += bufferLen
-		}
-		for readPos >= bufferLen {
-			readPos -= bufferLen
 		}
 
 		chnInput := dry.StaticMatrix[c]
@@ -116,6 +133,11 @@ func (e *EchoFilter) Filter(dry volume.Matrix) volume.Matrix {
 
 		chnOutput := chnInput * e.initialFeedback
 		chnOutput += chnDelay * feedback
+		if math.Abs(float64(chnOutput)) < 1e-24 {
+			chnOutput = 0
+		} else if wetMix > 0 {
+			e.pending = max(e.pending, write.delay)
+		}
 
 		write.buf[e.writePos] = chnOutput
 

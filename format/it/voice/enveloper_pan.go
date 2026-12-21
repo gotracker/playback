@@ -7,7 +7,11 @@ import (
 // == PanEnveloper ==
 
 func (v *itVoice[TPeriod]) EnablePanEnvelope(enabled bool) error {
-	return v.panEnv.SetEnabled(enabled)
+	if err := v.panEnv.SetEnabled(enabled); err != nil {
+		return err
+	}
+
+	return v.updateFinal()
 }
 
 func (v itVoice[TPeriod]) IsPanEnvelopeEnabled() bool {
@@ -15,10 +19,7 @@ func (v itVoice[TPeriod]) IsPanEnvelopeEnabled() bool {
 }
 
 func (v itVoice[TPeriod]) GetCurrentPanEnvelope() itPanning.Panning {
-	if v.panEnv.IsEnabled() {
-		return v.panEnv.GetCurrentValue()
-	}
-	return itPanning.DefaultPanning
+	return v.panEnv.AppliedValue(itPanning.DefaultPanning)
 }
 
 func (v *itVoice[TPeriod]) SetPanEnvelopePosition(pos int) error {
@@ -26,9 +27,11 @@ func (v *itVoice[TPeriod]) SetPanEnvelopePosition(pos int) error {
 	if err != nil {
 		return err
 	}
+
 	if doneCB != nil {
 		doneCB(v)
 	}
+
 	return nil
 }
 

@@ -6,7 +6,6 @@ import (
 	itPanning "github.com/gotracker/playback/format/it/panning"
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/index"
-	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
 )
@@ -18,8 +17,12 @@ func (e NoteCut[TPeriod]) String() string {
 	return fmt.Sprintf("S%0.2x", DataEffect(e))
 }
 
-func (e NoteCut[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
-	return m.SetChannelNoteAction(ch, note.ActionCut, int(e&0x0F))
+func (e NoteCut[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
+	if tick == max(1, int(e&0x0F)) {
+		return m.ChannelStop(ch)
+	}
+
+	return nil
 }
 
 func (e NoteCut[TPeriod]) TraceData() string {

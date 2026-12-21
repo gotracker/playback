@@ -17,7 +17,11 @@ func (e VolumeEnvelopeOff[TPeriod]) String() string {
 	return fmt.Sprintf("S%0.2x", DataEffect(e))
 }
 
-func (e VolumeEnvelopeOff[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
+func (e VolumeEnvelopeOff[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
+	if tick != 0 {
+		return nil
+	}
+
 	return m.SetChannelVolumeEnvelopeEnable(ch, false)
 }
 

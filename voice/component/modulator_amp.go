@@ -131,14 +131,25 @@ func (a *AmpModulator[TMixingVolume, TVolume]) updateFinal() error {
 		return nil
 	}
 
-	v := types.AddVolumeDelta(a.unkeyed.vol, a.keyed.delta)
+	delta := a.keyed.delta
+	whole := types.VolumeDelta(int(delta))
+	level := types.AddVolumeDelta(a.unkeyed.vol, whole).ToVolume()
+	if fraction := delta - whole; fraction != 0 {
+		step := types.VolumeDelta(1)
+		if fraction < 0 {
+			step, fraction = -1, -fraction
+		}
+
+		next := types.AddVolumeDelta(a.unkeyed.vol, whole+step).ToVolume()
+		level += (next - level) * volume.Volume(fraction)
+	}
 
 	mv := a.unkeyed.mixing
 	if mvo, set := a.keyed.mixingOverride.Get(); set {
 		mv = mvo
 	}
 
-	a.final = mv.ToVolume() * v.ToVolume()
+	a.final = mv.ToVolume() * level
 	return nil
 }
 

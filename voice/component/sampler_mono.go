@@ -46,26 +46,24 @@ func supportedLoop(candidate loop.Loop, length int) bool {
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderMono(dst []volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
-	return s.renderLanes(pos, step, dst)
+	return s.renderLanes(pos, sampling.NewIncrement(float64(step)), dst)
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderStereo(left, right []volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
-	return s.renderLanes(pos, step, left, right)
+	return s.renderLanes(pos, sampling.NewIncrement(float64(step)), left, right)
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderQuad(dst [4][]volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
-	return s.renderLanes(pos, step, dst[:]...)
+	return s.renderLanes(pos, sampling.NewIncrement(float64(step)), dst[:]...)
 }
 
-func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos, step float32, lanes ...[]volume.Volume) sampling.Pos {
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderFixed(pos sampling.Pos, step sampling.Increment, dst [4][]volume.Volume) sampling.Pos {
+	return s.renderLanes(pos, step, dst[:s.GetNumChannels()]...)
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos, step sampling.Increment, lanes ...[]volume.Volume) sampling.Pos {
 	view, _ := pcm.ViewInterleaved(s.settings.Sample, len(lanes))
-	var active loop.Loop
-	if s.canLoop() {
-		active = s.settings.WholeLoop
-		if s.keyOn && s.settings.SustainLoop.Enabled() {
-			active = s.settings.SustainLoop
-		}
-	}
+	active := s.activeLoop()
 
 	length := s.settings.Sample.Length()
 	next := pos
@@ -80,34 +78,33 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos,
 	return next
 }
 
-func fillCubicLane(dst []volume.Volume, pos sampling.Pos, step float32, src *pcm.InterleavedView,
+func fillCubicLane(dst []volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
 	length int, active loop.Loop, gain volume.Volume, channel, stride int) sampling.Pos {
-	at := func(frame int) volume.Volume {
-		if active != nil {
-			frame, _ = active.CalcPos(frame, length)
-		} else if frame >= length {
-			return laneTail(src, frame-length, (length-1)*stride+channel)
-		}
-		return src.At(frame*stride + channel)
+	at := func(delta int) volume.Volume {
+		return src.At(loop.Tap(active, pos.Pos, delta, length)*stride + channel)
 	}
+
 	for idx := range dst {
 		frame := pos.Pos
-		if frame < 0 && active == nil {
+		if active == nil && (frame < 0 || frame >= length) {
 			dst[idx] = 0
-			pos.Add(step)
+			pos.Advance(step)
 			continue
 		}
-		value := at(frame)
+
+		value := at(0)
 		if pos.Frac > 0 {
-			value = catmullRom(at(max(0, frame-1)), value, at(frame+1), at(frame+2), pos.Frac)
+			value = catmullRom(at(-1), value, at(1), at(2), pos.Frac)
 		}
+
 		dst[idx] = gain.ApplySingle(value)
-		pos.Add(step)
+		pos.Advance(step)
 	}
+
 	return pos
 }
 
-func fillLane(dst []volume.Volume, pos sampling.Pos, step float32, src *pcm.InterleavedView,
+func fillLane(dst []volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
 	length int, active loop.Loop, gain volume.Volume, channel, stride int) sampling.Pos {
 	end := length
 	switch current := active.(type) {
@@ -122,42 +119,28 @@ func fillLane(dst []volume.Volume, pos sampling.Pos, step float32, src *pcm.Inte
 		frame := pos.Pos
 		var value volume.Volume
 		switch {
-		case uint(frame) < uint(end-1):
+		case end > 0 && uint(frame) < uint(end-1):
 			base := frame*stride + channel
 			value = src.At(base)
 			if pos.Frac > 0 {
 				value += volume.Volume(pos.Frac) * (src.At(base+stride) - value)
 			}
+
 		case active != nil:
-			mapped, _ := active.CalcPos(frame, length)
+			mapped := loop.Tap(active, frame, 0, length)
 			value = src.At(mapped*stride + channel)
 			if pos.Frac > 0 {
-				next, _ := active.CalcPos(frame+1, length)
+				next := loop.Tap(active, frame, 1, length)
 				value += volume.Volume(pos.Frac) * (src.At(next*stride+channel) - value)
 			}
-		case frame >= length-1:
-			value = laneTail(src, frame-length, last)
-			if pos.Frac > 0 {
-				value += volume.Volume(pos.Frac) * (laneTail(src, frame-length+1, last) - value)
-			}
+
+		case length > 0 && frame == length-1:
+			value = src.At(last)
 		}
 
 		dst[idx] = gain.ApplySingle(value)
-		pos.Add(step)
+		pos.Advance(step)
 	}
 
 	return pos
-}
-
-func laneTail(src *pcm.InterleavedView, offset, lastIndex int) volume.Volume {
-	last := src.At(lastIndex)
-	if offset >= 32 {
-		return last.ApplySingle(0)
-	}
-
-	if offset < 0 {
-		return last
-	}
-
-	return last.ApplySingle(1 / volume.Volume(int(1<<offset)))
 }

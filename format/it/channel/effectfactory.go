@@ -44,6 +44,14 @@ func EffectFactory[TPeriod period.Period](mem *Memory, data song.ChannelData[itV
 	var eff VolEff[TPeriod]
 	if d.What.HasVolPan() {
 		ve := volPanEffectFactory[TPeriod](mem, d.VolPan)
+		if depth, ok := ve.(Vibrato[TPeriod]); ok && d.What.HasCommand() {
+			switch d.Effect + '@' {
+			case 'H', 'U', 'K':
+				mem.Vibrato(DataEffect(depth))
+				ve = nil
+			}
+		}
+
 		if ve != nil {
 			eff.Effects = append(eff.Effects, ve)
 		}
@@ -111,14 +119,25 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 	case 'N': // Channel Volume Slide
 		return ChannelVolumeSlide[TPeriod](data.EffectParameter)
 	case 'O': // Sample Offset
+		if !data.HasNote() && !data.HasInstrument() {
+			mem.SampleOffset(data.EffectParameter)
+			return nil
+		}
+
 		return SampleOffset[TPeriod](data.EffectParameter)
 	case 'P': // Panning Slide
 		//return panningSlideFactory(mem, data.Effect, data.EffectParameter)
 	case 'Q': // Retrig + Volume Slide
+		mem.retrigNote = data.HasNote()
 		return RetrigVolumeSlide[TPeriod](data.EffectParameter)
 	case 'R': // Tremolo
 		return Tremolo[TPeriod](data.EffectParameter)
 	case 'S': // Special
+		if data.EffectParameter>>4 == 0xa && mem.Shared != nil && mem.Shared.IgnoreHighOffset {
+			return nil
+		}
+
+		data.EffectParameter = mem.special.Coalesce(data.EffectParameter)
 		return specialEffect[TPeriod](data)
 	case 'T': // Set Tempo
 		return SetTempo[TPeriod](data.EffectParameter)
@@ -219,10 +238,10 @@ func volumeSlideFactory[TPeriod period.Period](mem *Memory, cd Command, ce DataE
 		return VolumeSlideDown[TPeriod](ce)
 	case y == 0:
 		return VolumeSlideUp[TPeriod](ce)
-	case x == 0x0f:
-		return FineVolumeSlideDown[TPeriod](ce)
 	case y == 0x0f:
 		return FineVolumeSlideUp[TPeriod](ce)
+	case x == 0x0f:
+		return FineVolumeSlideDown[TPeriod](ce)
 	}
 	// There is a chance that a volume slide command is set with an invalid
 	// value or is 00, in which case the memory might have the invalid value,

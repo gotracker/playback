@@ -18,13 +18,24 @@ func (e StereoControl) String() string {
 }
 
 func (e StereoControl) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
-	x := uint8(e) & 0xf
-
-	if x > 7 {
-		return m.SetChannelPan(ch, s3mPanning.Panning(x-8))
-	} else {
-		return m.SetChannelPan(ch, s3mPanning.Panning(x+8))
+	mem, err := machine.GetChannelMemory[*Memory](m, ch)
+	if err != nil {
+		return err
 	}
+
+	pan := mem.LegacyStereoPan
+	if pan == 0 || e&15 > 7 {
+		return nil
+	}
+
+	switch e & 15 {
+	case 1, 3:
+		pan = s3mPanning.MaxPanning - pan
+	case 4, 5, 6, 7:
+		pan = s3mPanning.DefaultPanning
+	}
+
+	return m.SetChannelPan(ch, pan)
 }
 
 func (e StereoControl) TraceData() string {

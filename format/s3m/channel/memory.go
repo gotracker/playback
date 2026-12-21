@@ -1,25 +1,31 @@
 package channel
 
 import (
+	s3mPanning "github.com/gotracker/playback/format/s3m/panning"
 	"github.com/gotracker/playback/memory"
+	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/tremor"
 )
 
 // Memory is the storage object for custom effect/command values
 type Memory struct {
-	porta         memory.Value[DataEffect]
-	vibratoSpeed  memory.Value[DataEffect]
-	vibratoDepth  memory.Value[DataEffect]
-	tremoloSpeed  memory.Value[DataEffect]
-	tremoloDepth  memory.Value[DataEffect]
-	sampleOffset  memory.Value[DataEffect]
-	tempoDecrease memory.Value[DataEffect]
-	tempoIncrease memory.Value[DataEffect]
-	lastNonZero   memory.Value[DataEffect]
+	porta        memory.Value[DataEffect]
+	vibratoSpeed memory.Value[DataEffect]
+	vibratoDepth memory.Value[DataEffect]
+	vibratoFine  bool
+	tremoloSpeed memory.Value[DataEffect]
+	tremoloDepth memory.Value[DataEffect]
+	sampleOffset memory.Value[DataEffect]
+	noteOffset   int
+	offsetNote   bool
+	tempo        memory.Value[DataEffect]
+	lastNonZero  memory.Value[DataEffect]
+	retrigCount  uint8
 
 	tremorMem tremor.Tremor
 
-	Shared *SharedMemory
+	LegacyStereoPan s3mPanning.Panning
+	Shared          *SharedMemory
 }
 
 // Porta gets or sets the most recent non-zero value (or input) for any Portamento command
@@ -35,6 +41,28 @@ func (m *Memory) Vibrato(input DataEffect) (DataEffect, DataEffect) {
 	return vx, vy
 }
 
+func (m *Memory) vibratoParams(input DataEffect, fine bool) (DataEffect, int) {
+	speed, depth := m.Vibrato(input)
+	if input&15 != 0 {
+		m.vibratoFine = fine
+	}
+
+	if m.Shared == nil || !m.Shared.ST3 {
+		fine = m.vibratoFine
+	}
+
+	scaled := int(depth)
+	if !fine {
+		scaled *= 4
+	}
+
+	if m.Shared != nil && m.Shared.ST2Vibrato {
+		scaled *= 2
+	}
+
+	return speed, scaled
+}
+
 // Tremolo gets or sets the most recent non-zero value (or input) for Vibrato
 func (m *Memory) Tremolo(input DataEffect) (DataEffect, DataEffect) {
 	// tremolo is unusual, because each nibble is treated uniquely
@@ -44,18 +72,53 @@ func (m *Memory) Tremolo(input DataEffect) (DataEffect, DataEffect) {
 }
 
 // SampleOffset gets or sets the most recent non-zero value (or input) for Sample Offset
+func (m *Memory) NoteStartOffset(instrument, note bool) int {
+	m.offsetNote = note
+	if m.Shared == nil || !m.Shared.ProTracker && !m.Shared.ST3 {
+		return 0
+	}
+
+	if instrument {
+		m.noteOffset = 0
+	}
+
+	return m.noteOffset
+}
+
+func (m *Memory) applyOffset(offset int) int {
+	if m.IsProTracker() {
+		m.noteOffset += offset
+		start := m.noteOffset
+		if m.offsetNote {
+			m.noteOffset += offset
+		}
+
+		return start
+	}
+
+	if m.Shared != nil && m.Shared.ST3 {
+		m.noteOffset = offset
+	}
+
+	return offset
+}
+
 func (m *Memory) SampleOffset(input DataEffect) DataEffect {
 	return m.sampleOffset.Coalesce(input)
 }
 
 // TempoDecrease gets or sets the most recent non-zero value (or input) for Tempo Decrease
 func (m *Memory) TempoDecrease(input DataEffect) DataEffect {
-	return m.tempoDecrease.Coalesce(input)
+	return m.tempo.Coalesce(input) & 0xf
 }
 
 // TempoIncrease gets or sets the most recent non-zero value (or input) for Tempo Increase
 func (m *Memory) TempoIncrease(input DataEffect) DataEffect {
-	return m.tempoIncrease.Coalesce(input)
+	if input != 0 {
+		input |= 0x10
+	}
+
+	return m.tempo.Coalesce(input) & 0xf
 }
 
 // LastNonZero gets or sets the most recent non-zero value (or input)
@@ -74,8 +137,31 @@ func (m *Memory) TremorMem() *tremor.Tremor {
 	return &m.tremorMem
 }
 
+func (m *Memory) DeferOPLPortamento() bool { return m.Shared != nil && m.Shared.DeferOPLPorta }
+
+func (m *Memory) SwapOPLPatch() bool { return m.Shared != nil && m.Shared.OPLPatchSwap }
+
+func (m *Memory) SuppressEndedRetrigger() bool {
+	return m.Shared != nil && m.Shared.SoundBlaster
+}
+
+func (m *Memory) FT2Waveforms() bool { return m.Shared != nil && m.Shared.ModCompatibility }
+
+func (m *Memory) IsProTracker() bool {
+	return m.Shared != nil && m.Shared.ProTracker
+}
+
+func (m *Memory) PatternLoopPolicy() machine.PatternLoopMode {
+	if m.Shared != nil && m.Shared.ModCompatibility {
+		return machine.LoopMOD
+	}
+
+	return machine.LoopST3
+}
+
 // Retrigger is called when a voice is triggered
 func (m *Memory) Retrigger() {
+	m.retrigCount = 0
 }
 
 // StartOrder is called when the first order's row at tick 0 is started
@@ -84,11 +170,12 @@ func (m *Memory) StartOrder0() {
 		m.porta.Reset()
 		m.vibratoSpeed.Reset()
 		m.vibratoDepth.Reset()
+		m.vibratoFine = false
 		m.tremoloSpeed.Reset()
 		m.tremoloDepth.Reset()
 		m.sampleOffset.Reset()
-		m.tempoDecrease.Reset()
-		m.tempoIncrease.Reset()
+		m.tempo.Reset()
 		m.lastNonZero.Reset()
+		m.retrigCount = 0
 	}
 }

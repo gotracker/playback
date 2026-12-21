@@ -21,6 +21,10 @@ func (v xmVoice[TPeriod]) GetCurrentPanEnvelope() xmPanning.Panning {
 	return xmPanning.DefaultPanning
 }
 
+func (v *xmVoice[TPeriod]) CanSetPanEnvelopePosition() bool {
+	return v.volEnv.HasSustain()
+}
+
 func (v *xmVoice[TPeriod]) SetPanEnvelopePosition(pos int) error {
 	doneCB, err := v.panEnv.SetEnvelopePosition(pos)
 	if err != nil {

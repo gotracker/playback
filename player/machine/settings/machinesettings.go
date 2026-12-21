@@ -17,15 +17,16 @@ type (
 type FilterFactoryFunc func(instrument frequency.Frequency) (filter.Filter, error)
 
 type MachineSettings[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning] struct {
-	PeriodConverter     song.PeriodCalculator[TPeriod]
-	GetFilterFactory    func(name string, instrumentRate frequency.Frequency, params any) (filter.Filter, error)
-	GetVibratoFactory   func() (oscillator.Oscillator, error)
-	GetTremoloFactory   func() (oscillator.Oscillator, error)
-	GetPanbrelloFactory func() (oscillator.Oscillator, error)
-	VoiceFactory        voice.VoiceFactory[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
-	OPL2Enabled         bool
-	ModLimits           bool
-	Quirks              MachineQuirks
+	PeriodConverter      song.PeriodCalculator[TPeriod]
+	GetFilterFactory     func(name string, instrumentRate frequency.Frequency, params any) (filter.Filter, error)
+	GetVibratoFactory    func() (oscillator.Oscillator, error)
+	GetTremoloFactory    func() (oscillator.Oscillator, error)
+	GetPanbrelloFactory  func() (oscillator.Oscillator, error)
+	VoiceFactory         voice.VoiceFactory[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
+	OPL2Enabled          bool
+	ModLimits            bool
+	ContinuousDelayTicks bool
+	Quirks               MachineQuirks
 }
 
 type MachineQuirks struct {

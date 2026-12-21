@@ -18,18 +18,12 @@ func (e SetFinetune) String() string {
 	return fmt.Sprintf("S%0.2x", DataEffect(e))
 }
 
-func (e SetFinetune) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
-	x := DataEffect(e) & 0xf
-
-	inst, err := m.GetChannelInstrument(ch)
-	if err != nil {
-		return err
+func (e SetFinetune) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
+	if tick != 0 {
+		return nil
 	}
 
-	if inst != nil {
-		inst.SetSampleRate(s3mPeriod.CalcFinetuneC4SampleRate(uint8(x)))
-	}
-	return nil
+	return m.SetChannelSampleRate(ch, s3mPeriod.CalcFinetuneC4SampleRate(uint8(e&15)))
 }
 
 func (e SetFinetune) TraceData() string {

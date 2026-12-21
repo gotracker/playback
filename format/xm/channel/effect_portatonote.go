@@ -11,10 +11,10 @@ import (
 )
 
 // PortaToNote defines a portamento-to-note effect
-type PortaToNote[TPeriod period.Period] DataEffect // '3'
+type PortaToNote[TPeriod period.Period] uint16 // '3'
 
 func (e PortaToNote[TPeriod]) String() string {
-	return fmt.Sprintf("3%0.2x", DataEffect(e))
+	return fmt.Sprintf("3%0.2x", uint16(e))
 }
 
 func (e PortaToNote[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) error {
@@ -22,19 +22,32 @@ func (e PortaToNote[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeri
 }
 
 func (e PortaToNote[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning], tick int) error {
-	if tick == 0 {
-		return nil
-	}
-
 	mem, err := machine.GetChannelMemory[*Memory](m, ch)
 	if err != nil {
 		return err
 	}
 
-	xx := mem.PortaToNote(DataEffect(e))
+	xx := mem.portaToNote.Coalesce(uint16(e))
+	if tick == 0 || xx == 0 {
+		return nil
+	}
+
 	return m.DoChannelPortaToNote(ch, period.Delta(xx)*4)
 }
 
 func (e PortaToNote[TPeriod]) TraceData() string {
 	return e.String()
+}
+
+type delayedPorta[TPeriod period.Period] byte
+
+func (e delayedPorta[TPeriod]) String() string    { return "F0" }
+func (e delayedPorta[TPeriod]) TraceData() string { return e.String() }
+
+func (e delayedPorta[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning], tick int) error {
+	if tick == int(e) {
+		return nil
+	}
+
+	return PortaToNote[TPeriod](0).Tick(ch, m, tick)
 }

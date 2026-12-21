@@ -2,13 +2,114 @@ package sampling
 
 import "testing"
 
+func TestIncrementPhase(t *testing.T) {
+	var pos Pos
+	var raw int64
+	for _, part := range []struct {
+		rate   int64
+		frames int
+	}{
+		{44100, 60 * 48000},
+		{8363, 531},
+		{-22050, 107},
+		{48000, 123},
+	} {
+		step := NewIncrement(float64(part.rate) / 48000)
+		want := (part.rate << 32) / 48000
+		if int64(step) != want {
+			t.Fatalf("increment %d want %d",
+				step,
+				want)
+		}
+
+		for frame := range part.frames {
+			pos.Advance(step)
+			raw += want
+			if pos.Pos != int(raw>>32) || pos.Phase() != uint32(raw) || int(pos.Frac*1024) != int(uint32(raw)>>22) {
+				t.Fatalf("rate %d at %d: position %v phase %08x want %d:%08x",
+					part.rate,
+					frame,
+					pos,
+					pos.Phase(),
+					raw>>32,
+					uint32(raw))
+			}
+		}
+	}
+
+	pos = Pos{Pos: 5}
+	pos.SetPhase(0xffffffff)
+	pos.Advance(1)
+	if pos != (Pos{Pos: 6}) {
+		t.Fatalf("exact frame crossing: %v",
+			pos)
+	}
+}
+
+func TestPingPongTurns(t *testing.T) {
+	for _, test := range []struct {
+		it   bool
+		end  int
+		step float32
+		want []float32
+	}{
+		{true, 6, 1, []float32{2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3}},
+		{false, 6, 1, []float32{2, 3, 4, 5, 5, 4, 3, 2, 3, 4, 5, 5, 4, 3}},
+		{true, 5, 1, []float32{2, 3, 4, 3, 2, 2, 3, 4, 3, 2, 2}},
+		{false, 4, 1, []float32{2, 3, 3, 2, 2, 3, 3, 2, 2}},
+		{true, 6, 1.25, []float32{2, 3.25, 4.5, 5.75, 3, 2.25, 3.5, 4.75, 4, 2.75, 2.5}},
+		{false, 6, 1.25, []float32{2, 3.25, 4.5, 5.75, 4, 2.75, 2.5, 3.75, 5, 4.75, 3.5, 2.25, 3}},
+	} {
+		pos := Pos{Pos: 2}
+		for frame, want := range test.want {
+			pos.SetPingPong(2, test.end, test.it)
+			if float32(pos.Pos)+pos.Frac != want {
+				t.Fatalf("IT %t end %d step %v frame %d: %v, want %v",
+					test.it,
+					test.end,
+					test.step,
+					frame,
+					pos,
+					want)
+			}
+
+			pos.Add(test.step)
+		}
+	}
+}
+
+func TestPosReverse(t *testing.T) {
+	current := Pos{Pos: 4}
+	for _, step := range []struct {
+		amount float32
+		want   Pos
+	}{
+		{-0.25, Pos{Pos: 3, Frac: 0.75}},
+		{-4, Pos{Pos: -1, Frac: 0.75}},
+		{0.25, Pos{}},
+		{-1.125, Pos{Pos: -2, Frac: 0.875}},
+		{5.125, Pos{Pos: 4}},
+	} {
+		current.Add(step.amount)
+		if current != step.want {
+			t.Fatalf("step %v: got %v want %v",
+				step.amount,
+				current,
+				step.want)
+		}
+	}
+}
+
 func TestPosAddCarriesFraction(t *testing.T) {
-    p := Pos{Pos: 1, Frac: 0.75}
-    p.Add(0.5)
-    if p.Pos != 2 {
-        t.Fatalf("expected pos carry to 2, got %d", p.Pos)
-    }
-    if p.Frac < 0.24 || p.Frac > 0.26 {
-        t.Fatalf("expected frac around 0.25, got %f", p.Frac)
-    }
+	p := Pos{Pos: 1, Frac: 0.75}
+	p.Add(0.5)
+	if p.Pos != 2 {
+		t.Fatalf("expected pos carry to 2, got %d",
+			p.Pos)
+	}
+
+	if p.Frac < 0.24 || p.Frac > 0.26 {
+		t.Fatalf("expected frac around 0.25, got %f",
+			p.Frac)
+	}
 }

@@ -8,6 +8,15 @@ import (
 	"github.com/gotracker/playback/player/machine"
 )
 
+func waveform(param DataEffect) DataEffect {
+	selector := param & 15
+	if selector > 3 {
+		return 0
+	}
+
+	return selector
+}
+
 func withOscillatorDo[TPeriod period.Period](ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], speed int, depth float32, osc machine.Oscillator, fn func(value float32) error) error {
 	value, err := m.GetNextChannelWavetableValue(ch, speed, depth, osc)
 	if err != nil {
@@ -15,26 +24,6 @@ func withOscillatorDo[TPeriod period.Period](ch index.Channel, m machine.Machine
 	}
 
 	return fn(value)
-}
-
-func doTremor[TPeriod period.Period](ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], onTicks int, offTicks int) error {
-	mem, err := machine.GetChannelMemory[*Memory](m, ch)
-	if err != nil {
-		return err
-	}
-
-	tremor := mem.TremorMem()
-	if tremor.IsActive() {
-		if tremor.Advance() >= onTicks {
-			tremor.ToggleAndReset()
-		}
-	} else {
-		if tremor.Advance() >= offTicks {
-			tremor.ToggleAndReset()
-		}
-	}
-
-	return m.SetChannelVolumeActive(ch, tremor.IsActive())
 }
 
 func doArpeggio[TPeriod period.Period](ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int, arpSemitoneADelta, arpSemitoneBDelta int8) error {

@@ -6,6 +6,7 @@ import (
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
+	"github.com/gotracker/playback/voice/component"
 )
 
 type voicerPos interface {
@@ -18,6 +19,8 @@ type voicerSampler interface {
 }
 
 func (v *itVoice[TPeriod]) InstrumentNumber() int { return v.inst.InstrumentNumber() }
+
+func (v *itVoice[TPeriod]) SampleEnd() int { return component.SampleEnd(v.voicer) }
 
 func (v *itVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
 	if _, ok := v.voicer.(voicerPos); !ok {
@@ -68,12 +71,11 @@ func (v *itVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
 		}
 	}
 
-	vol := v.GetFinalVolume()
-	wet := samp.Apply(vol)
 	if v.voiceFilter != nil {
-		wet = v.voiceFilter.Filter(wet)
+		samp = v.voiceFilter.Filter(samp)
 	}
-	return wet
+
+	return samp.Apply(v.GetFinalVolume())
 }
 
 func (v itVoice[TPeriod]) GetSampleRate() frequency.Frequency {
@@ -86,7 +88,7 @@ func (v *itVoice[TPeriod]) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoSta
 		return nil, mixing.MonoStage{}, false
 	}
 
-	stage, ok := mixing.NewMonoStage(nil, v.GetFinalVolume(), v.voiceFilter)
+	stage, ok := mixing.NewMonoStage(v.voiceFilter, v.GetFinalVolume(), nil)
 	return source, stage, ok
 }
 
@@ -96,6 +98,6 @@ func (v *itVoice[TPeriod]) PrepareBlockVoice() (mixing.BlockSource, mixing.Block
 		return nil, mixing.BlockStage{}, false
 	}
 
-	stage, ok := mixing.NewBlockStage(nil, v.GetFinalVolume(), v.voiceFilter)
+	stage, ok := mixing.NewBlockStage(v.voiceFilter, v.GetFinalVolume(), nil)
 	return source, stage, ok
 }

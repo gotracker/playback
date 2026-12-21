@@ -24,7 +24,7 @@ func (e Tremor[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, xmVol
 	}
 
 	x, y := mem.Tremor(DataEffect(e))
-	return doTremor(ch, m, int(x)+1, int(y)+1)
+	return m.SetChannelVolumeActive(ch, mem.tremorMem.FT2(tick == 0, int(x)+1, int(y)+1))
 }
 
 func (e Tremor[TPeriod]) TraceData() string {

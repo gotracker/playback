@@ -18,8 +18,11 @@ func (e SetGlobalVolume[TPeriod]) String() string {
 }
 
 func (e SetGlobalVolume[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
-	v := max(itVolume.FineVolume(DataEffect(e)), itVolume.MaxItFineVolume)
-	return m.SetGlobalVolume(v)
+	if itVolume.FineVolume(e) > itVolume.MaxItFineVolume {
+		return nil
+	}
+
+	return m.SetGlobalVolume(itVolume.FineVolume(e))
 }
 
 func (e SetGlobalVolume[TPeriod]) TraceData() string {

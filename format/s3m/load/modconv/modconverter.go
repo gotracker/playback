@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
-	"math"
 
 	modfile "github.com/gotracker/goaudiofile/music/tracked/mod"
 	s3mfile "github.com/gotracker/goaudiofile/music/tracked/s3m"
@@ -14,7 +13,56 @@ import (
 	s3mVolume "github.com/gotracker/playback/format/s3m/volume"
 )
 
-func convertMODPatternToS3M(mp *modfile.Pattern) (*s3mfile.PackedPattern, error) {
+type modPlayback struct {
+	proTracker bool
+	pan7Bit    bool
+	ignorePan  bool
+}
+
+func detectPlayback(file *modfile.File) modPlayback {
+	signature := string(file.Head.Sig[:])
+	proTracker := signature == "M.K." || signature == "M!K!" || signature == "PATT"
+	for _, sample := range file.Head.Instrument {
+		if sample.Len != 0 && sample.LoopEnd == 0 {
+			proTracker = false
+		}
+	}
+
+	var left, extended bool
+	var maxPan byte
+	for _, pattern := range file.Patterns {
+		for _, row := range pattern {
+			for _, cell := range row {
+				if value := cell.Period(); proTracker && value != 0 && value != 0xfff {
+					note := modPeriodToNote(value * 4)
+					if note < 0x30 || note > 0x5b {
+						proTracker = false
+					}
+				}
+
+				param := byte(cell.EffectParameter())
+				switch cell.Effect() {
+				case 8:
+					maxPan = max(maxPan, param)
+					left = left || param < 0x80
+					extended = extended || param > 0x8f && param != 0xa4
+				case 14:
+					if param>>4 == 8 {
+						maxPan = max(maxPan, param<<4)
+					}
+				}
+			}
+		}
+	}
+
+	return modPlayback{
+		proTracker: proTracker,
+		pan7Bit:    left && !extended && maxPan >= 0x30,
+		ignorePan:  proTracker && maxPan < 0x30,
+	}
+}
+
+func convertMODPatternToS3M(mp *modfile.Pattern, mode modPlayback) (*s3mfile.PackedPattern, error) {
 	w := &bytes.Buffer{}
 
 	for _, row := range mp {
@@ -36,7 +84,7 @@ func convertMODPatternToS3M(mp *modfile.Pattern) (*s3mfile.PackedPattern, error)
 				Info:       channel.DataEffect(0),
 			}
 
-			if samplePeriod != 0 {
+			if sampleNumber != 0 || samplePeriod != 0 && samplePeriod != 0xfff {
 				u.What |= s3mfile.PatternFlagNote
 				u.Note = modPeriodToNote(samplePeriod * 4)
 			}
@@ -47,6 +95,8 @@ func convertMODPatternToS3M(mp *modfile.Pattern) (*s3mfile.PackedPattern, error)
 					u.What |= s3mfile.PatternFlagCommand
 					if u.Info < 0x20 {
 						u.Command = 'A' - '@' // Set Speed
+					} else if mode.proTracker {
+						u.Command = channel.MODDeferredTempoCommand
 					} else {
 						u.Command = 'T' - '@' // Tempo
 					}
@@ -90,40 +140,30 @@ func convertMODPatternToS3M(mp *modfile.Pattern) (*s3mfile.PackedPattern, error)
 					u.What |= s3mfile.PatternFlagVolume
 					u.Volume = s3mVolume.Volume(u.Info)
 				case 0x8: // Set Pan (mod-style)
-					if effectParameter >= 0x00 && effectParameter <= 0x80 {
-						u.What |= s3mfile.PatternFlagCommand
-						u.Command = 'S' - '@'
-						u.Info = channel.DataEffect(0x80 | (effectParameter >> 4))
-					} else if effectParameter == 0xA4 {
-						// surround
-						u.What |= s3mfile.PatternFlagCommand
-						u.Command = 'S' - '@'
-						u.Info = channel.DataEffect(0x91)
+					if mode.ignorePan {
+						break
+					}
+
+					u.What |= s3mfile.PatternFlagCommand
+					u.Command = channel.MODPanCommand
+					if mode.pan7Bit {
+						if effectParameter == 0xa4 {
+							u.Command = channel.MODSurroundCommand
+						} else {
+							u.Info = channel.DataEffect(min(255, int(effectParameter)*2))
+						}
 					}
 				}
 
 				if effect == 0xE {
 					// special
 					switch effectParameter >> 4 {
-					case 0xA: // Fine VolSlide down
+					case 0x1, 0x2, 0xA, 0xB: // Fine Vol/Porta slides
 						u.What |= s3mfile.PatternFlagCommand
-						u.Command = 'D' - '@'
-						u.Info = channel.DataEffect(0xF0 | (effectParameter & 0x0F))
-					case 0xB: // Fine VolSlide up
-						u.What |= s3mfile.PatternFlagCommand
-						u.Command = 'S' - '@'
-						u.Info = channel.DataEffect(((effectParameter & 0x0F) << 4) | 0x0F)
-					case 0x2: // Fine Porta Down
-						u.What |= s3mfile.PatternFlagCommand
-						u.Command = 'E' - '@'
-						u.Info = channel.DataEffect(0xF0 | (effectParameter & 0x0F))
-					case 0x1: // Fine Porta Up
-						u.What |= s3mfile.PatternFlagCommand
-						u.Command = 'F' - '@'
-						u.Info = channel.DataEffect(0xF0 | (effectParameter & 0x0F))
+						u.Command = channel.MODFineSlideCommand
 					case 0x9: // Retrig+VolSlide
 						u.What |= s3mfile.PatternFlagCommand
-						u.Command = 'Q' - '@'
+						u.Command = channel.MODRetriggerCommand
 						u.Info = channel.DataEffect(effectParameter & 0x0F)
 					case 0x0: // Set Filter on/off
 						u.What |= s3mfile.PatternFlagCommand
@@ -134,9 +174,13 @@ func convertMODPatternToS3M(mp *modfile.Pattern) (*s3mfile.PackedPattern, error)
 						u.Command = 'S' - '@'
 						u.Info = channel.DataEffect(0x10 | (effectParameter & 0x0F))
 					case 0x5: // Set FineTune
+						if samplePeriod == 0 {
+							break
+						}
+
 						u.What |= s3mfile.PatternFlagCommand
 						u.Command = 'S' - '@'
-						u.Info = channel.DataEffect(0x20 | (effectParameter & 0x0F))
+						u.Info = 0x20 | ((effectParameter & 15) ^ 8)
 					case 0x4: // Set Vibrato Waveform
 						u.What |= s3mfile.PatternFlagCommand
 						u.Command = 'S' - '@'
@@ -146,6 +190,10 @@ func convertMODPatternToS3M(mp *modfile.Pattern) (*s3mfile.PackedPattern, error)
 						u.Command = 'S' - '@'
 						u.Info = channel.DataEffect(0x40 | (effectParameter & 0x0F))
 					case 0x8: // Set Pan Position
+						if mode.ignorePan {
+							break
+						}
+
 						u.What |= s3mfile.PatternFlagCommand
 						u.Command = 'S' - '@'
 						u.Info = channel.DataEffect(0x80 | (effectParameter & 0x0F))
@@ -248,36 +296,59 @@ var (
 )
 
 func modPeriodToNote(period modfile.Period) s3mfile.Note {
-	periodFloat := float64(period)
-	for i, pv := range modPeriodTable {
-		k := uint8(i % 12)
-		o := uint8(i / 12)
-		v := math.Abs((periodFloat - float64(pv)) / periodFloat)
-		if v < 0.05 {
-			return s3mfile.Note((o << 4) | (k & 0x0F))
+	if period == 0 || period == 0xfff*4 {
+		return s3mfile.EmptyNote
+	}
+
+	nearest := len(modPeriodTable) - 1
+	for idx, value := range modPeriodTable {
+		if period >= value {
+			nearest = idx
+			if idx > 0 && modPeriodTable[idx-1]-period < period-value {
+				nearest--
+			}
+
+			break
 		}
 	}
-	return s3mfile.EmptyNote
+
+	return s3mfile.Note(nearest/12<<4 | nearest%12)
 }
 
-func convertMODInstrumentToS3M(num int, inst *modfile.InstrumentHeader, samp []uint8) (*s3mfile.SCRSFull, error) {
-	loopLen := uint16(inst.LoopEnd.Value())
+func splitLength(value int) s3mfile.HiLo32 {
+	return s3mfile.HiLo32{Lo: uint16(value), Hi: uint16(value >> 16)}
+}
+
+func convertMODInstrumentToS3M(num int, inst *modfile.InstrumentHeader, samp []uint8, channels int) (*s3mfile.SCRSFull, error) {
+	loopLen := inst.LoopEnd.Value()
+	start := inst.LoopStart.Value()
+	if loopLen > 2 && start+loopLen > len(samp) && start/2+loopLen <= len(samp) {
+		start /= 2
+	}
+
+	if len(samp) == 2 {
+		samp = nil
+	}
+
+	end := min(start+loopLen, len(samp))
+	if end-start < 4 || channels == 4 && start == 0 && end <= 8 && end < len(samp) {
+		start, end = 0, 0
+	}
+
 	anc := s3mfile.SCRSDigiplayerHeader{
-		Length: s3mfile.HiLo32{
-			Lo: uint16(len(samp)),
-		},
+		Length: splitLength(len(samp)),
 		C2Spd: s3mfile.HiLo32{
 			Lo: uint16(finetuneC4SampleRates[inst.FineTune&0xF]),
 		},
-		Volume: s3mfile.Volume(inst.Volume),
-		LoopBegin: s3mfile.HiLo32{
-			Lo: uint16(inst.LoopStart.Value()),
-		},
+		Volume:    s3mfile.Volume(inst.Volume),
+		LoopBegin: splitLength(start),
+		LoopEnd:   splitLength(end),
 	}
-	anc.LoopEnd.Lo = anc.LoopBegin.Lo + loopLen
-	if loopLen > 2 {
+
+	if end > start {
 		anc.Flags |= s3mfile.SCRSFlagsLooped
 	}
+
 	scrs := s3mfile.SCRSFull{
 		SCRS: s3mfile.SCRS{
 			Head: s3mfile.SCRSHeader{
@@ -287,6 +358,7 @@ func convertMODInstrumentToS3M(num int, inst *modfile.InstrumentHeader, samp []u
 			Ancillary: &anc,
 		},
 	}
+
 	copy(anc.SampleName[:], inst.Name[:])
 
 	scrs.Sample = samp
@@ -295,9 +367,19 @@ func convertMODInstrumentToS3M(num int, inst *modfile.InstrumentHeader, samp []u
 
 // Read reads a MOD file from the reader `r` and creates an internal S3M File representation
 func Read(r io.Reader) (*s3mfile.File, error) {
+	file, _, err := ReadWithRestart(r)
+	return file, err
+}
+
+func ReadWithRestart(r io.Reader) (*s3mfile.File, uint8, error) {
+	file, restart, _, err := ReadWithPlayback(r)
+	return file, restart, err
+}
+
+func ReadWithPlayback(r io.Reader) (*s3mfile.File, uint8, bool, error) {
 	mf, err := modfile.Read(r)
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 
 	// assume we've got a valid channel number at this pattern:row
@@ -311,9 +393,9 @@ func Read(r io.Reader) (*s3mfile.File, error) {
 			OrderCount:            uint16(mf.Head.SongLen),
 			InstrumentCount:       31,
 			PatternCount:          uint16(len(mf.Patterns)),
-			Flags:                 0x0004 | 0x0010 | 0x0020, // amigaSlides (0x0004) | amigaLimits (0x0010) | sbFilterEnable (0x0020)
-			TrackerVersion:        0x1300,                   // 0x1300 = specific version to support above flags
-			FileFormatInformation: 1,                        // 1 = signed samples
+			Flags:                 0x0010, // amigaLimits (0x0010)
+			TrackerVersion:        0x1300, // 0x1300 = specific version to support above flags
+			FileFormatInformation: 1,      // 1 = signed samples
 			SCRM:                  [4]byte{'S', 'C', 'R', 'M'},
 			GlobalVolume:          s3mfile.DefaultVolume,
 			InitialSpeed:          6,
@@ -337,36 +419,46 @@ func Read(r io.Reader) (*s3mfile.File, error) {
 		// MODs process in 0 -> max channel order, so shove them all in the left category in order
 		f.ChannelSettings[i] = s3mfile.MakeChannelSetting(true, s3mfile.ChannelCategoryPCMLeft, i)
 
-		if isLeft := (i & 1) == 0; isLeft {
+		if i%4 == 0 || i%4 == 3 {
 			f.Panning[i] = s3mfile.DefaultPanningLeft
 		} else {
 			f.Panning[i] = s3mfile.DefaultPanningRight
 		}
 	}
 
+	mode := detectPlayback(mf)
 	f.Patterns = make([]s3mfile.PackedPattern, f.Head.PatternCount)
 	for i, p := range mf.Patterns {
-		pattern, err := convertMODPatternToS3M(&p)
+		pattern, err := convertMODPatternToS3M(&p, mode)
 		if err != nil {
-			return nil, err
+			return nil, 0, false, err
 		}
+
 		if pattern == nil {
 			continue
 		}
+
 		f.Patterns[i] = *pattern
 	}
 
 	f.Instruments = make([]s3mfile.SCRSFull, len(mf.Samples))
 	for instNum, inst := range mf.Head.Instrument {
-		scrs, err := convertMODInstrumentToS3M(instNum, &inst, mf.Samples[instNum])
+		scrs, err := convertMODInstrumentToS3M(instNum, &inst, mf.Samples[instNum], numCh)
 		if err != nil {
-			return nil, err
+			return nil, 0, false, err
 		}
+
 		if scrs == nil {
 			scrs = &s3mfile.SCRSFull{}
 		}
+
 		f.Instruments[instNum] = *scrs
 	}
 
-	return &f, nil
+	restart := mf.Head.RestartPos
+	if restart >= mf.Head.SongLen || restart == 0x78 && numCh == 4 {
+		restart = 0
+	}
+
+	return &f, restart, mode.proTracker, nil
 }

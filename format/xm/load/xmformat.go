@@ -2,8 +2,9 @@ package load
 
 import (
 	"errors"
+	"fmt"
 	"io"
-	"math"
+	"strings"
 
 	xmfile "github.com/gotracker/goaudiofile/music/tracked/xm"
 	"github.com/heucuva/optional"
@@ -16,7 +17,6 @@ import (
 	xmSettings "github.com/gotracker/playback/format/xm/settings"
 	xmSystem "github.com/gotracker/playback/format/xm/system"
 	xmVolume "github.com/gotracker/playback/format/xm/volume"
-	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing/volume"
@@ -65,6 +65,23 @@ func xmAutoVibratoWSToProtrackerWS(vibtype uint8) uint8 {
 	}
 }
 
+func xmEnvelope[Value ~uint8](points []xmfile.EnvPoint, count uint8, flags xmfile.EnvelopeFlags, start, end, sustain uint8, scale int) envelope.Envelope[Value] {
+	points = points[:min(int(count), len(points))]
+	env := envelope.Envelope[Value]{Enabled: flags&xmfile.EnvelopeFlagEnabled != 0 && len(points) != 0}
+	env.Values = make([]envelope.Point[Value], len(points))
+	for idx, point := range points {
+		env.Values[idx] = envelope.Point[Value]{
+			Pos: int(point.X),
+			Y:   Value(min(255, min(int(point.Y), 64)*scale)),
+		}
+	}
+
+	env.NormalizeTicks(true)
+	env.Loop = env.NodeLoop(flags&xmfile.EnvelopeFlagLoopEnabled != 0, start, end, false)
+	env.Sustain = env.NodeLoop(flags&xmfile.EnvelopeFlagSustainEnabled != 0, sustain, sustain, true)
+	return env
+}
+
 func xmInstrumentToInstrument[TPeriod period.Period](inst *xmfile.InstrumentHeader, pc period.PeriodConverter[TPeriod], linearFrequencySlides bool, features []feature.Feature) ([]*instrument.Instrument[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning], map[int][]note.Semitone, error) {
 	noteMap := make(map[int][]note.Semitone)
 
@@ -79,8 +96,10 @@ func xmInstrumentToInstrument[TPeriod period.Period](inst *xmfile.InstrumentHead
 				Name:               inst.GetName(),
 				Volume:             v,
 				RelativeNoteNumber: si.RelativeNoteNumber,
+				Finetune:           note.Finetune(si.Finetune),
 				AutoVibrato: autovibrato.AutoVibratoConfig[TPeriod]{
-					Enabled:           (inst.VibratoDepth != 0 && inst.VibratoRate != 0),
+					PC:                pc,
+					Enabled:           inst.VibratoDepth != 0,
 					Sweep:             int(inst.VibratoSweep),
 					WaveformSelection: xmAutoVibratoWSToProtrackerWS(inst.VibratoType),
 					Depth:             float32(inst.VibratoDepth),
@@ -88,136 +107,56 @@ func xmInstrumentToInstrument[TPeriod period.Period](inst *xmfile.InstrumentHead
 					FactoryName:       "vibrato",
 				},
 			},
-			SampleRate: frequency.Frequency(0), // uses si.Finetune, below
-		}
-
-		if !linearFrequencySlides {
-			sample.Static.AutoVibrato.Depth /= 64.0
+			SampleRate: xmSystem.DefaultC4SampleRate,
 		}
 
 		instLen := int(si.Length)
 		numChannels := 1
 		format := pcm.SampleDataFormat8BitSigned
 
-		sustainMode := xmLoopModeToLoopMode(si.Flags.LoopMode())
-		sustainSettings := loop.Settings{
-			Begin: int(si.LoopStart),
-			End:   int(si.LoopStart + si.LoopLength),
-		}
-
-		volEnvLoopMode := loop.ModeDisabled
-		volEnvLoopSettings := loop.Settings{
-			Begin: int(inst.VolLoopStartPoint),
-			End:   int(inst.VolLoopEndPoint),
-		}
-		volEnvSustainMode := loop.ModeDisabled
-		volEnvSustainSettings := loop.Settings{
-			Begin: int(inst.VolSustainPoint),
-			End:   int(inst.VolSustainPoint),
-		}
-
-		panEnvLoopMode := loop.ModeDisabled
-		panEnvLoopSettings := loop.Settings{
-			Begin: int(inst.PanLoopStartPoint),
-			End:   int(inst.PanLoopEndPoint),
-		}
-		panEnvSustainMode := loop.ModeDisabled
-		panEnvSustainSettings := loop.Settings{
-			Begin: int(inst.PanSustainPoint),
-			End:   int(inst.PanSustainPoint),
-		}
-
 		ii := instrument.PCM[xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
-			Loop: &loop.Disabled{},
+			SustainLoop: &loop.Disabled{},
 			FadeOut: fadeout.Settings{
 				Mode:   fadeout.ModeOnlyIfVolEnvActive,
-				Amount: volume.Volume(inst.VolumeFadeout) / 65536,
+				Amount: volume.Volume(inst.VolumeFadeout) * 2 / 65536,
 			},
 			Panning: optional.NewValue[xmPanning.Panning](xmPanning.Panning(si.Panning)),
-			VolEnv: envelope.Envelope[xmVolume.XmVolume]{
-				Enabled: (inst.VolFlags & xmfile.EnvelopeFlagEnabled) != 0,
-			},
-			PanEnv: envelope.Envelope[xmPanning.Panning]{
-				Enabled: (inst.PanFlags & xmfile.EnvelopeFlagEnabled) != 0,
-			},
+			VolEnv:  xmEnvelope[xmVolume.XmVolume](inst.VolEnv[:], inst.VolPoints, inst.VolFlags, inst.VolLoopStartPoint, inst.VolLoopEndPoint, inst.VolSustainPoint, 1),
+			PanEnv:  xmEnvelope[xmPanning.Panning](inst.PanEnv[:], inst.PanPoints, inst.PanFlags, inst.PanLoopStartPoint, inst.PanLoopEndPoint, inst.PanSustainPoint, 4),
 		}
 
-		if ii.VolEnv.Enabled && (volEnvLoopSettings.End-volEnvLoopSettings.Begin) >= 0 {
-			if enabled := (inst.VolFlags & xmfile.EnvelopeFlagLoopEnabled) != 0; enabled {
-				volEnvLoopMode = loop.ModeNormal
+		root := xmSystem.C4Note + int(si.RelativeNoteNumber)
+		if tuned, ok := pc.(xmPeriod.FT2[TPeriod]); ok {
+			if pitch := tuned.GetPeriodWithFinetune(root, sample.Static.Finetune); !pitch.IsInvalid() {
+				sample.SampleRate = tuned.GetFrequency(pitch)
 			}
-			if enabled := (inst.VolFlags & xmfile.EnvelopeFlagSustainEnabled) != 0; enabled {
-				volEnvSustainMode = loop.ModeNormal
-			}
-
-			ii.VolEnv.Values = make([]envelope.Point[xmVolume.XmVolume], int(inst.VolPoints))
-			for i := range ii.VolEnv.Values {
-				x1 := int(inst.VolEnv[i].X)
-				y1 := uint8(inst.VolEnv[i].Y)
-				var x2 int
-				if i+1 < len(ii.VolEnv.Values) {
-					x2 = int(inst.VolEnv[i+1].X)
-				} else {
-					ii.VolEnv.Length = x1
-					x2 = math.MaxInt64
-				}
-				v := &ii.VolEnv.Values[i]
-				v.Length = x2 - x1
-				v.Pos = x1
-				v.Y = xmVolume.XmVolume(y1)
-			}
+		} else {
+			sample.SampleRate = xmPeriod.CalcFinetuneC4SampleRate(xmSystem.DefaultC4SampleRate, note.Semitone(max(root, 0)), sample.Static.Finetune)
 		}
 
-		if ii.PanEnv.Enabled && (panEnvLoopSettings.End-panEnvLoopSettings.Begin) >= 0 {
-			if enabled := (inst.PanFlags & xmfile.EnvelopeFlagLoopEnabled) != 0; enabled {
-				panEnvLoopMode = loop.ModeNormal
-			}
-			if enabled := (inst.PanFlags & xmfile.EnvelopeFlagSustainEnabled) != 0; enabled {
-				panEnvSustainMode = loop.ModeNormal
-			}
-
-			ii.PanEnv.Values = make([]envelope.Point[xmPanning.Panning], int(inst.VolPoints))
-			for i := range ii.PanEnv.Values {
-				x1 := int(inst.PanEnv[i].X)
-				// XM stores pan envelope values in 0..64
-				// So we have to do some gymnastics to remap the values
-				panEnv01 := float64(uint8(inst.PanEnv[i].Y)) / 64
-				y1 := uint8(panEnv01 * 255)
-				var x2 int
-				if i+1 < len(ii.PanEnv.Values) {
-					x2 = int(inst.PanEnv[i+1].X)
-				} else {
-					x2 = math.MaxInt64
-					ii.PanEnv.Length = x1
-				}
-				v := &ii.PanEnv.Values[i]
-				v.Length = x2 - x1
-				v.Pos = x1
-				v.Y = xmPanning.Panning(y1)
-			}
-		}
-
-		n := note.Semitone(xmSystem.C4Note + si.RelativeNoteNumber)
-		sample.SampleRate = xmPeriod.CalcFinetuneC4SampleRate(xmSystem.DefaultC4SampleRate, n, note.Finetune(si.Finetune))
 		if si.Flags.IsStereo() {
 			numChannels = 2
 		}
-		stride := numChannels
+
+		width := 1
 		if si.Flags.Is16Bit() {
 			format = pcm.SampleDataFormat16BitLESigned
-			stride *= 2
+			width = 2
 		}
+
+		stride := numChannels * width
 		instLen /= stride
-		sustainSettings.Begin /= stride
-		sustainSettings.End /= stride
+		bounds := loop.Settings{
+			Begin: int(si.LoopStart) / stride,
+			End:   int(min(uint64(si.LoopStart)+uint64(si.LoopLength), uint64(si.Length))) / stride,
+		}
 
-		ii.SustainLoop = loop.NewLoop(sustainMode, sustainSettings)
-		ii.VolEnv.Loop = loop.NewLoop(volEnvLoopMode, volEnvLoopSettings)
-		ii.VolEnv.Sustain = loop.NewLoop(volEnvSustainMode, volEnvSustainSettings)
-		ii.PanEnv.Loop = loop.NewLoop(panEnvLoopMode, panEnvLoopSettings)
-		ii.PanEnv.Sustain = loop.NewLoop(panEnvSustainMode, panEnvSustainSettings)
+		ii.Loop = &loop.Disabled{}
+		if bounds.Begin < bounds.End {
+			ii.Loop = loop.NewLoop(xmLoopModeToLoopMode(si.Flags.LoopMode()), bounds)
+		}
 
-		samp, err := instrument.NewSample(si.SampleData, instLen, numChannels, format, features)
+		samp, err := instrument.NewPlanarSample(si.SampleData, instLen, numChannels, width, format, features)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -285,6 +224,27 @@ func convertXmPattern[TPeriod period.Period](pkt xmfile.Pattern) (song.Pattern, 
 	return pat, int(maxCh)
 }
 
+func conventionalArpeggio(name string) bool {
+	writer, _, _ := strings.Cut(name, "\x00")
+	switch strings.TrimSpace(writer) {
+	case "MadTracker 2.0", "Skale Tracker", "Sk@le Tracker":
+		return true
+	}
+
+	return false
+}
+
+func fullFinetune(writer string) bool {
+	if strings.HasPrefix(writer, "ModPlug Tracker") {
+		return true
+	}
+
+	var major, minor, patch, build uint8
+	count, _ := fmt.Sscanf(writer, "OpenMPT %x.%x.%x.%x", &major, &minor, &patch, &build)
+	version := uint32(major)<<24 | uint32(minor)<<16 | uint32(patch)<<8 | uint32(build)
+	return count == 4 && version < 0x01220719
+}
+
 func convertXmFileToSong(f *xmfile.File, features []feature.Feature) (song.Data, error) {
 	linearSlides := common.ResolveLinearSlides(f.Head.Flags.IsLinearSlides(), features)
 	if linearSlides {
@@ -299,12 +259,13 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 		return nil, err
 	}
 
-	ms := xmSettings.GetMachineSettings[TPeriod]()
+	ms := *xmSettings.GetMachineSettings[TPeriod]()
+	ms.PeriodConverter = xmPeriod.FT2[TPeriod]{PeriodConverter: ms.PeriodConverter, FullFinetune: fullFinetune(string(f.Head.TrackerName[:]))}
 
 	s := xmLayout.Song[TPeriod]{
 		BaseSong: common.BaseSong[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
 			System:       xmSystem.XMSystem,
-			MS:           ms,
+			MS:           &ms,
 			Name:         h.Name,
 			InitialBPM:   h.InitialTempo,
 			InitialTempo: h.InitialSpeed,
@@ -318,6 +279,10 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 		InstrumentNoteMap: make(map[uint8]xmLayout.SemitoneSamples),
 	}
 
+	if f.Head.RestartPosition < f.Head.SongLength {
+		s.RestartOrder = index.Order(f.Head.RestartPosition)
+	}
+
 	for i := 0; i < int(f.Head.SongLength); i++ {
 		s.OrderList[i] = index.Pattern(f.Head.OrderTable[i])
 	}
@@ -327,32 +292,28 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 		if err != nil {
 			return nil, err
 		}
-		for _, sample := range samples {
-			if sample == nil {
+
+		var keyboard xmLayout.SemitoneSamples
+		for key := range keyboard {
+			keyboard[key] = instNum
+		}
+
+		for slot, sample := range samples {
+			sample.Static.ID = xmChannel.SampleID{InstID: uint8(instNum + 1), SampID: uint8(slot)}
+			if slot == 0 {
+				s.Instruments[instNum] = sample
 				continue
 			}
-			id := xmChannel.SampleID{
-				InstID: uint8(instNum + 1),
-			}
-			sample.Static.ID = id
-			s.Instruments[instNum] = sample
-		}
-		for i, sts := range noteMap {
-			sample := samples[i]
-			inm, _ := s.InstrumentNoteMap[uint8(instNum)]
-			idx, _ := sample.Static.ID.GetIndexAndSample()
 
-			var remapped bool
-			for _, st := range sts {
-				inm[st] = idx
-				if idx != instNum {
-					remapped = true
-				}
+			for _, key := range noteMap[slot] {
+				keyboard[key] = len(s.Instruments)
 			}
-			// only add it back to the map if there's a remapping
-			if remapped {
-				s.InstrumentNoteMap[uint8(instNum)] = inm
-			}
+
+			s.Instruments = append(s.Instruments, sample)
+		}
+
+		if len(samples) > 1 {
+			s.InstrumentNoteMap[uint8(instNum)] = keyboard
 		}
 	}
 
@@ -369,6 +330,7 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 	}
 
 	sharedMem := xmChannel.SharedMemory{
+		ConventionalArpeggio:       conventionalArpeggio(string(f.Head.TrackerName[:])),
 		LinearFreqSlides:           linearFrequencySlides,
 		ResetMemoryAtStartOfOrder0: true,
 	}

@@ -2,15 +2,22 @@ package channel
 
 import (
 	"github.com/gotracker/playback/memory"
+	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/tremor"
 )
 
 // Memory is the storage object for custom effect/effect values
 type Memory struct {
-	portaToNote         memory.Value[DataEffect]
+	portaToNote         memory.Value[uint16]
 	vibrato             memory.Value[DataEffect]
-	vibratoSpeed        memory.Value[DataEffect]
 	sampleOffset        memory.Value[DataEffect]
+	retrigLevel         memory.Value[DataEffect]
+	retrigSpeed         memory.Value[DataEffect]
+	retrigCount         uint8
+	retrigNote          bool
+	retrigInst          bool
+	retrigVolume        bool
+	retrigNonzeroVolume bool
 	tempoDecrease       memory.Value[DataEffect]
 	tempoIncrease       memory.Value[DataEffect]
 	portaDown           memory.Value[DataEffect]
@@ -18,6 +25,7 @@ type Memory struct {
 	tremolo             memory.Value[DataEffect]
 	tremor              memory.Value[DataEffect]
 	volumeSlide         memory.Value[DataEffect]
+	panSlide            memory.Value[DataEffect]
 	globalVolumeSlide   memory.Value[DataEffect]
 	finePortaUp         memory.Value[DataEffect]
 	finePortaDown       memory.Value[DataEffect]
@@ -33,17 +41,24 @@ type Memory struct {
 
 // PortaToNote gets or sets the most recent non-zero value (or input) for Portamento-to-note
 func (m *Memory) PortaToNote(input DataEffect) DataEffect {
-	return m.portaToNote.Coalesce(input)
+	return DataEffect(m.portaToNote.Coalesce(uint16(input)))
 }
+
+func (m *Memory) FT2Arpeggio() bool {
+	return m.Shared == nil || !m.Shared.ConventionalArpeggio
+}
+
+func (*Memory) FT2Waveforms() bool { return true }
 
 // Vibrato gets or sets the most recent non-zero value (or input) for Vibrato
 func (m *Memory) Vibrato(input DataEffect) (DataEffect, DataEffect) {
-	return m.vibrato.CoalesceXY(input)
+	return m.vibrato.CoalesceNibbles(input)
 }
 
 // VibratoSpeed gets or sets the most recent non-zero value (or input) for Vibrato Speed
 func (m *Memory) VibratoSpeed(input DataEffect) DataEffect {
-	return m.vibratoSpeed.Coalesce(input)
+	speed, _ := m.Vibrato(input << 4)
+	return speed
 }
 
 // SampleOffset gets or sets the most recent non-zero value (or input) for Sample Offset
@@ -73,7 +88,7 @@ func (m *Memory) PortaUp(input DataEffect) DataEffect {
 
 // Tremolo gets or sets the most recent non-zero value (or input) for Tremolo
 func (m *Memory) Tremolo(input DataEffect) (DataEffect, DataEffect) {
-	return m.tremolo.CoalesceXY(input)
+	return m.tremolo.CoalesceNibbles(input)
 }
 
 // Tremor gets or sets the most recent non-zero value (or input) for Tremor
@@ -121,9 +136,17 @@ func (m *Memory) ExtraFinePortaDown(input DataEffect) DataEffect {
 	return m.extraFinePortaDown.Coalesce(input & 0x0F)
 }
 
+func (m *Memory) ResetInstrumentTremor() {
+	m.tremorMem.FT2Instrument()
+}
+
 // TremorMem returns the Tremor object
 func (m *Memory) TremorMem() *tremor.Tremor {
 	return &m.tremorMem
+}
+
+func (*Memory) PatternLoopPolicy() machine.PatternLoopMode {
+	return machine.LoopFT2
 }
 
 func (m *Memory) Retrigger() {
@@ -134,15 +157,19 @@ func (m *Memory) StartOrder0() {
 	if m.Shared.ResetMemoryAtStartOfOrder0 {
 		m.portaToNote.Reset()
 		m.vibrato.Reset()
-		m.vibratoSpeed.Reset()
 		m.sampleOffset.Reset()
+		m.retrigLevel.Reset()
+		m.retrigSpeed.Reset()
+		m.retrigCount = 0
 		m.tempoDecrease.Reset()
 		m.tempoIncrease.Reset()
 		m.portaDown.Reset()
 		m.portaUp.Reset()
 		m.tremolo.Reset()
 		m.tremor.Reset()
+		m.tremorMem.Reset()
 		m.volumeSlide.Reset()
+		m.panSlide.Reset()
 		m.globalVolumeSlide.Reset()
 		m.finePortaUp.Reset()
 		m.finePortaDown.Reset()

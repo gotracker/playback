@@ -17,8 +17,7 @@ type globals[TGlobalVolume Volume] struct {
 	synv  volume.Volume // synth volume
 	sampv volume.Volume // sample volume
 
-	patternLoopStart index.Row
-	patternLoopCount int
+	sharedLoop patternLoop
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetTempo(tempo int) error {
@@ -48,10 +47,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Slid
 		return nil
 	}
 
-	bpm := m.bpm + add
-	if bpm <= 0 || bpm > 255 {
-		return fmt.Errorf("resulting bpm would be invalid: %d", bpm)
-	}
+	bpm := min(max(m.bpm+add, 32), 255)
 
 	traceValueChangeWithComment(m, "bpm", m.bpm, bpm, "SlideBPM")
 	m.bpm = bpm
@@ -120,8 +116,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetS
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetOrder(o index.Order) error {
-	if int(o) >= len(m.songData.GetOrderList()) {
-		return fmt.Errorf("order index out of range: %d", o)
+	m.ticker.patternStart = 0
+	if m.ticker.mode == LoopFT2 || m.ticker.mode == LoopMOD {
+		m.ticker.next.row.Reset()
 	}
 
 	traceOptionalValueChangeWithComment(m, "nextOrder", m.ticker.next.order, o, "SetOrder")
@@ -131,10 +128,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetO
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetRow(r index.Row, breakOrder bool) error {
+	if breakOrder {
+		m.ticker.patternStart = 0
+	}
+
 	rb := tickerRowBreak{
 		row:        r,
 		breakOrder: breakOrder,
 	}
+
 	traceOptionalValueChangeWithComment(m, "nextRow", m.ticker.next.row, rb, "SetRow")
 	m.ticker.next.row.Set(rb)
 
@@ -144,20 +146,25 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetR
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetFilterOnAllChannelsByFilterName(name string, enabled bool, params any) error {
 	cr := m.songData.GetSystem().GetCommonRate()
 	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
-		c := &m.channels[ch]
+		output := &m.actualOutputs[ch]
+		if name == "amigalpf" && params == nil {
+			if stage, ok := output.OutputFilter.(interface{ SetLED(bool) }); ok {
+				stage.SetLED(enabled)
+				return true, nil
+			}
+		}
+
 		if enabled {
 			filt, err := m.ms.GetFilterFactory(name, cr, params)
 			if err != nil {
 				return false, err
 			}
 
-			if err != nil {
-				return false, err
-			}
-			c.filter = filt
+			output.OutputFilter = filt
 		} else {
-			c.filter = nil
+			output.OutputFilter = nil
 		}
+
 		return true, nil
 	})
 }

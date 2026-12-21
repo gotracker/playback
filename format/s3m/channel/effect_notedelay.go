@@ -20,7 +20,20 @@ func (e NoteDelay) String() string {
 
 func (e NoteDelay) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
 	tick := int(DataEffect(e) & 0x0F)
-	return m.SetChannelNoteAction(ch, note.ActionRetrigger, tick)
+	if tick == 0 {
+		mem, err := machine.GetChannelMemory[*Memory](m, ch)
+		if err != nil {
+			return err
+		}
+
+		if mem.Shared.ModCompatibility {
+			return nil
+		}
+
+		tick = -1
+	}
+
+	return m.SetChannelNoteAction(ch, note.ActionDelay, tick)
 }
 
 func (e NoteDelay) TraceData() string {

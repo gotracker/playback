@@ -18,7 +18,7 @@ func (e SampleOffset[TPeriod]) String() string {
 	return fmt.Sprintf("9%0.2x", DataEffect(e))
 }
 
-func (e SampleOffset[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning], tick int) error {
+func (e SampleOffset[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) error {
 	mem, err := machine.GetChannelMemory[*Memory](m, ch)
 	if err != nil {
 		return err

@@ -261,6 +261,8 @@ func TestBusBlockSends(t *testing.T) {
 				}
 			}
 
+			mid, side := (want[0]+want[1])/2, (want[0]-want[1])/4
+			want = mixing.StereoFrame{mid + side, mid - side}
 			if bus.Frames[index] != want {
 				t.Fatalf("tick %d frame %d: got %v, want %v",
 					tick,

@@ -22,8 +22,13 @@ func (e Tremor) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume
 	if err != nil {
 		return err
 	}
+
 	x, y := mem.LastNonZeroXY(DataEffect(e))
-	return doTremor(ch, m, int(x)+1, int(y)+1)
+	return m.SetChannelVolumeActive(ch, mem.tremorMem.Cycle(int(x)+1, int(y)+1))
+}
+
+func (e Tremor) RowEnd(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
+	return m.SetChannelVolumeActive(ch, true)
 }
 
 func (e Tremor) TraceData() string {

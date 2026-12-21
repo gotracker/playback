@@ -69,6 +69,30 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixin
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Underruns() uint64 { return s.misses }
 
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SampleEnd() int {
+	if s.settings.Sample == nil || s.canLoop() {
+		return 0
+	}
+
+	return s.settings.Sample.Length()
+}
+
+func SampleEnd(source any) int {
+	if current, ok := source.(interface{ SampleEnd() int }); ok {
+		return current.SampleEnd()
+	}
+	return 0
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SampleEnded() bool {
+	return s.settings.Sample == nil || !s.canLoop() && s.unkeyed.pos.Pos >= s.settings.Sample.Length()
+}
+
+func SampleEnded(source any) bool {
+	current, ok := source.(interface{ SampleEnded() bool })
+	return ok && current.SampleEnded()
+}
+
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) CanSkipSamples() bool {
 	reader, ok := s.reader.(interface{ CanSkipSamples() bool })
 	return ok && reader.CanSkipSamples()
@@ -81,7 +105,14 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetPos(pos sampling.Pos) {
 
 // GetPos returns the current position of the sampler in the pcm data (and loops)
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetPos() sampling.Pos {
-	return s.unkeyed.pos
+	pos := s.unkeyed.pos
+	if bounce, ok := s.activeLoop().(*loop.PingPong); ok {
+		pos.SetPingPong(bounce.Begin, bounce.End, bounce.IT)
+	} else {
+		pos.SetPingPong(0, 0, false)
+	}
+
+	return pos
 }
 
 // Attack sets the key-on value (for loop processing)
@@ -92,6 +123,28 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Attack() {
 
 // Release releases the key-on value (for loop processing)
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Release() {
+	if s.keyOn && s.keyed.loopsEnabled && s.settings.SustainLoop.Enabled() && s.settings.Sample != nil {
+		pos := &s.unkeyed.pos
+		pos.SetPingPong(0, 0, false)
+		length := s.settings.Sample.Length()
+		active := s.settings.SustainLoop
+		physical, _ := active.CalcPos(pos.Pos, length)
+		if bounce, ok := active.(*loop.PingPong); ok && pos.Phase() != 0 && pos.Pos >= bounce.End {
+			next, _ := bounce.CalcPos(pos.Pos+1, length)
+			if next < physical {
+				physical = next
+				pos.SetPhase(-pos.Phase())
+			} else if next == physical {
+				pos.SetPhase(0)
+			}
+		}
+
+		pos.Pos = physical
+		if whole := s.settings.WholeLoop; whole.Enabled() {
+			pos.Pos, _ = whole.CalcPos(physical, length)
+		}
+	}
+
 	s.slimKeyModulator.Release()
 }
 
@@ -122,7 +175,16 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetNumChannels() int {
 
 // GetSample returns a multi-channel sample at the specified position
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) volume.Matrix {
-	v0 := s.getConvertedSample(pos.Pos)
+	if s.settings.Sample == nil || !s.canLoop() && (pos.Pos < 0 || pos.Pos >= s.settings.Sample.Length()) {
+		return volume.Matrix{Channels: s.GetNumChannels()}
+	}
+
+	active := s.activeLoop()
+	read := func(delta int) volume.Matrix {
+		return s.getConvertedSample(loop.Tap(active, pos.Pos, delta, s.settings.Sample.Length()))
+	}
+
+	v0 := read(0)
 	if v0.Channels == 0 {
 		return volume.Matrix{Channels: s.GetNumChannels()}
 	}
@@ -131,14 +193,14 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 		return v0.Apply(s.unkeyed.mixVol)
 	}
 
-	v1 := s.getConvertedSample(pos.Pos + 1)
+	v1 := read(1)
 	if v1.Channels == 0 {
 		return volume.Matrix{Channels: v0.Channels}
 	}
 
 	if s.settings.CubicInterpolation && pos.Frac > 0 {
-		prev := s.getConvertedSample(max(0, pos.Pos-1))
-		next := s.getConvertedSample(pos.Pos + 2)
+		prev := read(-1)
+		next := read(2)
 		if prev.Channels == 0 || next.Channels == 0 {
 			return volume.Matrix{Channels: v0.Channels}
 		}
@@ -164,35 +226,27 @@ func catmullRom(prev, start, end, next volume.Volume, frac float32) volume.Volum
 }
 
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) canLoop() bool {
-	if s.keyed.loopsEnabled {
-		return (s.keyOn && s.settings.SustainLoop.Enabled()) || s.settings.WholeLoop.Enabled()
+	return s.activeLoop() != nil
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) activeLoop() loop.Loop {
+	if !s.keyed.loopsEnabled {
+		return nil
 	}
 
-	return false
+	if s.keyOn && s.settings.SustainLoop.Enabled() {
+		return s.settings.SustainLoop
+	}
+
+	if s.settings.WholeLoop.Enabled() {
+		return s.settings.WholeLoop
+	}
+
+	return nil
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos int) volume.Matrix {
-	if s.settings.Sample == nil {
-		return volume.Matrix{}
-	}
-
-	sl := s.settings.Sample.Length()
-	looped := false
-	if s.canLoop() {
-		// Always run through the loop calculator when looping is enabled so we never
-		// read past the loop end and drag in post-loop garbage.
-		pos, looped = loop.CalcLoopPos(s.settings.WholeLoop, s.settings.SustainLoop, pos, sl, s.keyOn)
-	}
-
-	fadeout := false
-	fadeoutLen := 0
-	if pos >= sl && !looped {
-		fadeoutLen = pos - sl
-		pos = sl - 1
-		fadeout = true
-	}
-
-	if pos < 0 || pos >= sl {
+	if pos < 0 || pos >= s.settings.Sample.Length() {
 		return volume.Matrix{}
 	}
 
@@ -205,15 +259,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos int) v
 		return volume.Matrix{}
 	}
 
-	if !fadeout {
-		return data
-	}
-	if fadeoutLen >= 32 {
-		return data.Apply(0)
-	}
-
-	atten := volume.Volume(1) / volume.Volume(int(1<<fadeoutLen))
-	return data.Apply(atten)
+	return data
 }
 
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) DumpState(ch index.Channel, t tracing.Tracer, comment string) {

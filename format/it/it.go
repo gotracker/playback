@@ -55,5 +55,6 @@ func (f format) ConvertFeaturesToSettings(us *settings.UserSettings, features []
 
 func init() {
 	machine.RegisterMachine(itSettings.GetMachineSettings[period.Amiga]())
+	machine.RegisterMachine(itSettings.GetMachineSettings[period.Hertz]())
 	machine.RegisterMachine(itSettings.GetMachineSettings[period.Linear]())
 }

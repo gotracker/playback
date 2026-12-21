@@ -147,6 +147,47 @@ func (s *stubRenderSampler) GetSample(pos sampling.Pos) volume.Matrix {
 	return volume.Matrix{StaticMatrix: volume.StaticMatrix{volume.Volume(v), volume.Volume(-v)}, Channels: 2}
 }
 
+func TestRenderFixedPhase(t *testing.T) {
+	scalar := &stubRenderSampler{active: true}
+	virtual := &stubRenderSampler{active: true}
+	bus := &mixing.StereoMixer{DisableBlockVoices: true}
+	var raw int64
+	for _, rate := range []int64{44100, 8363, 88200, 44100} {
+		pc := stubPeriodConverter{samplerAdd: float64(rate) / 48000}
+		for _, size := range []int{1, 127, 129, 5, 1023} {
+			details := mixer.Details{SampleRate: 48000, Samples: size}
+			bus.Begin(size, 1)
+			scalar.sampleCalls = scalar.sampleCalls[:0]
+			if err := RenderStereoAndTick[stubPeriod](scalar, pc, details, &stubFilter{}, bus, 0); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := AdvanceAndTick[stubPeriod](virtual, pc, details); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, pos := range scalar.sampleCalls {
+				if pos.Pos != int(raw>>32) || pos.Phase() != uint32(raw) {
+					t.Fatalf("rate %d at %v expected %d:%08x",
+						rate,
+						pos,
+						raw>>32,
+						uint32(raw))
+				}
+
+				raw += (rate << 32) / 48000
+			}
+			if len(scalar.sampleCalls) != size || scalar.pos != virtual.pos || scalar.pos.Phase() != uint32(raw) || len(virtual.sampleCalls) != 0 {
+				t.Fatalf("rate %d size %d: scalar %v virtual %v",
+					rate,
+					size,
+					scalar.pos,
+					virtual.pos)
+			}
+		}
+	}
+}
+
 type bareVoice struct{ ticked int }
 
 func (b *bareVoice) Clone(_ bool) Voice                        { return b }

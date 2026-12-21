@@ -14,13 +14,19 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Orde
 	if m.ticker.current.Order == 0 {
 		c.memory.StartOrder0()
 	}
-	c.resetPatternLoop()
+
 	return nil
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowStart(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 	traceChannelOptionalValueResetWithComment(m, ch, "target.ActionTick", c.target.ActionTick, "channel.RowStart")
 	c.target.ActionTick.Reset()
+	if c.target.OPLPortaPending {
+		c.target.OPLPortaPending = false
+		if !c.newNote.Pos.IsSet() {
+			c.newNote.Period.Set(c.target.PortaPeriod)
+		}
+	}
 
 	if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 		pd := freqMod.GetPeriodDelta()
@@ -29,14 +35,68 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowS
 		freqMod.SetPeriodDelta(reset)
 	}
 
+	if amp, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok && amp.GetVolumeDelta() != 0 {
+		amp.SetVolumeDelta(0)
+	}
+
 	for _, i := range c.instructions {
 		if err := m.DoInstructionRowStart(ch, i); err != nil {
 			return err
 		}
 	}
 
+	if action, set := c.target.ActionTick.Get(); set && action.Action == note.ActionDelay {
+		if profile, ok := c.memory.(interface{ IsProTracker() bool }); ok && profile.IsProTracker() && c.target.Inst != nil && !c.cv.IsDone() {
+			if inst, present := c.newNote.Inst.Get(); present && inst != nil {
+				if err := m.SetChannelSampleRate(ch, inst.SampleRate); err != nil {
+					return err
+				}
+
+				if amp, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok {
+					return amp.SetVolume(inst.GetDefaultVolume())
+				}
+			}
+		}
+
+		return nil
+	}
+
+	return c.applyNewNote(ch, m)
+}
+
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) applyNewNote(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 	info := c.newNote
 	c.newNote.Reset()
+
+	if action, set := info.ActionTick.Get(); set && action.Action == note.ActionRetrigger {
+		if m.ticker.mode == LoopIT && info.Period.IsSet() {
+			var empty TPeriod
+			c.target.PortaPeriod = empty
+		}
+
+		if c.target.TriggerNNA {
+			c.startPastNote(m)
+		}
+	}
+
+	c.target.TriggerNNA = false
+	if inst, set := info.Inst.Get(); set && inst != nil && !info.ActionTick.IsSet() && m.ticker.mode == LoopST3 {
+		_, incoming := inst.Inst.(*instrument.OPL2)
+		var sounding bool
+		if c.target.Inst != nil {
+			_, sounding = c.target.Inst.Inst.(*instrument.OPL2)
+		}
+
+		if incoming || sounding {
+			profile, enabled := c.memory.(interface{ SwapOPLPatch() bool })
+			current, available := c.cv.(interface {
+				SwapOPLInstrument(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) bool
+			})
+			if !enabled || !profile.SwapOPLPatch() || !available || !current.SwapOPLInstrument(inst) {
+				info.Inst.Reset()
+			}
+		}
+	}
 
 	if tp, set := info.Period.Get(); set {
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
@@ -47,6 +107,14 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowS
 	}
 
 	if inst, set := info.Inst.Get(); set {
+		if inst != nil && info.NewNoteAction.IsSet() && !info.ActionTick.IsSet() {
+			if reset, ok := c.cv.(interface{ ResetInstrumentAutoVibrato() error }); ok {
+				if err := reset.ResetInstrumentAutoVibrato(); err != nil {
+					return err
+				}
+			}
+		}
+
 		var prev, next instrument.ID
 		if c.target.Inst != nil {
 			prev = c.target.Inst.GetID()
@@ -60,6 +128,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowS
 	}
 
 	if tpos, set := info.Pos.Get(); set {
+		if m.ticker.mode == LoopFT2 && info.Period.IsSet() && c.target.Inst != nil {
+			c.target.Finetune = c.target.Inst.GetFinetune()
+		}
+
 		traceChannelOptionalValueChangeWithComment(m, ch, "target.Pos", c.target.Pos, tpos, "channel.RowStart")
 		c.target.Pos.Set(tpos)
 	}
@@ -104,6 +176,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowS
 	}
 
 	if na, set := info.ActionTick.Get(); set {
+		na.Tick = m.ticker.current.Tick
 		traceChannelOptionalValueChangeWithComment(m, ch, "target.ActionTick", c.target.ActionTick, na, "channel.RowStart")
 		c.target.ActionTick.Set(na)
 	}
@@ -111,7 +184,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowS
 	if c.target.Pos.IsSet() && !c.target.ActionTick.IsSet() {
 		c.target.ActionTick.Set(ActionTick{
 			Action: note.ActionRetrigger,
-			Tick:   0,
+			Tick:   m.ticker.current.Tick,
 		})
 	}
 
@@ -125,10 +198,15 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Tick
 		}
 	}
 
+	if cached, ok := c.cv.(interface{ RefreshFinal() error }); ok {
+		return cached.RefreshFinal()
+	}
+
 	return nil
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowEnd(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	c.newNote.Reset()
 	for _, i := range c.instructions {
 		if err := m.DoInstructionRowEnd(ch, i); err != nil {
 			return err
@@ -148,7 +226,20 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowE
 	traceChannelValueChangeWithComment(m, ch, "prev.Inst", prevID, curID, "channel.RowEnd")
 	c.prev.Inst = c.target.Inst
 
+	c.prev.Arpeggio.Reset()
 	if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
+		if base, set := c.target.ArpeggioBase.Get(); set {
+			c.prev.Arpeggio.Set(freqMod.GetPeriod())
+			c.target.ArpeggioBase.Reset()
+			if tuned, ok := c.cv.(interface{ SetArpeggioRatio(float64) }); ok {
+				tuned.SetArpeggioRatio(1)
+			}
+
+			if err := freqMod.SetPeriod(base); err != nil {
+				return err
+			}
+		}
+
 		var p TPeriod
 		if m.ms.Quirks.PreviousPeriodUsesModifiedPeriod {
 			var err error
@@ -159,12 +250,14 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowE
 		} else {
 			p = freqMod.GetPeriod()
 		}
+
 		traceChannelValueChangeWithComment(m, ch, "prev.Period", c.prev.Period, p, "channel.RowEnd")
 		c.prev.Period = p
 	}
 
-	if err := c.doPatternLoop(ch, m); err != nil {
-		return nil
+	if target, set := c.loopTarget.Get(); set {
+		c.loopTarget.Reset()
+		m.ticker.queueLoop(target)
 	}
 
 	return nil

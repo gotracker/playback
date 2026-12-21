@@ -14,8 +14,7 @@ type panMixerStereo struct{}
 
 // Dolby Pro Logic II surround encoding: feed surrounds as equal-magnitude,
 // opposite-phase signals to L/R (nominal +90/-90deg). We approximate using
-// out-of-phase amplitudes and bypass additional stereo separation to
-// preserve phase cues for downstream decoders.
+// out-of-phase amplitudes.
 const surroundScale = volume.Volume(1 / math.Sqrt2)
 
 func stereoLevels(pan panning.Position) StereoFrame {
@@ -33,26 +32,19 @@ func stereoLevels(pan panning.Position) StereoFrame {
 }
 
 type stereoWidth struct {
-	separation float32
-	mid, side  volume.Volume
+	side volume.Volume
 }
 
 func newStereoWidth(separation float32) stereoWidth {
-	return stereoWidth{separation, volume.Volume(1.0 / (1.0 + separation)), volume.Volume(separation * 0.5)}
+	return stereoWidth{volume.Volume(max(0, separation) * 0.5)}
 }
 
 func (w stereoWidth) apply(l, r volume.Volume) (volume.Volume, volume.Volume) {
-	if w.separation >= 1 {
+	if w.side == 0.5 {
 		return l, r
 	}
 
-	if w.separation <= 0 {
-		mono := (l + r) / volume.StereoCoeff
-		v := mono * volume.StereoCoeff
-		return v, v
-	}
-
-	mid := (l + r) * w.mid
+	mid := (l + r) * 0.5
 	side := (r - l) * w.side
 	return mid - side, mid + side
 }
@@ -64,16 +56,15 @@ func (p panMixerStereo) GetMixingMatrix(pan panning.Position, stereoSeparation f
 
 func stereoPan(pan panning.Position, stereoSeparation float32) (volume.Matrix, stereoWidth) {
 	g := stereoLevels(pan)
-	if pan == panning.SurroundPosition {
-		stereoSeparation = 1
-	}
 
 	return volume.Matrix{StaticMatrix: volume.StaticMatrix{g[0], g[1]}, Channels: 2}, newStereoWidth(stereoSeparation)
 }
 
 func (w stereoWidth) applyMatrix(in volume.Matrix) volume.Matrix {
-	if w.separation <= 0 {
-		return in.AsMono().AsStereo()
+	if in.Channels == 4 {
+		in.StaticMatrix[0], in.StaticMatrix[1] = w.apply(in.StaticMatrix[0], in.StaticMatrix[1])
+		in.StaticMatrix[2], in.StaticMatrix[3] = w.apply(in.StaticMatrix[2], in.StaticMatrix[3])
+		return in
 	}
 
 	dry := in.AsStereo()

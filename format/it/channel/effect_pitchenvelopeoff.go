@@ -10,14 +10,18 @@ import (
 	"github.com/gotracker/playback/player/machine"
 )
 
-// PitchEnvelopeOff defines a panning envelope: off effect
+// PitchEnvelopeOff defines a pitch envelope: off effect
 type PitchEnvelopeOff[TPeriod period.Period] DataEffect // 'S7B'
 
 func (e PitchEnvelopeOff[TPeriod]) String() string {
 	return fmt.Sprintf("S%0.2x", DataEffect(e))
 }
 
-func (e PitchEnvelopeOff[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
+func (e PitchEnvelopeOff[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
+	if tick != 0 {
+		return nil
+	}
+
 	return m.SetChannelPitchEnvelopeEnable(ch, false)
 }
 

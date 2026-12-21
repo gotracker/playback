@@ -2,35 +2,39 @@ package machine
 
 import "github.com/gotracker/playback/index"
 
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) resetPatternLoop() {
-	c.patternLoop.Total = 0
-	c.patternLoop.Count = 0
+type PatternLoopMode uint8
+
+const (
+	LoopDefault PatternLoopMode = iota
+	LoopIT
+	LoopST3
+	LoopFT2
+	LoopMOD
+)
+
+type patternLoop struct {
+	start     index.Row
+	remaining int
 }
 
-// ContinueLoop returns the next expected row if a loop occurs
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doPatternLoop(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
-	if c.patternLoop.Total == 0 {
-		return nil
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) loopState(ch index.Channel) *patternLoop {
+	if m.ticker.mode == LoopST3 {
+		return &m.sharedLoop
 	}
 
-	if m.ticker.current.Row != c.patternLoop.End {
-		return nil
+	return &m.channels[ch].patternLoop
+}
+
+func (t *ticker) queueLoop(target index.Row) {
+	t.next.loop.Set(target)
+	switch t.mode {
+	case LoopIT:
+		t.next.order.Reset()
+	case LoopFT2:
+		t.patternStart = target
+		if pending, ok := t.next.row.Get(); ok && pending.breakOrder {
+			pending.row = target
+			t.next.row.Set(pending)
+		}
 	}
-
-	newCount := c.patternLoop.Count + 1
-	doLoop := newCount <= c.patternLoop.Total
-	if !doLoop {
-		newCount = 0
-	}
-
-	traceChannelValueChangeWithComment(m, ch, "patternLoopCount", c.patternLoop.Count, newCount, "doPatternLoop")
-	c.patternLoop.Count = newCount
-
-	if doLoop {
-		return m.SetRow(c.patternLoop.Start, false)
-	}
-
-	traceChannelValueChangeWithComment(m, ch, "patternLoopTotal", c.patternLoop.Total, 0, "doPatternLoop")
-	c.patternLoop.Total = 0
-	return nil
 }

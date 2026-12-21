@@ -17,11 +17,7 @@ func (e FinePatternDelay) String() string {
 	return fmt.Sprintf("S%0.2x", DataEffect(e))
 }
 
-func (e FinePatternDelay) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
-	if tick != 0 {
-		return nil
-	}
-
+func (e FinePatternDelay) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
 	x := DataEffect(e) & 0xf
 	return m.AddExtraTicks(int(x))
 }

@@ -55,7 +55,7 @@ func TestStereoBlockScratch(t *testing.T) {
 	run := func() {
 		source.blocks = 0
 		frames := 0
-		next, ok := scratch.render(source, sampling.Pos{}, 1, 129, &stats, func(offset, size int, lanes blockBuffer) {
+		next, ok := scratch.render(source, sampling.Pos{}, sampling.NewIncrement(1), 129, &stats, func(offset, size int, lanes blockBuffer) {
 			for idx := range size {
 				want := volume.Volume(offset + idx + 1)
 				if lanes[0][idx] != want || lanes[1][idx] != -want {

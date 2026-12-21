@@ -7,29 +7,57 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 )
 
+type AmigaResponse uint8
+
+const (
+	AmigaLEDOnly AmigaResponse = iota
+	AmigaA500
+	AmigaA1200
+	AmigaUnfiltered
+)
+
 type amigaLPFChannelData struct {
-	ynz1 volume.Volume
-	ynz2 volume.Volume
+	fixed  float64
+	delay1 float64
+	delay2 float64
 }
 
 // AmigaLPF is a 12dB/octave 2-pole Butterworth Low-Pass Filter with 3275 Hz cut-off
 type AmigaLPF struct {
-	channels [len(volume.StaticMatrix{})]amigaLPFChannelData
-	a0       volume.Volume
-	b0       volume.Volume
-	b1       volume.Volume
+	channels  [len(volume.StaticMatrix{})]amigaLPFChannelData
+	response  AmigaResponse
+	fixedGain float64
+	gain      float64
+	feedback1 float64
+	feedback2 float64
+	bypass    bool
 
 	playbackRate frequency.Frequency
 }
 
 // NewAmigaLPF creates a new AmigaLPF
 func NewAmigaLPF(instrument frequency.Frequency) *AmigaLPF {
-	var f AmigaLPF
-	f.SetPlaybackRate(instrument)
+	return NewAmigaResponse(instrument, AmigaLEDOnly, true)
+}
+
+func NewAmigaResponse(rate frequency.Frequency, response AmigaResponse, led bool) *AmigaLPF {
+	f := AmigaLPF{response: response, bypass: !led}
+	f.SetPlaybackRate(rate)
 	return &f
 }
 
 func (f *AmigaLPF) ResetHistory() { clear(f.channels[:]) }
+
+func (f *AmigaLPF) SetLED(enabled bool) {
+	if f.bypass == !enabled {
+		return
+	}
+
+	f.bypass = !enabled
+	for idx := range f.channels {
+		f.channels[idx].delay1, f.channels[idx].delay2 = 0, 0
+	}
+}
 
 func (f *AmigaLPF) Clone() Filter {
 	clone := *f
@@ -42,27 +70,24 @@ func (f *AmigaLPF) SetPlaybackRate(playback frequency.Frequency) {
 	}
 	f.playbackRate = playback
 
-	freq := 3275.0
-
-	f2 := float64(playback) / 2.0
-	if freq > f2 {
-		freq = f2
+	f.ResetHistory()
+	if playback <= 0 {
+		return
 	}
 
-	fc := freq * 2.0 * math.Pi
+	switch f.response {
+	case AmigaA500:
+		f.fixedGain = 1 / (1 + float64(playback)/(2*math.Pi*4900))
+	case AmigaA1200:
+		f.fixedGain = 1 / (1 + float64(playback)/(2*math.Pi*32000))
+	}
 
-	r := float64(playback) / fc
-
-	d := r
-	e := r * r
-
-	a := 1.0 / (1.0 + d + e)
-	b := (d + e + e) * a
-	c := -e * a
-
-	f.a0 = volume.Volume(a)
-	f.b0 = volume.Volume(b)
-	f.b1 = volume.Volume(c)
+	cutoff := min(3275.0, float64(playback)*0.45)
+	warp := 1 / math.Tan(math.Pi*cutoff/float64(playback))
+	damping := math.Sqrt2 * math.Pow(10, 0.70/20)
+	f.gain = 1 / (1 + damping*warp + warp*warp)
+	f.feedback1 = 2 * (warp*warp - 1) * f.gain
+	f.feedback2 = (damping*warp - 1 - warp*warp) * f.gain
 }
 
 // Filter processes incoming (dry) samples and produces an outgoing filtered (wet) result
@@ -89,9 +114,25 @@ func (f *AmigaLPF) ProcessChannel(channel int, buf []volume.Volume) {
 }
 
 func (f *AmigaLPF) process(state *amigaLPFChannelData, sample volume.Volume) volume.Volume {
-	wet := min(max(sample*f.a0+state.ynz1*f.b0+state.ynz2*f.b1, -1), 1)
-	state.ynz2, state.ynz1 = state.ynz1, wet
-	return wet
+	if f.response == AmigaUnfiltered || f.playbackRate <= 0 {
+		return sample
+	}
+
+	input := float64(sample)
+	if f.fixedGain > 0 {
+		state.fixed += f.fixedGain * (input - state.fixed)
+		input = state.fixed
+	}
+
+	if f.bypass {
+		return volume.Volume(input)
+	}
+
+	input *= f.gain
+	wet := input + state.delay1
+	state.delay1 = 2*input + f.feedback1*wet + state.delay2
+	state.delay2 = input + f.feedback2*wet
+	return volume.Volume(wet)
 }
 
 // UpdateEnv updates the filter with the value from the filter envelope

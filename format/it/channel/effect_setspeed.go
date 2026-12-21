@@ -18,6 +18,10 @@ func (e SetSpeed[TPeriod]) String() string {
 }
 
 func (e SetSpeed[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
+	if e == 0 {
+		return nil
+	}
+
 	return m.SetTempo(int(e))
 }
 

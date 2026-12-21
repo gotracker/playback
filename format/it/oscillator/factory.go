@@ -8,7 +8,7 @@ import (
 )
 
 func VibratoFactory() (oscillator.Oscillator, error) {
-	return oscillatorImpl.NewImpulseTrackerOscillator(4), nil
+	return oscillatorImpl.NewImpulseVibrato(), nil
 }
 
 func TremoloFactory() (oscillator.Oscillator, error) {
@@ -16,7 +16,7 @@ func TremoloFactory() (oscillator.Oscillator, error) {
 }
 
 func PanbrelloFactory() (oscillator.Oscillator, error) {
-	return oscillatorImpl.NewImpulseTrackerOscillator(1), nil
+	return oscillatorImpl.NewImpulsePanbrello(), nil
 }
 
 func OscillatorFactory(name string) (oscillator.Oscillator, error) {

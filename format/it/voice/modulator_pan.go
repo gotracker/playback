@@ -30,7 +30,11 @@ func (v itVoice[TPeriod]) GetPanSeparation() float32 {
 }
 
 func (v *itVoice[TPeriod]) SetPitchPanNote(st note.Semitone) error {
-	return v.pitchPan.SetPitch(st)
+	if err := v.pitchPan.SetPitch(st); err != nil {
+		return err
+	}
+
+	return v.updateFinal()
 }
 
 func (v *itVoice[TPeriod]) EnablePitchPan(enabled bool) error {

@@ -36,6 +36,11 @@ func (a FadeoutModulator) Clone() FadeoutModulator {
 	return m
 }
 
+func (a FadeoutModulator) CloneFor(getActive func() bool) FadeoutModulator {
+	a.settings.GetActive = getActive
+	return a
+}
+
 // Reset disables the fadeout and resets its volume
 func (a *FadeoutModulator) Reset() error {
 	a.keyed.vol = volume.Volume(1)

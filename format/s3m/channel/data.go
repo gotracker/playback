@@ -53,7 +53,11 @@ func (d Data) GetInstrument() int {
 
 // HasVolume returns true if there exists a volume on the channel
 func (d Data) HasVolume() bool {
-	return d.What.HasVolume()
+	return d.What.HasVolume() && !d.hasPan()
+}
+
+func (d Data) hasPan() bool {
+	return d.What.HasVolume() && d.Volume >= 128 && d.Volume <= 192
 }
 
 func (d Data) GetVolumeGeneric() volume.Volume {
@@ -75,14 +79,22 @@ func (d Data) Channel() uint8 {
 	return d.What.Channel()
 }
 
+func (d Data) ContinuesArpeggio(memory song.ChannelMemory) bool {
+	mem, ok := memory.(*Memory)
+	return ok && !mem.Shared.ModCompatibility && d.HasCommand() && (d.Command == 'E'-'@' || d.Command == 'F'-'@')
+}
+
 func (d Data) GetEffects(mem *Memory) []playback.Effect {
-	if d.HasCommand() {
-		if e := EffectFactory(mem, d); e != nil {
-			return []playback.Effect{e}
-		}
+	var effects []playback.Effect
+	if d.hasPan() {
+		effects = append(effects, columnPan(d.Volume))
 	}
 
-	return nil
+	if effect := EffectFactory(mem, d); effect != nil {
+		effects = append(effects, effect)
+	}
+
+	return effects
 }
 
 func (d Data) String() string {
@@ -95,15 +107,21 @@ func (d Data) String() string {
 	if d.HasNote() {
 		pieces[0] = d.GetNote().String()
 	}
+
 	if d.HasInstrument() {
 		pieces[1] = fmt.Sprintf("%02d", d.Instrument)
 	}
+
 	if d.HasVolume() {
 		pieces[2] = fmt.Sprintf("%02d", d.Volume)
+	} else if d.hasPan() {
+		pieces[2] = columnPan(d.Volume).String()
 	}
+
 	if d.HasCommand() {
 		pieces[3] = fmt.Sprintf("%c%02X", d.Command+'@', d.Info)
 	}
+
 	return strings.Join(pieces, " ")
 }
 
@@ -120,6 +138,10 @@ func (d Data) ToInstructions(m machine.Machine[period.Amiga, s3mVolume.Volume, s
 	mem, err := machine.GetChannelMemory[*Memory](m, ch)
 	if err != nil {
 		return nil, err
+	}
+
+	if d.hasPan() {
+		instructions = append(instructions, columnPan(d.Volume))
 	}
 
 	if e := EffectFactory(mem, d); e != nil {

@@ -15,6 +15,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoIn
 	if !ok {
 		return nil
 	}
+
 	return ii.OrderStart(ch, m)
 }
 
@@ -28,6 +29,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoIn
 	if !ok {
 		return nil
 	}
+
 	return ii.RowStart(ch, m)
 }
 
@@ -41,7 +43,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoIn
 	if !ok {
 		return nil
 	}
-	return ii.Tick(ch, m, m.ticker.current.Tick)
+
+	tick := m.ticker.current.Tick
+	if cycle := m.tempo + m.extraTicks; cycle > 0 && tick >= cycle && !m.ms.ContinuousDelayTicks {
+		tick %= cycle
+	}
+
+	return ii.Tick(ch, m, tick)
 }
 
 type instructionRowEnd[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning] interface {
@@ -54,6 +62,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoIn
 	if !ok {
 		return nil
 	}
+
 	return ii.RowEnd(ch, m)
 }
 
@@ -67,5 +76,6 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoIn
 	if !ok {
 		return nil
 	}
+
 	return ii.OrderEnd(ch, m)
 }

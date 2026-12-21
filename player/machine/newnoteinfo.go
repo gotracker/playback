@@ -14,14 +14,16 @@ type ActionTick struct {
 }
 
 type NewNoteInfo[TPeriod Period, TMixingVolume, TVolume Volume, TPanning Panning] struct {
-	Period        optional.Value[TPeriod]
-	Inst          optional.Value[*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]]
-	Pos           optional.Value[sampling.Pos]
-	MixVol        optional.Value[TMixingVolume]
-	Vol           optional.Value[TVolume]
-	Pan           optional.Value[TPanning]
-	ActionTick    optional.Value[ActionTick]
-	NewNoteAction optional.Value[note.Action]
+	Period          optional.Value[TPeriod]
+	Inst            optional.Value[*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]]
+	Pos             optional.Value[sampling.Pos]
+	MixVol          optional.Value[TMixingVolume]
+	Vol             optional.Value[TVolume]
+	Pan             optional.Value[TPanning]
+	ActionTick      optional.Value[ActionTick]
+	NewNoteAction   optional.Value[note.Action]
+	priorInstrument int
+	explicitVolume  bool
 }
 
 func (n *NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]) Reset() {
@@ -33,6 +35,8 @@ func (n *NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]) Reset() {
 	n.Pan.Reset()
 	n.ActionTick.Reset()
 	n.NewNoteAction.Reset()
+	n.priorInstrument = 0
+	n.explicitVolume = false
 }
 
 func (n NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]) IsSet() bool {

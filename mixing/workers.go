@@ -11,17 +11,26 @@ import (
 )
 
 type VoiceJob struct {
-	Slot   int
-	Source sampling.SampleStream
-	Filter SampleFilter
-	Pos    sampling.Pos
-	Step   float32
-	Pan    panning.Position
-	Stem   MixBuffer
+	Slot      int
+	Source    sampling.SampleStream
+	Filter    SampleFilter
+	Pos       sampling.Pos
+	Step      float32
+	Increment sampling.Increment
+	Pan       panning.Position
+	Stem      MixBuffer
 
 	insert   filter.Filter
 	amiga    filter.AmigaLPF
 	resonant filter.ResonantFilter
+}
+
+func (job *VoiceJob) increment() sampling.Increment {
+	if job.Increment != 0 {
+		return job.Increment
+	}
+
+	return sampling.NewIncrement(float64(job.Step))
 }
 
 func (job *VoiceJob) SaveInsert(insert filter.Filter) bool {
@@ -124,14 +133,14 @@ func (worker *voiceWorker) render(jobs []VoiceJob) {
 	for index := range jobs {
 		job := &jobs[index]
 		if worker.frames == nil {
-			job.Pos = worker.premix.MixVoice(job.Stem, worker.center, job.Source, job.Filter, job.Pos, job.Step)
+			job.Pos = worker.premix.MixVoiceFixed(job.Stem, worker.center, job.Source, job.Filter, job.Pos, job.increment())
 			continue
 		}
 
 		end := (index + 1) * size
 		worker.stereo.Frames = worker.frames[index*size : end : end]
 		clear(worker.stereo.Frames)
-		job.Pos = worker.stereo.MixVoice(job.Slot, job.Pan, job.Source, job.Filter, job.Pos, job.Step)
+		job.Pos = worker.stereo.MixVoiceFixed(job.Slot, job.Pan, job.Source, job.Filter, job.Pos, job.increment())
 	}
 
 	worker.center = nil
@@ -164,7 +173,7 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 		if stereo != nil {
 			size := len(stereo.Frames)
 			worker.frames = pool.frames[first*size : end*size : end*size]
-			worker.stereo.center, worker.stereo.width = stereo.center, stereo.width
+			worker.stereo.center = stereo.center
 			worker.stereo.Telemetry = local
 		} else {
 			worker.frames = nil

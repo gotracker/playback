@@ -1,14 +1,34 @@
 package machine
 
 import (
+	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/song"
 )
 
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) decodeNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], d song.ChannelDataIntf) error {
+type instrumentKeyboard interface {
+	IsUnmappedKey(int, note.Semitone) bool
+}
+
+type finetuneConverter[Pitch Period] interface {
+	GetPeriodWithFinetune(int, note.Finetune) Pitch
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) periodAtRate(n note.Note, rate frequency.Frequency) TPeriod {
+	if tuned, ok := m.ms.PeriodConverter.(interface {
+		GetPeriodAtRate(note.Note, frequency.Frequency) TPeriod
+	}); ok {
+		return tuned.GetPeriodAtRate(n, rate)
+	}
+
+	return m.ConvertToPeriod(n)
+}
+
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) decodeNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], d song.ChannelDataIntf) (bool, error) {
 	var changeNote NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]
+	changeNote.priorInstrument = c.prev.InstrumentNumber
 
 	var n note.Note
 	if d.HasNote() {
@@ -36,6 +56,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 		case note.SpecialTypeRelease:
 			na = note.ActionRelease
 
+		case note.SpecialTypeFadeout:
+			na = note.ActionFadeout
+
 		case note.SpecialTypeStopOrRelease:
 			// assume cut
 			na = note.ActionCut
@@ -43,26 +66,73 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 		}
 	}
 
-	var inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
+	_, normal := n.(note.Normal)
+	start := 0
+	if offsets, ok := c.memory.(interface{ NoteStartOffset(bool, bool) int }); ok {
+		start = offsets.NoteStartOffset(d.HasInstrument(), normal)
+	}
+
+	if normal {
+		c.prev.Semitone = st
+	} else if last, set := c.prev.Arpeggio.Get(); set && n == nil {
+		if slide, ok := d.(interface{ ContinuesArpeggio(song.ChannelMemory) bool }); ok && slide.ContinuesArpeggio(c.memory) {
+			changeNote.Period.Set(last)
+		}
+	}
+
 	if d.HasInstrument() {
-		// retrigger (new?) instrument with period specified by `st` (0 = previous semitone)
-		i := d.GetInstrument()
+		c.prev.InstrumentNumber = d.GetInstrument()
+		if reset, ok := c.memory.(interface{ ResetInstrumentTremor() }); ok && c.prev.InstrumentNumber != 0 {
+			reset.ResetInstrumentTremor()
+			c.volumeGated = false
+		}
+	}
+
+	var inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
+	if d.HasInstrument() || normal && c.prev.InstrumentNumber != 0 {
+		number := c.prev.InstrumentNumber
+		if keyboard, ok := m.songData.(instrumentKeyboard); ok && (normal || n == nil) && keyboard.IsUnmappedKey(number, c.prev.Semitone) {
+			return false, nil
+		}
 
 		var ii instrument.InstrumentIntf
-		ii, st = m.songData.GetInstrument(i, c.prev.Semitone.Coalesce(st))
+		ii, st = m.songData.GetInstrument(number, c.prev.Semitone)
 		inst, _ = ii.(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning])
-		wantInstrumentDefaults = inst != nil
-		changeNote.Period.Set(c.prev.Period)
-		changeNote.Inst.Set(inst)
+		if d.HasInstrument() {
+			changeNote.Period.Set(c.prev.Period)
+		}
+
+		pendingMODSample := m.ticker.mode == LoopMOD && n == nil
+		if pendingMODSample && inst != nil {
+			profile, ok := c.memory.(interface{ IsProTracker() bool })
+			if swapper, supported := c.cv.(interface {
+				QueueMODSample(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning])
+			}); ok && profile.IsProTracker() && supported {
+				swapper.QueueMODSample(inst)
+			}
+		}
+
+		if !pendingMODSample && (d.HasInstrument() || inst != nil && inst != c.target.Inst) {
+			changeNote.Inst.Set(inst)
+		}
+
+		wantInstrumentDefaults = d.HasInstrument() && inst != nil
 		wantTriggerNNA = true
-	} else if st != 0 && c.target.Inst != nil {
-		// retrigger same instrument
-		i, _ := c.target.Inst.GetID().GetIndexAndSample()
-		var ii instrument.InstrumentIntf
-		ii, st = m.songData.GetInstrument(i, st)
-		inst, _ = ii.(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning])
-		wantInstrumentDefaults = true
-		wantTriggerNNA = true
+		if n == nil && wantInstrumentDefaults && c.target.Inst != nil && m.ticker.mode == LoopIT {
+			if profile, ok := c.memory.(interface{ ITPortaSettings() (bool, bool, bool) }); ok {
+				_, _, legacy := profile.ITPortaSettings()
+				if !legacy && number == changeNote.priorInstrument && !c.cv.IsDone() {
+					changeNote.Inst.Reset()
+				} else if inst != c.target.Inst || c.cv.IsDone() {
+					na = note.ActionRetrigger
+					changeNote.Period.Set(m.periodAtRate(note.Normal(st), inst.SampleRate))
+				}
+			}
+		}
+	}
+
+	if needNoteInstIdent && !d.HasInstrument() {
+		inst = c.target.Inst
 	}
 
 	if inst != nil && n != nil {
@@ -75,27 +145,43 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 		}
 	}
 
-	if n != nil {
-		switch n.(type) {
-		case note.Normal:
-			// perform remap
-			n = note.Normal(st)
-		}
-		if p := m.ConvertToPeriod(n); !p.IsInvalid() {
-			changeNote.Period.Set(p)
+	if normal {
+		if tuned, ok := m.ms.PeriodConverter.(finetuneConverter[TPeriod]); ok && inst != nil {
+			pitch := tuned.GetPeriodWithFinetune(int(st)+int(inst.Static.RelativeNoteNumber), inst.GetFinetune())
+			if pitch.IsInvalid() {
+				return false, nil
+			}
+
+			changeNote.Period.Set(pitch)
+		} else {
+			var rate frequency.Frequency
+			if inst != nil {
+				rate = inst.SampleRate
+			}
+
+			if pitch := m.periodAtRate(note.Normal(st), rate); !pitch.IsInvalid() {
+				changeNote.Period.Set(pitch)
+			}
 		}
 	}
 
 	if na != note.ActionContinue {
 		changeNote.ActionTick.Set(ActionTick{Action: na, Tick: 0})
 		if na == note.ActionRetrigger {
-			changeNote.Pos.Set(sampling.Pos{})
+			if start > 0 && inst != nil {
+				if sample, ok := inst.GetData().(*instrument.PCM[TMixingVolume, TVolume, TPanning]); ok {
+					_, end, _ := sample.PlaybackBounds()
+					start = min(start, max(0, end-1))
+				}
+			}
+
+			changeNote.Pos.Set(sampling.Pos{Pos: start})
 		}
 	}
 
 	if wantInstrumentDefaults {
 		if err := c.decodeInstrument(m, &changeNote, inst); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -104,6 +190,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 			if v := dd.GetVolume(); !v.IsInvalid() {
 				if !v.IsUseInstrumentVol() {
 					changeNote.Vol.Set(v)
+					changeNote.explicitVolume = true
 				}
 			}
 		}
@@ -111,7 +198,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 
 	c.newNote = changeNote
 	c.target.TriggerNNA = wantTriggerNNA
-	return nil
+	return true, nil
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) decodeInstrument(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], changeNote *NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning], inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) error {

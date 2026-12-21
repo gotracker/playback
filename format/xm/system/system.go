@@ -9,7 +9,7 @@ const (
 	// DefaultC4SampleRate is the default c4 sample rate for XM samples
 	DefaultC4SampleRate = 8363
 	// C4Period is the sampler (Amiga-style) period of the C-4 note
-	C4Period = 856
+	C4Period = 1712
 
 	C4Octave = 4
 	C4Note   = C4Octave * NotesPerOctave

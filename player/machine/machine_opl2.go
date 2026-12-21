@@ -11,6 +11,7 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/voice"
+	"github.com/gotracker/playback/voice/component"
 	"github.com/gotracker/playback/voice/mixer"
 )
 
@@ -24,33 +25,47 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) setu
 	o.WriteReg(0x04, 0x00) // clear timer flags
 	o.WriteReg(0x08, 0x40) // clear CSW and set NOTE-SEL
 	o.WriteReg(0xBD, 0x00) // set default notes
-	m.opl2 = o
+	previous := m.opl2
+	m.opl2, m.opl2Rate = o, s.SampleRate
+	slots := new(component.OPL2Slots)
+	bind := func(current voice.Voice) {
+		if shared, ok := current.(interface {
+			BindOPL2(*opl2.Chip, *component.OPL2Slots)
+		}); ok {
+			shared.BindOPL2(o, slots)
+		} else if single, ok := current.(voice.VoiceOPL2er); ok {
+			single.SetOPL2Chip(o)
+		}
+	}
 
 	for i := range m.actualOutputs {
-		rc := &m.actualOutputs[i]
-		if v, _ := rc.GetVoice().(voice.VoiceOPL2er); v != nil {
-			v.SetOPL2Chip(m.opl2)
-		}
+		bind(m.actualOutputs[i].GetVoice())
 	}
 
 	for i := range m.virtualOutputs {
-		rc := &m.virtualOutputs[i]
-		if v, _ := rc.GetVoice().(voice.VoiceOPL2er); v != nil {
-			v.SetOPL2Chip(m.opl2)
+		bind(m.virtualOutputs[i].GetVoice())
+	}
+
+	active := opl2Synth{chip: o, gain: 1}
+	if song, ok := m.songData.(interface{ OPL2Gain() volume.Volume }); ok {
+		active.gain = song.OPL2Gain()
+	}
+
+	for idx, synth := range m.hardwareSynths {
+		if fm, ok := synth.(opl2Synth); ok && fm.chip == previous {
+			m.hardwareSynths[idx] = active
+			return nil
 		}
 	}
 
-	m.hardwareSynths = append(m.hardwareSynths, opl2Synth{
-		chip: m.opl2,
-		gv:   func() volume.Volume { return m.gv.ToVolume() },
-	})
+	m.hardwareSynths = append(m.hardwareSynths, active)
 
 	return nil
 }
 
 type opl2Synth struct {
 	chip *opl2.Chip
-	gv   func() volume.Volume
+	gain volume.Volume
 }
 
 func (o opl2Synth) RenderTick(centerAheadPan panning.PanMixer, details mixer.Details) (mixing.Data, mixerVolumeAdjuster, error) {
@@ -78,11 +93,10 @@ func (o opl2Synth) RenderTick(centerAheadPan panning.PanMixer, details mixer.Det
 	}
 
 	data.PanMatrix = centerAheadPan
-	data.Volume = o.gv()
-
-	adjust := func(mv volume.Volume) volume.Volume {
-		return mv / (mv + 1)
+	data.Volume = 1
+	if o.gain != 0 {
+		data.Volume = o.gain
 	}
 
-	return *data, adjust, nil
+	return *data, nil, nil
 }

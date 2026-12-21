@@ -59,7 +59,7 @@ func (stage MonoStage) process(buf []volume.Volume) {
 
 type monoBuffer [128]volume.Volume
 
-func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, pos sampling.Pos, step float32,
+func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, pos sampling.Pos, step sampling.Increment,
 	frames int, stats *Telemetry, write func(int, []volume.Volume)) (sampling.Pos, FallbackReason) {
 	voice, ok := src.(MonoVoice)
 	if !ok {
@@ -76,7 +76,8 @@ func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, p
 		return pos, FallbackVoiceStage
 	}
 
-	if !source.SupportsMono() {
+	fixed, _ := source.(fixedSource)
+	if !source.SupportsMono() || fixed == nil && float64(float32(step.Ratio())) != step.Ratio() {
 		return pos, FallbackSource
 	}
 
@@ -93,7 +94,12 @@ func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, p
 		start := stats.startBlock()
 		size := min(frames-offset, len(scratch))
 		buf := scratch[:size:size]
-		pos = source.RenderMono(buf, pos, step)
+		if fixed != nil {
+			pos = fixed.RenderFixed(pos, step, [4][]volume.Volume{buf})
+		} else {
+			pos = source.RenderMono(buf, pos, float32(step.Ratio()))
+		}
+
 		voiceStage.process(buf)
 		channelStage.process(buf)
 		write(offset, buf)
@@ -106,7 +112,7 @@ func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, p
 
 func (m *Mixer) MixMono(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
 	pos sampling.Pos, step float32) (sampling.Pos, bool) {
-	next, reason := m.mixMono(dst, pan, src, out, pos, step)
+	next, reason := m.mixMono(dst, pan, src, out, pos, sampling.NewIncrement(float64(step)))
 	if reason != noFallback {
 		m.Telemetry.fallback(reason)
 	}
@@ -115,7 +121,7 @@ func (m *Mixer) MixMono(dst MixBuffer, pan panning.PanMixer, src sampling.Sample
 }
 
 func (m *Mixer) mixMono(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
-	pos sampling.Pos, step float32) (sampling.Pos, FallbackReason) {
+	pos sampling.Pos, step sampling.Increment) (sampling.Pos, FallbackReason) {
 	if m.DisableBlockVoices {
 		return pos, FallbackDisabled
 	}
@@ -129,18 +135,18 @@ func (m *Mixer) mixMono(dst MixBuffer, pan panning.PanMixer, src sampling.Sample
 }
 
 func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route StereoMatrix,
-	pos sampling.Pos, step float32) (sampling.Pos, FallbackReason) {
+	pos sampling.Pos, step sampling.Increment) (sampling.Pos, FallbackReason) {
 	return m.mono.render(src, out, pos, step, len(m.Frames), m.Telemetry, func(offset int, buf []volume.Volume) {
 		m.addMono(m.Frames[offset:offset+len(buf)], buf, route)
 	})
 }
 
 func (m *StereoMixer) addMono(dst []StereoFrame, buf []volume.Volume, route StereoMatrix) {
-	center, width := m.center, m.width
+	center := m.center
 	if route[0][1] == 0 && route[1][0] == 0 {
 		for idx, sample := range buf {
 			sample = sample.ApplySingle(1)
-			left, right := width.apply(sample.ApplySingle(center[0]), sample.ApplySingle(center[1]))
+			left, right := sample.ApplySingle(center[0]), sample.ApplySingle(center[1])
 			dst[idx][0] += left.ApplySingle(route[0][0])
 			dst[idx][1] += right.ApplySingle(route[1][1])
 		}
@@ -150,7 +156,7 @@ func (m *StereoMixer) addMono(dst []StereoFrame, buf []volume.Volume, route Ster
 
 	for idx, sample := range buf {
 		sample = sample.ApplySingle(1)
-		left, right := width.apply(sample.ApplySingle(center[0]), sample.ApplySingle(center[1]))
+		left, right := sample.ApplySingle(center[0]), sample.ApplySingle(center[1])
 		dst[idx][0] += left.ApplySingle(route[0][0]) + right.ApplySingle(route[0][1])
 		dst[idx][1] += left.ApplySingle(route[1][0]) + right.ApplySingle(route[1][1])
 	}

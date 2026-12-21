@@ -7,7 +7,11 @@ import (
 // == VolumeEnveloper ==
 
 func (v *itVoice[TPeriod]) EnableVolumeEnvelope(enabled bool) error {
-	return v.volEnv.SetEnabled(enabled)
+	if err := v.volEnv.SetEnabled(enabled); err != nil {
+		return err
+	}
+
+	return v.updateFinal()
 }
 
 func (v itVoice[TPeriod]) IsVolumeEnvelopeEnabled() bool {
@@ -15,10 +19,7 @@ func (v itVoice[TPeriod]) IsVolumeEnvelopeEnabled() bool {
 }
 
 func (v itVoice[TPeriod]) GetCurrentVolumeEnvelope() itVolume.Volume {
-	if v.volEnv.IsEnabled() {
-		return v.volEnv.GetCurrentValue()
-	}
-	return itVolume.Volume(itVolume.MaxItVolume)
+	return itVolume.Volume(v.volEnv.AppliedValue(256) / 4)
 }
 
 func (v *itVoice[TPeriod]) SetVolumeEnvelopePosition(pos int) error {
@@ -26,9 +27,11 @@ func (v *itVoice[TPeriod]) SetVolumeEnvelopePosition(pos int) error {
 	if err != nil {
 		return err
 	}
+
 	if doneCB != nil {
 		doneCB(v)
 	}
+
 	return nil
 }
 

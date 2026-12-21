@@ -25,6 +25,7 @@ type BaseSong[TPeriod types.Period, TGlobalVolume, TMixingVolume, TVolume types.
 	GlobalVolume TGlobalVolume
 	MixingVolume TMixingVolume
 	InitialOrder index.Order
+	RestartOrder index.Order
 
 	Instruments []*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
 	Patterns    []song.Pattern
@@ -159,6 +160,10 @@ func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetN
 
 func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetPeriodCalculator() song.PeriodCalculatorIntf {
 	return s.MS.PeriodConverter
+}
+
+func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetRestartOrder() index.Order {
+	return s.RestartOrder
 }
 
 func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetInitialOrder() index.Order {

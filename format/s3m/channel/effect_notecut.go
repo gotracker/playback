@@ -18,15 +18,23 @@ func (e NoteCut) String() string {
 }
 
 func (e NoteCut) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
-	if tick == 0 {
+	if tick != int(e&0xf) {
 		return nil
 	}
 
-	x := DataEffect(e) & 0xf
+	mem, err := machine.GetChannelMemory[*Memory](m, ch)
+	if err != nil {
+		return err
+	}
 
-	if tick == int(x) {
+	if mem.Shared.ModCompatibility {
+		return m.SlideChannelVolume(ch, 0, 0)
+	}
+
+	if tick != 0 {
 		return m.ChannelStop(ch)
 	}
+
 	return nil
 }
 

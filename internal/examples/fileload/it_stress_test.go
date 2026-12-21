@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -149,6 +150,476 @@ func (work itWorkload) player(tb testing.TB) machine.MachineTicker {
 	}
 
 	return player
+}
+
+func TestITOutgoingNoteAction(t *testing.T) {
+	for _, test := range []struct {
+		outgoing, incoming note.Action
+		override           bool
+		continues          bool
+	}{
+		{note.ActionContinue, note.ActionCut, false, true},
+		{note.ActionCut, note.ActionContinue, false, false},
+		{note.ActionCut, note.ActionCut, true, true},
+	} {
+		work := itWorkload{channels: 1, speed: 3, noteRows: 64}
+		data := work.song()
+		data.Instruments[0].Static.NewNoteAction = test.outgoing
+		data.Instruments[1].Static.NewNoteAction = test.incoming
+		data.Instruments[1].Static.Volume = 0
+		if test.override {
+			data.Patterns[0][1] = layout.Row[period.Linear]{{What: itfile.ChannelDataFlagCommand, Effect: 'S' - '@', EffectParameter: 0x74}}
+		}
+
+		data.Patterns[0][2] = layout.Row[period.Linear]{{What: itfile.ChannelDataFlagNote | itfile.ChannelDataFlagInstrument, Note: 66, Instrument: 2}}
+		var user settings.UserSettings
+		user.Reset()
+		user.EnableNewNoteActions = true
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		control := work.player(t)
+		out, ref := pullOutput(8000), pullOutput(8000)
+		for tick := 0; tick < 12; tick++ {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := control.Tick(ref); err != nil {
+				t.Fatal(err)
+			}
+
+			if tick >= 6 && !test.continues {
+				clear(ref.Stereo.Frames)
+			}
+
+			if !slices.Equal(out.Stereo.Frames, ref.Stereo.Frames) {
+				t.Fatalf("outgoing %v incoming %v S74=%t tick %d: unexpected past-note audio",
+					test.outgoing,
+					test.incoming,
+					test.override,
+					tick)
+			}
+		}
+	}
+}
+
+func TestITEnvelopeTriggerPause(t *testing.T) {
+	data := (itWorkload{channels: 1, speed: 1, noteRows: 64}).song()
+	payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+	payload.Sample = pcm.NewSample([]byte{64, 64, 64, 64}, 4, 1, pcm.SampleDataFormat8BitSigned)
+	payload.Loop = &loop.Normal{Settings: loop.Settings{End: 4}}
+	payload.VolEnv = stressEnvelope[itVolume.Volume](16, 48, 64)
+	for row, command := range map[int]channel.DataEffect{0: 0x77, 2: 0x78, 4: 0x77, 6: 0x78} {
+		cell := &data.Patterns[0][row].(layout.Row[period.Linear])[0]
+		cell.What |= itfile.ChannelDataFlagCommand
+		cell.Effect, cell.EffectParameter = 'S'-'@', command
+	}
+
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(8000)
+	var initial volume.Volume
+	for tick, gain := range []volume.Volume{1, 1, 0.25, 0.5, 0.5, 0.5, 0.75} {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		got := out.Stereo.Frames[0][0]
+		if tick == 0 {
+			initial = got
+		}
+
+		if initial == 0 || math.Abs(float64(got-initial*gain)) > 1e-7 {
+			t.Fatalf("tick %d: got %v want %v",
+				tick,
+				got,
+				initial*gain)
+		}
+	}
+}
+
+func TestITFadeNote(t *testing.T) {
+	for _, command := range []itfile.Note{0, 253, 254, 255} {
+		data := (itWorkload{channels: 1, speed: 1, noteRows: 64}).song()
+		payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+		payload.Sample = pcm.NewSample([]byte{64, 64, 64, 64, 64, 32, 16, 0}, 8, 1, pcm.SampleDataFormat8BitSigned)
+		payload.SustainLoop = &loop.Normal{Settings: loop.Settings{End: 4}}
+		payload.Loop = &loop.Disabled{}
+		payload.FadeOut.Amount = 0.25
+		if command != 0 {
+			data.Patterns[0][1] = layout.Row[period.Linear]{{What: itfile.ChannelDataFlagNote, Note: command}}
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		var initial volume.Volume
+		for tick := 0; tick < 6; tick++ {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			got := out.Stereo.Frames[0][0]
+			if tick == 0 {
+				initial = got
+			}
+
+			want := initial
+			if tick > 0 && command == 253 {
+				want *= 1 - volume.Volume(tick-1)*0.25
+			} else if (tick > 0 && command == 254) || (tick > 1 && command == 255) {
+				want = 0
+			}
+
+			if tick == 1 && command == 255 && out.Stereo.Frames[len(out.Stereo.Frames)-1][0] != 0 {
+				t.Fatal("note-off did not finish the released sample tail")
+			}
+
+			if initial == 0 || math.Abs(float64(got-want)) > 1e-7 {
+				t.Fatalf("note %d tick %d: gain %v, want %v",
+					command,
+					tick,
+					got,
+					want)
+			}
+		}
+	}
+}
+
+func TestITCurrentTick(t *testing.T) {
+	type controller = machine.Machine[period.Linear, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPan.Panning]
+	var reference [6][]mixing.StereoFrame
+	for _, mode := range []string{"plain", "scalar", "block", "worker", "virtual"} {
+		data := (itWorkload{channels: 2, speed: 3, noteRows: 64}).song()
+		payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+		payload.Sample = sequenceSample(1)
+		payload.Loop = &loop.Normal{Settings: loop.Settings{End: 509}}
+		payload.VolEnv = stressEnvelope[itVolume.Volume](64, 48, 32, 48, 64)
+		other := data.Instruments[1].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+		other.Sample = pcm.NewSample(make([]byte, 257), 257, 1, pcm.SampleDataFormat8BitSigned)
+		data.ChannelSettings[0].InitialPanning = itPan.FromPan64(32)
+		data.Instruments[0].Static.Volume = 32
+		var user settings.UserSettings
+		user.Reset()
+		winner := 0
+		if mode == "virtual" {
+			user.VoiceBudget = settings.VoiceBudget{MaxPhysical: 1, HoldTicks: 1, Priority: func(slot int) int {
+				if slot == winner {
+					return 1
+				}
+				return 0
+			}}
+		}
+
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		control := player.(controller)
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		out.Stereo.DisableBlockVoices = mode == "plain" || mode == "scalar"
+		var stats mixing.Telemetry
+		out.Stereo.Telemetry = &stats
+		if mode == "worker" {
+			out.Workers = voiceWorkers(t, 2, 2, 160)
+		}
+
+		for tick := range reference {
+			if mode != "plain" {
+				switch tick {
+				case 1:
+					winner = 1
+					if err := errors.Join(control.SetChannelPeriodDelta(0, 32), control.SetChannelVolumeDelta(0, -8), control.SetChannelPanningDelta(0, 32)); err != nil {
+						t.Fatal(err)
+					}
+				case 2:
+					winner = 0
+				case 3:
+					if err := control.SetChannelPanningDelta(0, 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			got := out.Stereo.Frames
+			switch mode {
+			case "plain":
+				reference[tick] = slices.Clone(got)
+			case "scalar":
+				if tick == 1 && (got[0] == reference[tick][0] || got[0][0] >= reference[tick][0][0] || got[0][0] >= got[0][1]) {
+					t.Fatalf("late volume or pan change: %v vs %v",
+						got[0],
+						reference[tick][0])
+				}
+
+				if tick == 3 && (slices.Equal(got, reference[tick]) || math.Abs(float64(got[0][0]-got[0][1])) > 0.001) {
+					t.Fatalf("pitch did not advance or pan did not reset: %v",
+						got[0])
+				}
+
+				reference[tick] = slices.Clone(got)
+			default:
+				if mode == "virtual" && winner == 1 {
+					if stats.Voices.Virtual != 1 || !slices.Equal(got, make([]mixing.StereoFrame, len(got))) {
+						t.Fatal("expected silent virtual tick")
+					}
+				} else if !slices.Equal(got, reference[tick]) {
+					t.Fatalf("%s tick %d: first frame %v, want %v",
+						mode,
+						tick,
+						got[0],
+						reference[tick][0])
+				}
+			}
+		}
+
+		if mode == "worker" && stats.WorkerVoices == 0 {
+			t.Fatal("worker path not exercised")
+		}
+	}
+}
+
+func TestITTremorPlayback(t *testing.T) {
+	for _, envelopes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("envelopes=%t", envelopes), func(t *testing.T) {
+			testITTremorPlayback(t, envelopes)
+		})
+	}
+}
+
+func testITTremorPlayback(t *testing.T, envelopes bool) {
+	for _, test := range []struct {
+		old   bool
+		param channel.DataEffect
+		want  string
+	}{
+		{false, 0x23, "++...+" + "+...++" + "++++++" + "...++."},
+		{true, 0x23, "+++..." + ".+++.." + "++++++" + "..+++."},
+		{false, 0x02, "+..+.."}, {true, 0x02, "+...+."},
+		{false, 0x20, "++.++."}, {true, 0x20, "+++.++"},
+	} {
+		work := itWorkload{channels: 1, speed: 6, noteRows: 3, envelopes: envelopes}
+		data := work.song()
+		data.ChannelSettings[0].Memory.Shared.OldEffectMode = test.old
+		for _, row := range []int{0, 1, 3} {
+			cell := &data.Patterns[0][row].(layout.Row[period.Linear])[0]
+			cell.What |= itfile.ChannelDataFlagCommand
+			cell.Effect = 'I' - '@'
+			if row == 0 {
+				cell.EffectParameter = test.param
+			}
+		}
+
+		var user settings.UserSettings
+		user.Reset()
+		user.EnableNewNoteActions = false
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		control, err := machine.NewMachine(work.song(), user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out, ref := pullOutput(8000), pullOutput(8000)
+		for tick, state := range test.want {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := control.Tick(ref); err != nil {
+				t.Fatal(err)
+			}
+
+			if state == '.' {
+				clear(ref.Stereo.Frames)
+			}
+
+			if !slices.Equal(out.Stereo.Frames, ref.Stereo.Frames) {
+				t.Fatalf("I%02X old=%t tick %d: want %c with continuous cursor",
+					test.param,
+					test.old,
+					tick,
+					state)
+			}
+		}
+	}
+}
+
+func TestITOffsetFirstFrame(t *testing.T) {
+	data := (itWorkload{channels: 1, speed: 1, noteRows: 64}).song()
+	raw := make([]byte, 0x11000)
+	raw[0x10200], raw[0x200] = 64, 192
+	payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+	payload.Sample = pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	payload.Loop = &loop.Disabled{}
+	for row, param := range []channel.DataEffect{0xa1, 2, 0, 0xa0, 0} {
+		cell := &data.Patterns[0][row].(layout.Row[period.Linear])[0]
+		*cell = channel.Data[period.Linear]{What: itfile.ChannelDataFlagCommand, Effect: 'S' - '@', EffectParameter: param}
+		if row != 0 && row != 3 {
+			cell.What |= itfile.ChannelDataFlagNote | itfile.ChannelDataFlagInstrument
+			cell.Note, cell.Instrument, cell.Effect = 60, 1, 'O'-'@'
+		}
+	}
+
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(8000)
+	for row, sign := range []int{0, 1, 1, 0, -1} {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if value := out.Stereo.Frames[0][0]; sign != 0 && value*volume.Volume(sign) <= 0 {
+			t.Fatalf("row %d: first frame %v, want sign %d",
+				row,
+				value,
+				sign)
+		}
+	}
+}
+
+func TestITUnmappedCell(t *testing.T) {
+	work := itWorkload{channels: 1, speed: 2, noteRows: 64}
+	data := work.song()
+	data.InstrumentNoteMap = map[uint8]layout.SemitoneSamples{1: {48: layout.NewSemitoneSample(0, 48)}, 2: {48: layout.NewSemitoneSample(1, 48)}}
+	for row := 1; row <= 2; row++ {
+		cell := &data.Patterns[0][row].(layout.Row[period.Linear])[0]
+		cell.What = itfile.ChannelDataFlagInstrument | itfile.ChannelDataFlagCommand
+		cell.Instrument, cell.Effect = uint8(row), 'V'-'@'
+		if row == 1 {
+			cell.What |= itfile.ChannelDataFlagNote
+			cell.Note = 0
+		}
+	}
+
+	var user settings.UserSettings
+	user.Reset()
+	player, err := machine.NewMachine(data, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	control := work.player(t)
+	out, ref := pullOutput(8000), pullOutput(8000)
+	for tick := range 6 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := control.Tick(ref); err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(out.Stereo.Frames, ref.Stereo.Frames) {
+			t.Fatalf("unmapped cell changed the sounding note or global volume at tick %d",
+				tick)
+		}
+	}
+}
+
+func TestITDelayWithoutNoteContinues(t *testing.T) {
+	work := itWorkload{channels: 1, speed: 6, noteRows: 64}
+	data := work.song()
+	cell := &data.Patterns[0][1].(layout.Row[period.Linear])[0]
+	cell.What, cell.Effect, cell.EffectParameter = itfile.ChannelDataFlagCommand, 'S'-'@', 0xd0
+	var user settings.UserSettings
+	user.Reset()
+	player, err := machine.NewMachine(data, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	control := work.player(t)
+	out, ref := pullOutput(8000), pullOutput(8000)
+	for tick := 0; tick < 12; tick++ {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := control.Tick(ref); err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(out.Stereo.Frames, ref.Stereo.Frames) {
+			t.Fatalf("SD0 changed ongoing audio on tick %d",
+				tick)
+		}
+	}
+}
+
+func TestITNoteTiming(t *testing.T) {
+	for _, test := range []struct {
+		command byte
+		newNote bool
+		want    string
+	}{
+		{0xd0, true, ".+++++"},
+		{0xd1, true, ".+++++"},
+		{0xd2, true, "..++++"},
+		{0xd6, true, "......"},
+		{0xd0, false, "++++++"},
+		{0xc0, true, "+....."},
+		{0xc1, true, "+....."},
+		{0xc2, true, "++...."},
+		{0xc0, false, "+....."},
+		{0xc2, false, "++...."},
+	} {
+		data := (itWorkload{channels: 1, speed: 6, noteRows: 64}).song()
+		row := 0
+		if !test.newNote {
+			row = 1
+		}
+
+		cell := &data.Patterns[0][row].(layout.Row[period.Linear])[0]
+		cell.What |= itfile.ChannelDataFlagCommand
+		cell.Effect, cell.EffectParameter = 'S'-'@', channel.DataEffect(test.command)
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		for tick := 0; tick < (row+1)*6; tick++ {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if tick < row*6 {
+				continue
+			}
+
+			audible := slices.ContainsFunc(out.Stereo.Frames, func(frame mixing.StereoFrame) bool { return frame != (mixing.StereoFrame{}) })
+			if audible != (test.want[tick%6] == '+') {
+				t.Fatalf("S%02X new note=%t tick %d: audible=%t, want %s",
+					test.command,
+					test.newNote,
+					tick%6,
+					audible,
+					test.want)
+			}
+		}
+	}
 }
 
 func TestITStreamTelemetry(t *testing.T) {
@@ -399,6 +870,320 @@ func voiceWorkers(tb testing.TB, count, voices, frames int) *mixing.VoiceWorkers
 
 	tb.Cleanup(pool.Close)
 	return pool
+}
+
+func echoSong(split bool) *layout.Song[period.Linear] {
+	data := (itWorkload{channels: 2, speed: 1, noteRows: 64}).song()
+	data.ChannelPlugins = []uint32{1, 1}
+	data.FilterPlugins = make(map[int]filter.Info)
+	for slot, delay := range []float32{39.05 / 1999, 59.05 / 1999} {
+		data.FilterPlugins[slot] = filter.Info{
+			Name: "echo",
+			Params: filter.EchoFilterSettings{
+				WetDryMix:  1,
+				Feedback:   0.5,
+				LeftDelay:  delay,
+				RightDelay: delay,
+				PanDelay:   1,
+			},
+		}
+
+		data.ChannelSettings[slot].InitialPanning = itPan.FromPan64(0)
+		data.Patterns[0][0].(layout.Row[period.Linear])[slot].Note = 60
+		data.Patterns[0][1].(layout.Row[period.Linear])[slot] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagNote, Note: 254}
+		payload := data.Instruments[slot].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+		payload.Sample = pcm.NewSample([]byte{96, 0, 0, 0}, 4, 1, pcm.SampleDataFormat8BitSigned)
+		payload.Loop = &loop.Disabled{}
+	}
+
+	if split {
+		data.Instruments[1].Static.PluginSlot = 2
+	}
+
+	return data
+}
+
+func TestITEchoRouting(t *testing.T) {
+	var shared volume.Volume
+	for _, split := range []bool{false, true} {
+		player, err := machine.NewMachine(echoSong(split), settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		var first volume.Volume
+		for tick := range 5 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			frame := out.Stereo.Frames[0]
+			if tick == 2 {
+				first = frame[1]
+				if !split {
+					shared = first
+				}
+
+				if first <= 0 || split && 2*first != shared {
+					t.Fatalf("split=%t first return %v shared %v",
+						split,
+						frame,
+						shared)
+				}
+			}
+
+			var want mixing.StereoFrame
+			if tick == 2 || tick == 3 && split {
+				want[1] = first
+			} else if tick == 4 {
+				want[0] = first / 2
+			}
+
+			if math.Abs(float64(frame[0]-want[0])) > 1e-6 || math.Abs(float64(frame[1]-want[1])) > 1e-6 {
+				t.Fatalf("split=%t tick=%d got %v want %v",
+					split,
+					tick,
+					frame,
+					want)
+			}
+		}
+	}
+}
+
+func TestITEndRampRouting(t *testing.T) {
+	var reference []byte
+	for _, mode := range []string{"ticks", "stereo", "premix"} {
+		data := echoSong(false)
+		for slot := range 2 {
+			data.Patterns[0][1].(layout.Row[period.Linear])[slot] = channel.Data[period.Linear]{}
+			payload := data.Instruments[slot].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+			payload.Sample = pcm.NewSample([]byte{96}, 1, 1, pcm.SampleDataFormat8BitSigned)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		var rendered []byte
+		if mode == "premix" {
+			out.Stereo = nil
+			out.ReusePremix = true
+			out.OnGenerate = func(premix *output.PremixData) {
+				rendered = append(rendered, out.Mixer().Flatten(premix.SamplesLen, premix.Data, premix.MixerVolume, sampling.Format16BitLESigned)...)
+			}
+		}
+
+		var first volume.Volume
+		for tick := range 4 {
+			switch {
+			case tick == 0 || mode == "ticks":
+				if err := player.Tick(out); err != nil {
+					t.Fatal(err)
+				}
+			case mode == "stereo":
+				if !out.Stereo.Drain() {
+					t.Fatal("lost routed voice tail")
+				}
+			case mode == "premix":
+				ok, err := player.(interface {
+					DrainPremix(*sampler.Sampler) (bool, error)
+				}).DrainPremix(out)
+				if !ok || err != nil {
+					t.Fatalf("lost premix residual: %v", err)
+				}
+			}
+
+			if out.Stereo == nil {
+				continue
+			}
+
+			rendered = out.Stereo.AppendPCM16LE(rendered)
+			for frame, pair := range out.Stereo.Frames {
+				if tick == 2 && frame == 0 {
+					first = pair[1]
+				}
+
+				if math.Abs(float64(pair[0])) > 1e-6 || tick < 2 && pair[1] != 0 || tick >= 2 && (first <= 0 || math.Abs(float64(pair[1]-first)) > 1e-6) {
+					t.Fatalf("%s tick %d frame %d got %v want right %v",
+						mode,
+						tick,
+						frame,
+						pair,
+						first)
+				}
+
+				first -= first / 256
+			}
+		}
+
+		if mode == "ticks" {
+			reference = rendered
+		} else if len(rendered) < len(reference) || !slices.Equal(rendered[:len(reference)], reference) {
+			t.Fatalf("%s: routed drain differs from ticks (%d bytes vs %d)",
+				mode,
+				len(rendered),
+				len(reference))
+		}
+	}
+}
+
+func TestITEchoLifetime(t *testing.T) {
+	data := echoSong(false)
+	data.Instruments[2].Static.Volume = 0
+	data.Instruments[2].Static.PluginSlot = 2
+	data.Patterns[0][1].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagNote | itfile.ChannelDataFlagInstrument, Note: 60, Instrument: 3}
+	var want []byte
+	for _, mode := range []string{"ticks", "stereo", "premix", "seek"} {
+		var user settings.UserSettings
+		user.Reset()
+		if mode == "seek" {
+			user.Start.Row.Set(2)
+		}
+
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		var pcm16 []byte
+		if mode == "premix" {
+			out.Stereo = nil
+			out.ReusePremix = true
+			out.OnGenerate = func(premix *output.PremixData) {
+				pcm16 = append(pcm16, out.Mixer().Flatten(premix.SamplesLen, premix.Data, premix.MixerVolume, sampling.Format16BitLESigned)...)
+			}
+		}
+
+		for block := 0; len(pcm16) < 641*4 && block < 12; block++ {
+			switch {
+			case block < 2 || mode == "ticks" || mode == "seek":
+				if err := player.Tick(out); err != nil {
+					t.Fatal(err)
+				}
+			case mode == "stereo":
+				if !out.Stereo.Drain() {
+					t.Fatal("missing stereo echo tail")
+				}
+			case mode == "premix":
+				ok, err := player.(interface {
+					DrainPremix(*sampler.Sampler) (bool, error)
+				}).DrainPremix(out)
+				if err != nil || !ok {
+					t.Fatalf("missing premix echo tail: %v",
+						err)
+				}
+			}
+
+			if out.Stereo != nil {
+				pcm16 = out.Stereo.AppendPCM16LE(pcm16)
+			}
+		}
+
+		if len(pcm16) < 641*4 {
+			t.Fatalf("%s: incomplete tail",
+				mode)
+		}
+
+		pcm16 = pcm16[:641*4]
+		switch mode {
+		case "ticks":
+			want = pcm16
+			if slices.Equal(want[320*4:321*4], make([]byte, 4)) || slices.Equal(want[640*4:], make([]byte, 4)) {
+				t.Fatal("instrument change discarded feedback")
+			}
+		case "seek":
+			if !slices.Equal(pcm16, make([]byte, len(pcm16))) {
+				t.Fatal("new start inherited delay memory")
+			}
+		default:
+			if !slices.Equal(pcm16, want) {
+				t.Fatalf("%s drain changed delayed output",
+					mode)
+			}
+		}
+	}
+}
+
+func TestITFilterGain(t *testing.T) {
+	for _, mono := range []bool{false, true} {
+		for _, useEnvelope := range []bool{false, true} {
+			var players [4]machine.MachineTicker
+			var outputs [4]*sampler.Sampler
+			var stats mixing.Telemetry
+			for path := range players {
+				data := (itWorkload{channels: 2, speed: 1, noteRows: 64}).song()
+				for slot, inst := range data.Instruments[:2] {
+					payload := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+					if mono {
+						payload.Sample = sequenceSample(1)
+					}
+
+					inst.Static.VoiceFilter = filter.Info{Name: "itresonant", Params: filter.ITResonantFilterParams{Cutoff: 0xa0, Resonance: 0xf0}}
+					if path == 0 {
+						continue
+					}
+
+					if useEnvelope {
+						payload.VolEnv = envelope.Envelope[itVolume.Volume]{Enabled: true, Length: 4, Values: []envelope.Point[itVolume.Volume]{{Y: 64, Length: 1}, {Pos: 1, Y: 0, Length: 1}, {Pos: 2, Y: 32, Length: 1}, {Pos: 3, Y: 64, Length: 1}, {Pos: 4, Y: 64}}}
+					} else {
+						for row, level := range []byte{0, 8, 16} {
+							cell := &data.Patterns[0][row+1].(layout.Row[period.Linear])[slot]
+							cell.What = itfile.ChannelDataFlagVolPan
+							cell.VolPan = level
+						}
+					}
+				}
+
+				player, err := machine.NewMachine(data, settings.UserSettings{})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				players[path] = player
+				outputs[path] = pullOutput(8000)
+				outputs[path].Stereo.DisableBlockVoices = path <= 1
+			}
+
+			outputs[3].Workers = voiceWorkers(t, 2, 2, 160)
+			outputs[3].Stereo.Telemetry = &stats
+			for tick, scale := range []volume.Volume{1, 0, 0.5, 1} {
+				for path, player := range players {
+					if err := player.Tick(outputs[path]); err != nil {
+						t.Fatal(err)
+					}
+
+					if path == 0 {
+						continue
+					}
+
+					for frame, dry := range outputs[0].Stereo.Frames {
+						want := mixing.StereoFrame{dry[0] * scale, dry[1] * scale}
+						if got := outputs[path].Stereo.Frames[frame]; got != want {
+							t.Fatalf("mono=%t envelope=%t path=%d tick=%d frame=%d got %v want %v",
+								mono,
+								useEnvelope,
+								path,
+								tick,
+								frame,
+								got,
+								want)
+						}
+					}
+				}
+			}
+
+			if stats.WorkerVoices == 0 {
+				t.Fatal("parallel path not used")
+			}
+		}
+	}
 }
 
 func TestITWorkers(t *testing.T) {

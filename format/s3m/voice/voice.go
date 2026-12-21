@@ -9,8 +9,6 @@ import (
 	"github.com/gotracker/playback/filter"
 	s3mFilter "github.com/gotracker/playback/format/s3m/filter"
 	s3mPanning "github.com/gotracker/playback/format/s3m/panning"
-	s3mPeriod "github.com/gotracker/playback/format/s3m/period"
-	s3mSystem "github.com/gotracker/playback/format/s3m/system"
 	s3mVolume "github.com/gotracker/playback/format/s3m/volume"
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
@@ -20,10 +18,16 @@ import (
 	"github.com/gotracker/playback/voice/component"
 )
 
+type fmVoice = component.OPL2[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
+
 type s3mVoice struct {
 	inst        *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
 	opl2Chip    *opl2.Chip
+	opl2Slots   *component.OPL2Slots
 	opl2Channel index.OPLChannel
+	pc          period.PeriodConverter[period.Amiga]
+	sampleRate  frequency.Frequency
+	swap        *modSampleSwap
 
 	component.KeyModulator
 
@@ -48,6 +52,7 @@ var (
 func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) voice.RenderVoice[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning] {
 	v := &s3mVoice{
 		cubicInterpolation: config.CubicInterpolation,
+		pc:                 config.PC,
 		opl2Chip:           config.OPLChip,
 		opl2Channel:        config.OPLChannel,
 	}
@@ -81,7 +86,15 @@ func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.Fine
 }
 
 func (v *s3mVoice) SetOPL2Chip(chip *opl2.Chip) {
+	v.BindOPL2(chip, nil)
+}
+
+func (v *s3mVoice) BindOPL2(chip *opl2.Chip, slots *component.OPL2Slots) {
 	v.opl2Chip = chip
+	v.opl2Slots = slots
+	if fm, ok := v.voicer.(*fmVoice); ok {
+		fm.Bind(chip, slots)
+	}
 }
 
 func (v *s3mVoice) doAttack() {
@@ -102,6 +115,10 @@ func (v *s3mVoice) doFadeout() {
 }
 
 func (v *s3mVoice) doDeferredAttack() {
+	if _, ok := v.voicer.(*fmVoice); ok && (v.IsMuted() || v.stopped) {
+		return
+	}
+
 	if v.voicer != nil {
 		v.voicer.DeferredAttack()
 	}
@@ -128,11 +145,42 @@ func (v *s3mVoice) SetPeriod(p period.Amiga) error {
 	return v.FreqModulator.SetPeriod(p)
 }
 
+func fmRegisters(patch *instrument.OPL2) component.OPL2Registers {
+	operator := func(data instrument.OPL2OperatorData) component.OPL2Operator {
+		return component.OPL2Operator{
+			Reg20: data.GetReg20(),
+			Reg40: data.GetReg40(),
+			Reg60: data.GetReg60(),
+			Reg80: data.GetReg80(),
+			RegE0: data.GetRegE0(),
+		}
+	}
+
+	return component.OPL2Registers{Mod: operator(patch.Modulator), Car: operator(patch.Carrier), RegC0: patch.GetRegC0()}
+}
+
+func (v *s3mVoice) SwapOPLInstrument(inst *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) bool {
+	fm, active := v.voicer.(*fmVoice)
+	patch, melodic := inst.Inst.(*instrument.OPL2)
+	if !active || !melodic || v.stopped || v.IsMuted() {
+		return false
+	}
+
+	v.inst, v.opl2 = inst, fmRegisters(patch)
+	fm.SetPatch(v.opl2, inst.SampleRate, inst.GetDefaultVolume())
+	return true
+}
+
 func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
+	if fm, ok := v.voicer.(*fmVoice); ok {
+		fm.Cut()
+	}
+
 	v.inst = inst
 
 	switch d := inst.GetData().(type) {
 	case *instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]:
+		v.KeyModulator.SetAttackTriggersRelease(false)
 		if err := v.AmpModulator.SetMixingVolumeOverride(d.MixingVolume); err != nil {
 			return err
 		}
@@ -149,32 +197,21 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 		v.voicer = &s
 
 	case *instrument.OPL2:
+		override := v.AmpModulator.GetMixingVolumeOverride()
+		override.Reset()
+		if err := v.AmpModulator.SetMixingVolumeOverride(override); err != nil {
+			return err
+		}
+
 		if err := v.KeyModulator.SetAttackTriggersRelease(true); err != nil {
 			return err
 		}
 
-		// Build OPL2 register set from instrument definition.
-		instOPL := d
-		v.opl2 = component.OPL2Registers{
-			Mod: component.OPL2Operator{
-				Reg20: instOPL.Modulator.GetReg20(),
-				Reg40: instOPL.Modulator.GetReg40(),
-				Reg60: instOPL.Modulator.GetReg60(),
-				Reg80: instOPL.Modulator.GetReg80(),
-				RegE0: instOPL.Modulator.GetRegE0(),
-			},
-			Car: component.OPL2Operator{
-				Reg20: instOPL.Carrier.GetReg20(),
-				Reg40: instOPL.Carrier.GetReg40(),
-				Reg60: instOPL.Carrier.GetReg60(),
-				Reg80: instOPL.Carrier.GetReg80(),
-				RegE0: instOPL.Carrier.GetRegE0(),
-			},
-			RegC0: instOPL.GetRegC0(),
-		}
+		v.opl2 = fmRegisters(d)
 
-		var o component.OPL2[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
-		o.Setup(v.opl2Chip, int(v.opl2Channel), v.opl2, s3mPeriod.S3MAmigaConverter, s3mSystem.DefaultC4SampleRate, inst.GetDefaultVolume())
+		var o fmVoice
+		o.Setup(v.opl2Chip, int(v.opl2Channel), v.opl2, v.pc, inst.SampleRate, inst.GetDefaultVolume())
+		o.Bind(v.opl2Chip, v.opl2Slots)
 		v.voicer = &o
 
 	default:
@@ -197,6 +234,8 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 }
 
 func (v *s3mVoice) Reset() error {
+	v.sampleRate = 0
+	v.swap = nil
 	// Undo Stop's cut without overriding the tremor effect on other resets.
 	if v.stopped {
 		if err := v.AmpModulator.SetActive(true); err != nil {
@@ -215,16 +254,37 @@ func (v *s3mVoice) Reset() error {
 }
 
 func (v *s3mVoice) Stop() {
+	if fm, ok := v.voicer.(*fmVoice); ok {
+		fm.Cut()
+	}
+
 	v.stopped = true
 	_ = v.AmpModulator.SetActive(false)
+}
+
+func (v *s3mVoice) SetMuted(muted bool) error {
+	if err := v.AmpModulator.SetMuted(muted); err != nil {
+		return err
+	}
+
+	if fm, ok := v.voicer.(*fmVoice); ok && muted {
+		v.KeyModulator.DeferredUpdate()
+		fm.Cut()
+	}
+
+	return nil
 }
 
 func (v s3mVoice) IsMuted() bool {
 	return v.AmpModulator.IsMuted()
 }
 
+func (v s3mVoice) CanRestartSample() bool {
+	return !v.stopped && component.SampleEnded(v.voicer) && !v.vol0Opt.IsDone()
+}
+
 func (v s3mVoice) IsDone() bool {
-	if v.voicer == nil || v.stopped {
+	if v.voicer == nil || v.stopped || component.SampleEnded(v.voicer) {
 		return true
 	}
 
@@ -235,7 +295,7 @@ func (v *s3mVoice) Tick() error {
 	// has to be after the mod/env updates
 	v.KeyModulator.DeferredUpdate()
 
-	if o, ok := v.voicer.(*component.OPL2[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]); ok {
+	if o, ok := v.voicer.(*fmVoice); ok && !v.IsMuted() && !v.stopped {
 		fp, err := v.GetFinalPeriod()
 		if err != nil {
 			return err
@@ -254,6 +314,8 @@ func (v *s3mVoice) RowEnd() error {
 
 func (v *s3mVoice) Clone(bool) voice.Voice {
 	vv := s3mVoice{
+		pc:                 v.pc,
+		sampleRate:         v.sampleRate,
 		cubicInterpolation: v.cubicInterpolation,
 		inst:               v.inst,
 		opl2Chip:           v.opl2Chip,

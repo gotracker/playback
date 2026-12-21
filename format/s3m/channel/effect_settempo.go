@@ -18,41 +18,49 @@ func (e SetTempo) String() string {
 }
 
 func (e SetTempo) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
-	switch DataEffect(e >> 4) {
-	case 0: // decrease tempo
-		if tick != 0 {
-			mem, err := machine.GetChannelMemory[*Memory](m, ch)
-			if err != nil {
-				return err
-			}
-
-			val := int(mem.TempoDecrease(DataEffect(e & 0x0F)))
-			if err := m.SlideBPM(-val); err != nil {
-				return err
-			}
-		}
-	case 1: // increase tempo
-		if tick != 0 {
-			mem, err := machine.GetChannelMemory[*Memory](m, ch)
-			if err != nil {
-				return err
-			}
-
-			val := int(mem.TempoIncrease(DataEffect(e & 0x0F)))
-			if err := m.SlideBPM(val); err != nil {
-				return err
-			}
-		}
-	default:
-		if tick == 0 {
-			if err := m.SetBPM(int(e)); err != nil {
-				return err
-			}
-		}
+	mem, err := machine.GetChannelMemory[*Memory](m, ch)
+	if err != nil {
+		return err
 	}
+
+	param := mem.tempo.Coalesce(DataEffect(e))
+	if param >= 0x20 {
+		if tick == 0 {
+			return m.SetBPM(int(param))
+		}
+	} else if tick != 0 && param&0xf != 0 {
+		delta := int(param & 0xf)
+		if param < 0x10 {
+			delta = -delta
+		}
+
+		return m.SlideBPM(delta)
+	}
+
 	return nil
 }
 
 func (e SetTempo) TraceData() string {
 	return e.String()
+}
+
+type modTempo ChannelCommand
+
+func (e modTempo) String() string    { return fmt.Sprintf("F%02X", DataEffect(e)) }
+func (e modTempo) TraceData() string { return e.String() }
+
+func (e modTempo) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
+	if tick == 1 {
+		return m.SetBPM(int(e))
+	}
+
+	return nil
+}
+
+func (e modTempo) RowEnd(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
+	if m.GetPosition().Tick == 0 {
+		return m.SetBPM(int(e))
+	}
+
+	return nil
 }

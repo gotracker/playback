@@ -76,6 +76,35 @@ func TestPanMixerStereoCenteredCoefficients(t *testing.T) {
 	}
 }
 
+func TestStereoWidthPairs(t *testing.T) {
+	for _, separation := range []float32{0, 0.5, 1, 1.5} {
+		width := newStereoWidth(separation)
+		for _, input := range []volume.StaticMatrix{
+			{1, 1, 1, -1},
+			{1, 0, 0, 1},
+			{0.5, -0.5, -1, -1},
+		} {
+			got := width.applyMatrix(volume.Matrix{Channels: 4, StaticMatrix: input})
+			for _, start := range []int{0, 2} {
+				left, right := got.StaticMatrix[start], got.StaticMatrix[start+1]
+				if got.Channels != 4 || left+right != input[start]+input[start+1] || left-right != (input[start]-input[start+1])*volume.Volume(separation) {
+					t.Fatalf("width %g: %v -> %v",
+						separation,
+						input,
+						got)
+				}
+			}
+		}
+
+		gains := PanMixerStereo.GetMixingMatrix(panning.SurroundPosition, separation).Apply(1).StaticMatrix
+		if gains[0] != surroundScale*volume.Volume(separation) || gains[1] != -gains[0] {
+			t.Fatalf("surround width %g: %v",
+				separation,
+				gains)
+		}
+	}
+}
+
 func TestPanMixerStereoApplyRespectsSeparation(t *testing.T) {
 	mixer := GetPanMixer(2)
 	pan := panning.Position{Angle: 0.2, Distance: 1}

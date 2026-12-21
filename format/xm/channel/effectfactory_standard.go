@@ -29,6 +29,10 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, cd Data[TPeriod])
 	case 0x08: // Set (fine) panning
 		return SetPanPosition[TPeriod](cd.EffectParameter)
 	case 0x09: // Sample offset
+		if !cd.HasNote() || cd.Note == 0 || cd.Note > 96 || cd.What.HasVolume() && cd.Volume >= 0xf0 {
+			return nil
+		}
+
 		return SampleOffset[TPeriod](cd.EffectParameter)
 	case 0x0A: // Volume slide
 		return VolumeSlide[TPeriod](cd.EffectParameter)
@@ -39,6 +43,10 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, cd Data[TPeriod])
 	case 0x0D: // Pattern break
 		return RowJump[TPeriod](cd.EffectParameter)
 	case 0x0E: // extra...
+		if cd.EffectParameter>>4 == 5 && (!cd.HasNote() || cd.Note == 0 || cd.Note > 96) {
+			return nil
+		}
+
 		return specialEffectFactory[TPeriod](mem, cd.Effect, cd.EffectParameter)
 	case 0x0F: // Set tempo/BPM
 		if cd.EffectParameter < 0x20 {
@@ -57,6 +65,10 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, cd Data[TPeriod])
 		return PanSlide[TPeriod](cd.EffectParameter)
 
 	case 0x1B: // Multi retrig note
+		mem.retrigNote = cd.HasNote() && cd.Note > 0 && cd.Note <= 96
+		mem.retrigInst = cd.HasInstrument() && cd.Instrument != 0
+		mem.retrigVolume = cd.HasVolume()
+		mem.retrigNonzeroVolume = mem.retrigVolume && cd.GetVolume() != 0
 		return RetrigVolumeSlide[TPeriod](cd.EffectParameter)
 
 	case 0x1D: // Tremor
