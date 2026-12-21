@@ -1471,6 +1471,54 @@ func TestITHostedInstrument(t *testing.T) {
 	}
 }
 
+func TestITMutedHostedInstrument(t *testing.T) {
+	for _, override := range []bool{false, true} {
+		data := echoSong(false)
+		saved := &filter.SavedPlugin{Shell: 17}
+		copy(saved.Type[:], "PtsV")
+		data.FilterPlugins = map[int]filter.Info{0: {Saved: saved}}
+		data.Patterns[0][0].(layout.Row[period.Linear])[1] = channel.Data[period.Linear]{}
+		data.Patterns[0][1].(layout.Row[period.Linear])[0] = data.Patterns[0][0].(layout.Row[period.Linear])[0]
+
+		host := &hostedInstrument{}
+		us := settings.UserSettings{VST2Host: host}
+		if override {
+			us.InstrumentRoutes = map[int]uint32{1: 1}
+		} else {
+			data.Instruments[0].Inst = instrument.Plugin{MIDIChannel: 3}
+			data.Instruments[0].Static.PluginSlot = 1
+		}
+
+		player, err := machine.NewMachine(data, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		defer player.(interface{ Close() error }).Close()
+		out := pullOutput(8000)
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		control := player.(interface {
+			SetChannelMute(index.Channel, bool) error
+		})
+		if err := control.SetChannelMute(0, true); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(host.events) != 2 || host.events[0][0]&0xf0 != 0x90 || host.events[1][0]&0xf0 != 0x80 || host.level != 0 {
+			t.Fatalf("override %t: expected note-on and release only, got %x",
+				override,
+				host.events)
+		}
+	}
+}
+
 func TestITMissingPluginRouting(t *testing.T) {
 	for _, pluginOnly := range []bool{false, true} {
 		data := echoSong(false)

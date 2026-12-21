@@ -60,6 +60,20 @@ func TestSincTables(t *testing.T) {
 	}
 }
 
+func TestSincFullCutoffImpulse(t *testing.T) {
+	var taps [8]volume.Matrix
+	taps[3] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{0.5, -0.5}}
+
+	for window := Hann; window <= Kaiser4T; window++ {
+		pair := NewSINC8(1, window).Filter(Pos{}, &taps)
+		if math.Abs(float64(pair.Get(0))-0.5) > 1.0/32768 || pair.Get(1) != -pair.Get(0) {
+			t.Fatalf("window %d: full-cutoff impulse = %v",
+				window,
+				pair)
+		}
+	}
+}
+
 func TestSincResponse(t *testing.T) {
 	for _, mode := range []Mode{SINC8, SINC8LP} {
 		resampler := NewResampler(mode)

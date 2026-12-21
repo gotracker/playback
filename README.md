@@ -116,6 +116,8 @@ paused. Drain stereo tails before ending the transport and closing the machine.
 | Tags | Notes |
 |------|-------|
 | `it` | Hardware clock scheduling, device I/O and note cleanup belong to the host. GoTracker offers optional Windows routes. Seeking selects a row without replaying prior instrument and effect state. |
+| `it` | **DMO Compressor:** At 48 kHz, every pre-delay setting from 0 to 4 ms produces the same two-frame delay. Playback keeps [OpenMPT's division of the read offset by 4096](https://github.com/OpenMPT/openmpt/blob/76762f7a777b91d7fccdc9cf8cba0a96ae1bef17/soundlib/plugins/dmo/Compressor.cpp#L88-L90) so transients in existing songs start at the same time as in OpenMPT. |
+| `it` | **DMO WavesReverb:** At high sample rates such as 96 kHz, some reflections arrive earlier than their nominal delays suggest. Playback matches [OpenMPT's fixed buffers](https://github.com/OpenMPT/openmpt/blob/76762f7a777b91d7fccdc9cf8cba0a96ae1bef17/soundlib/plugins/dmo/WavesReverb.h#L42-L44) and [wraps delay indices](https://github.com/OpenMPT/openmpt/blob/76762f7a777b91d7fccdc9cf8cba0a96ae1bef17/soundlib/plugins/dmo/WavesReverb.cpp#L49-L54) at 4096 comb frames and 1024 all-pass frames. Larger buffers would change the sound of existing songs at those rates. |
 
 ### Unknown bugs
 

@@ -75,7 +75,8 @@ func Messages(data []byte, send func([]byte) error) error {
 		status := data[0]
 		if status == 0xf0 {
 			length := 4
-			if !Internal(data) {
+			internal := Internal(data)
+			if !internal {
 				length = bytes.IndexByte(data, 0xf7) + 1
 				if length == 0 {
 					data = append(data[:len(data):len(data)], 0xf7)
@@ -87,7 +88,29 @@ func Messages(data []byte, send func([]byte) error) error {
 				break
 			}
 
-			if err := send(data[:length:length]); err != nil {
+			message := data[:length:length]
+			if !internal {
+				var payload []byte
+				for index, value := range message {
+					if value >= 0xf8 {
+						if err := send(message[index : index+1 : index+1]); err != nil {
+							return err
+						}
+
+						if payload == nil {
+							payload = append(make([]byte, 0, length), message[:index]...)
+						}
+					} else if payload != nil {
+						payload = append(payload, value)
+					}
+				}
+
+				if payload != nil {
+					message = payload
+				}
+			}
+
+			if err := send(message); err != nil {
 				return err
 			}
 
@@ -117,17 +140,27 @@ func Messages(data []byte, send func([]byte) error) error {
 			length = 0
 		}
 
-		if len(data) < length {
-			break
+		message := [3]byte{status}
+		for index := 1; index <= length; {
+			if len(data) == 0 {
+				return nil
+			}
+
+			if data[0] >= 0xf8 {
+				if err := send(data[:1:1]); err != nil {
+					return err
+				}
+			} else {
+				message[index] = data[0]
+				index++
+			}
+
+			data = data[1:]
 		}
 
-		message := [3]byte{status}
-		copy(message[1:], data[:length])
 		if err := send(message[:length+1]); err != nil {
 			return err
 		}
-
-		data = data[length:]
 	}
 
 	return nil

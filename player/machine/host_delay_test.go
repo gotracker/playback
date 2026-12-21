@@ -5,6 +5,7 @@ import (
 
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/plugin"
 )
 
@@ -30,6 +31,11 @@ func (host *impulseHost) Process(input, output []mixing.StereoFrame, ctx plugin.
 }
 
 func TestHostedParallelDelay(t *testing.T) {
+	t.Run("stereo", func(t *testing.T) { testHostedParallelDelay(t, false) })
+	t.Run("premix", func(t *testing.T) { testHostedParallelDelay(t, true) })
+}
+
+func testHostedParallelDelay(t *testing.T, premix bool) {
 	for _, size := range []int{1, 3, 16} {
 		for _, chain := range []bool{false, true} {
 			fast := &echoSlot{processor: &impulseHost{delay: 2}}
@@ -43,11 +49,30 @@ func TestHostedParallelDelay(t *testing.T) {
 			var mixer mixing.StereoMixer
 			for offset := 0; offset < 24; offset += size {
 				mixer.Begin(size, 1)
-				if offset == 0 {
-					mixer.Frames[0][0] = 1
+				if premix {
+					var stems mixing.ChannelData
+					if offset == 0 {
+						stems = mixing.ChannelData{{
+							Data:       mixing.MixBuffer{{Channels: 1, StaticMatrix: volume.StaticMatrix{1}}},
+							PanMatrix:  volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 0}},
+							Volume:     1,
+							SamplesLen: size,
+						}}
+					}
+
+					var mix mixing.MixBuffer
+					mix.Flatten(size, []mixing.ChannelData{rack.mix(nil, size, 48000, stems)})
+					for index, sample := range mix {
+						mixer.Frames[index][0] = sample.Get(0)
+					}
+				} else {
+					if offset == 0 {
+						mixer.Frames[0][0] = 1
+					}
+
+					rack.mix(&mixer, size, 48000, nil)
 				}
 
-				rack.mix(&mixer, size, 48000, nil)
 				for index, frame := range mixer.Frames {
 					if offset+index == 7 {
 						if frame[0] != 3 {
@@ -66,18 +91,88 @@ func TestHostedParallelDelay(t *testing.T) {
 	}
 }
 
+func TestHostedPremixDrain(t *testing.T) {
+	rack := echoSlots{slots: []*echoSlot{nil, {processor: &impulseHost{delay: 7, frame: 8}}}}
+	pan := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 0}}
+	input := mixing.MixBuffer{{Channels: 1}}
+	flushed := 0
+	stems := mixing.ChannelData{
+		{
+			Data:       input,
+			Pos:        1,
+			PanMatrix:  &pan,
+			Volume:     0.5,
+			SamplesLen: 3,
+			Flush: func() {
+				flushed++
+				input[0].Set(0, 1)
+			},
+		},
+		{
+			Data:       mixing.MixBuffer{{Channels: 1, StaticMatrix: volume.StaticMatrix{1}}},
+			Pos:        2,
+			PanMatrix:  volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{0, 1}},
+			Volume:     1,
+			SamplesLen: 3,
+		},
+	}
+
+	rack.mix(nil, 3, 48000, stems)
+	if rack.pending() != 7 || flushed != 1 {
+		t.Fatalf("pending %d, flushed %d",
+			rack.pending(),
+			flushed)
+	}
+
+	clear(input)
+	pan = volume.Matrix{}
+	output := rack.mix(nil, 7, 48000, nil)
+	if len(output) < 2 || rack.pending() != 0 {
+		t.Fatalf("drained %d stems with %d frames left",
+			len(output),
+			rack.pending())
+	}
+
+	for index := range 2 {
+		var result mixing.MixBuffer
+		result.Flatten(7, []mixing.ChannelData{output[index : index+1]})
+		for frame, sample := range result {
+			var want volume.StaticMatrix
+			if frame == 5+index {
+				want[index] = volume.Volume(index+1) / 2
+			}
+
+			if sample.StaticMatrix != want {
+				t.Fatalf("stem %d frame %d: got %v, want %v",
+					index,
+					frame,
+					sample,
+					want)
+			}
+		}
+	}
+}
+
 func TestHostedDelayReset(t *testing.T) {
 	player := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{}
 	path := &echoPath{}
 	player.echoes.slots = []*echoSlot{{paths: []*echoPath{path}}}
+	player.echoes.stemDelays = make([]stemDelay, 1)
+	stem := &player.echoes.stemDelays[0]
+	stem.resize(9)
 	delays := []*frameDelay{&player.echoes.masterDelay, &path.dryDelay, &path.inputDelay, &path.outputDelay}
 	for _, change := range []plugin.Transition{plugin.Seek, plugin.Stop} {
+		stem.shift(volume.StaticMatrix{1, 1})
 		for _, delay := range delays {
 			delay.resize(9)
 			delay.shift(mixing.StereoFrame{1, 1})
 		}
 
 		player.publish(plugin.Transport{Transition: change})
+		if stem.pending != 0 || stem.frames[0] != (volume.StaticMatrix{}) {
+			t.Fatal("stale premix impulse", change)
+		}
+
 		for _, delay := range delays {
 			if delay.pending != 0 {
 				t.Fatal("pending after reset", change)

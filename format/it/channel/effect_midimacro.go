@@ -69,9 +69,14 @@ func (e MIDIMacro[TPeriod]) apply(ch index.Channel, m machine.Machine[TPeriod, i
 	}
 
 	param := byte(e)
-	if table != nil && param < 128 {
-		macro, _, _ := bytes.Cut(table.Parameterized[mem.activeMacro&15][:], []byte{0})
-		if bytes.ContainsAny(macro, "zZ") {
+	if param < 128 {
+		usesValue := mem.activeMacro == 0
+		if table != nil {
+			macro, _, _ := bytes.Cut(table.Parameterized[mem.activeMacro&15][:], []byte{0})
+			usesValue = bytes.ContainsAny(macro, "zZ")
+		}
+
+		if usesValue {
 			if clock, ok := m.(interface{ TicksLeftOnRow() int }); ok && smooth && mem.lastMacroValue != 0 {
 				if left := clock.TicksLeftOnRow(); left > 1 {
 					previous := int(mem.lastMacroValue - 1)

@@ -1,24 +1,29 @@
 package machine
 
-import "github.com/gotracker/playback/mixing"
+import (
+	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/volume"
+)
 
-type frameDelay struct {
-	frames         []mixing.StereoFrame
+type frameDelay = delayLine[mixing.StereoFrame]
+
+type delayLine[Sample comparable] struct {
+	frames         []Sample
 	index, pending int
 }
 
-func (delay *frameDelay) reset() {
+func (delay *delayLine[Sample]) reset() {
 	clear(delay.frames)
 	delay.index, delay.pending = 0, 0
 }
 
-func (delay *frameDelay) resize(size int) {
+func (delay *delayLine[Sample]) resize(size int) {
 	if len(delay.frames) != size {
-		*delay = frameDelay{frames: make([]mixing.StereoFrame, size)}
+		*delay = delayLine[Sample]{frames: make([]Sample, size)}
 	}
 }
 
-func (delay *frameDelay) shift(sample mixing.StereoFrame) mixing.StereoFrame {
+func (delay *delayLine[Sample]) shift(sample Sample) Sample {
 	if len(delay.frames) == 0 {
 		return sample
 	}
@@ -30,7 +35,8 @@ func (delay *frameDelay) shift(sample mixing.StereoFrame) mixing.StereoFrame {
 		delay.index = 0
 	}
 
-	if sample != (mixing.StereoFrame{}) {
+	var silence Sample
+	if sample != silence {
 		delay.pending = len(delay.frames)
 	} else {
 		delay.pending = max(0, delay.pending-1)
@@ -39,7 +45,7 @@ func (delay *frameDelay) shift(sample mixing.StereoFrame) mixing.StereoFrame {
 	return previous
 }
 
-func (delay *frameDelay) apply(block []mixing.StereoFrame, size int) {
+func (delay *delayLine[Sample]) apply(block []Sample, size int) {
 	delay.resize(size)
 	if size == 0 {
 		return
@@ -50,7 +56,76 @@ func (delay *frameDelay) apply(block []mixing.StereoFrame, size int) {
 	}
 }
 
-func (rack *echoSlots) alignInputs(output *mixing.StereoMixer, samples, rate int) {
+type stemDelay struct {
+	delayLine[volume.StaticMatrix]
+	unity volume.Matrix
+}
+
+func (delay *stemDelay) align(stem *mixing.Data, samples, latency int) {
+	if stem.Flush != nil {
+		stem.Flush()
+		stem.Flush = nil
+	}
+
+	input := stem.Data
+	var gain volume.Matrix
+	if len(input) != 0 && stem.Volume != 0 {
+		gain = stem.PanMatrix.Apply(stem.Volume)
+		if delay.unity.Channels != gain.Channels {
+			delay.unity = volume.Matrix{Channels: gain.Channels}
+			for side := range gain.Channels {
+				delay.unity.Set(side, 1)
+			}
+		}
+	} else if delay.pending == 0 {
+		return
+	}
+
+	delay.resize(latency)
+	if len(input) != samples || stem.Pos != 0 {
+		stem.Data = make(mixing.MixBuffer, samples)
+	}
+
+	for frame := range stem.Data {
+		var sample volume.StaticMatrix
+		if offset := frame - stem.Pos; offset >= 0 && offset < len(input) && gain.Channels != 0 {
+			sample = gain.ApplyToMatrix(input[offset]).StaticMatrix
+		}
+
+		stem.Data[frame] = volume.Matrix{Channels: delay.unity.Channels, StaticMatrix: delay.shift(sample)}
+	}
+
+	stem.Pos, stem.SamplesLen = 0, samples
+	stem.PanMatrix, stem.Volume = delay.unity, 1
+}
+
+func (rack *echoSlots) alignStems(stems mixing.ChannelData, samples, latency int) mixing.ChannelData {
+	if latency == 0 {
+		rack.stemDelays = nil
+		return stems
+	}
+
+	if extra := len(stems) - len(rack.stemDelays); extra > 0 {
+		rack.stemDelays = append(rack.stemDelays, make([]stemDelay, extra)...)
+	}
+
+	for index := range rack.stemDelays {
+		delay := &rack.stemDelays[index]
+		if index >= len(stems) {
+			if delay.pending == 0 {
+				continue
+			}
+
+			stems = append(stems, make(mixing.ChannelData, index+1-len(stems))...)
+		}
+
+		delay.align(&stems[index], samples, latency)
+	}
+
+	return stems
+}
+
+func (rack *echoSlots) alignInputs(output *mixing.StereoMixer, samples, rate int) int {
 	var master *echoSlot
 	for _, slot := range rack.slots {
 		if slot == nil {
@@ -123,5 +198,5 @@ func (rack *echoSlots) alignInputs(output *mixing.StereoMixer, samples, rate int
 		}
 	}
 
-	rack.masterDelay.apply(output.Frames, latency)
+	return latency
 }

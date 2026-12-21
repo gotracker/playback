@@ -158,7 +158,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 				}
 
 				c.pluginSlot = m.echoes.route(int(ch), override)
-				if c.pluginSlot != 0 {
+				if c.pluginSlot != 0 && !c.cv.IsMuted() {
 					midi := m.MIDIMacroValue(ch, 'c')
 					key := min(byte(c.prev.Semitone), 127)
 					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, 127})

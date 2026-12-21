@@ -60,10 +60,15 @@ func (m *slideMachine[TPeriod]) DoInstructionTick(ch index.Channel, effect instr
 
 type macroMachine struct {
 	slideMachine[period.Linear]
-	channels [2]Memory
-	changes  [][3]byte
-	messages []string
-	params   []int
+	channels  [2]Memory
+	changes   [][3]byte
+	messages  []string
+	params    []int
+	ticksLeft int
+}
+
+func (m *macroMachine) TicksLeftOnRow() int {
+	return m.ticksLeft
 }
 
 func (m *macroMachine) GetChannelMemory(ch index.Channel) (song.ChannelMemory, error) {
@@ -109,6 +114,43 @@ func TestITMacroSysEx(t *testing.T) {
 			player.messages,
 			player.changes,
 			player.params)
+	}
+}
+
+func TestITMacroSmoothCutoff(t *testing.T) {
+	for _, embedded := range []bool{false, true} {
+		var player macroMachine
+		shared := &SharedMemory{}
+		if embedded {
+			shared.Macros = &MacroTable{}
+			copy(shared.Macros.Parameterized[0][:], "F0F000z")
+		}
+
+		player.channels[0].Shared = shared
+		if err := MIDIMacro[period.Linear](0).Tick(0, &player, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		for tick := range 3 {
+			player.ticksLeft = 3 - tick
+			if err := SmoothMIDI[period.Linear](100).Tick(0, &player, tick); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		want := [][3]byte{
+			{0, 128, 0},
+			{0, 161, 0},
+			{0, 194, 0},
+			{0, 228, 0},
+		}
+
+		if !slices.Equal(player.changes, want) {
+			t.Fatalf("embedded %t: got %v, want %v",
+				embedded,
+				player.changes,
+				want)
+		}
 	}
 }
 

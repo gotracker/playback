@@ -109,7 +109,8 @@ func SampleEnd(source any) int {
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SampleEnded() bool {
-	return s.settings.Sample == nil || !s.canLoop() && s.unkeyed.pos.Pos >= s.settings.Sample.Length()
+	pos := s.unkeyed.pos.Pos
+	return s.settings.Sample == nil || !s.canLoop() && (pos < 0 || pos >= s.settings.Sample.Length())
 }
 
 func SampleEnded(source any) bool {

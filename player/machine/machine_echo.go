@@ -39,6 +39,7 @@ type echoPath struct {
 
 type echoSlots struct {
 	masterDelay frameDelay
+	stemDelays  []stemDelay
 	timeline    timeline
 	tickFrames  int
 	bpm         int
@@ -392,6 +393,10 @@ func (path *echoPath) processorPending() int {
 
 func (rack *echoSlots) pending() int {
 	frames := rack.masterDelay.pending
+	for index := range rack.stemDelays {
+		frames = max(frames, rack.stemDelays[index].pending)
+	}
+
 	for _, slot := range rack.slots {
 		if slot != nil && slot.mix.Flags&2 == 0 {
 			for _, path := range slot.paths {
@@ -442,8 +447,15 @@ func (path *echoPath) takeMaster(output *mixing.StereoMixer, stems mixing.Channe
 
 func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequency.Frequency, stems mixing.ChannelData) mixing.ChannelData {
 	rack.rate = rate
-	if output != nil && len(rack.slots) > 0 {
-		rack.alignInputs(output, samples, int(rate))
+	if len(rack.slots) > 0 {
+		latency := rack.alignInputs(output, samples, int(rate))
+		if output != nil {
+			rack.stemDelays = nil
+			rack.masterDelay.apply(output.Frames, latency)
+		} else {
+			rack.masterDelay = frameDelay{}
+			stems = rack.alignStems(stems, samples, latency)
+		}
 	}
 
 	var master *echoPath

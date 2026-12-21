@@ -103,7 +103,7 @@ func NewSINC8(cutoff float64, window Window) *Resampler {
 
 		for index, value := range taps {
 			quantized := math.Floor(0.5 + 32768*value*(1/sum))
-			table[phase][index] = int16(int(max(-32768, min(32768, quantized))))
+			table[phase][index] = int16(max(-32768, min(32767, quantized)))
 		}
 	}
 

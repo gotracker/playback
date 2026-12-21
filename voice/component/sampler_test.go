@@ -1026,6 +1026,29 @@ func TestSamplerLerpsBetweenSamples(t *testing.T) {
 	}
 }
 
+func TestSamplerReverseEnd(t *testing.T) {
+	sample := pcm.NewSample([]byte{10, 20, 42}, 3, 1, pcm.SampleDataFormat8BitSigned)
+	current := makePCMSampler(sample, nil, nil)
+	pos := sampling.Pos{}
+	current.SetPos(pos)
+	if current.SampleEnded() {
+		t.Fatal("frame zero is still playable")
+	}
+
+	pos.Add(-0.25)
+	current.SetPos(pos)
+	if !current.SampleEnded() {
+		t.Fatalf("reverse cursor %v is past the start of the sample",
+			pos)
+	}
+
+	looped := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{End: 3}}, nil)
+	looped.SetPos(pos)
+	if looped.SampleEnded() {
+		t.Fatal("reverse cursor ended a looping sample")
+	}
+}
+
 func TestSamplerReverseFraction(t *testing.T) {
 	sample := pcm.NewSample([]byte{10, 20, 42, 72, 96, 12}, 6, 1, pcm.SampleDataFormat8BitSigned)
 	current := makePCMSampler(sample, nil, nil)

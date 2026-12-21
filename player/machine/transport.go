@@ -46,6 +46,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) publ
 
 	if position.Transition == plugin.Seek || position.Transition == plugin.Stop {
 		m.echoes.masterDelay.reset()
+		for index := range m.echoes.stemDelays {
+			m.echoes.stemDelays[index].reset()
+		}
 	}
 
 	for _, slot := range m.echoes.slots {

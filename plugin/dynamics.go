@@ -50,6 +50,9 @@ func (comp *compressor) Process(input, output []mixing.StereoFrame, context Cont
 	release := float32(math.Pow(10, float64(-1/((50+2950*params[2])*perMS))))
 	threshold := min(float32((math.Log2(math.Pow(10, float64((params[3]*60-60)/20)))+32)/32), 1)
 	ratio := 1 - 1/(1+params[4]*99)
+
+	// OpenMPT's DMO Compressor divides the entire read offset by 4096.
+	// Using the nominal pre-delay directly would change the onset of saved songs.
 	delay := (int(params[5]*4*perMS+2) + len(comp.buffer) - 1) / 4096
 	for frame, pair := range input {
 		comp.buffer[comp.cursor] = pair

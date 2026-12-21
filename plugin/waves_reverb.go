@@ -11,8 +11,11 @@ type wavesReverb struct {
 	parameters
 	rate, combPos, passPos int
 	delay                  [6]int
-	comb                   [4096][4]float32
-	pass                   [1024][4]float32
+
+	// OpenMPT's WavesReverb wraps long delays at these fixed buffer sizes.
+	// Growing the buffers at high sample rates would change reflection timing.
+	comb [4096][4]float32
+	pass [1024][4]float32
 }
 
 func (effect *wavesReverb) resume(rate int) {
