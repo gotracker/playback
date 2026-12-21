@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"slices"
 	"testing"
 
 	itPanning "github.com/gotracker/playback/format/it/panning"
@@ -55,6 +56,61 @@ func (m *slideMachine[TPeriod]) DoInstructionTick(ch index.Channel, effect instr
 	return effect.(interface {
 		Tick(index.Channel, machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], int) error
 	}).Tick(ch, m, m.tick)
+}
+
+type macroMachine struct {
+	slideMachine[period.Linear]
+	channels [2]Memory
+	changes  [][3]byte
+}
+
+func (m *macroMachine) GetChannelMemory(ch index.Channel) (song.ChannelMemory, error) {
+	return &m.channels[ch], nil
+}
+
+func (m *macroMachine) SetChannelITFilter(ch index.Channel, cutoff, resonance uint8, extended bool) error {
+	m.changes = append(m.changes, [3]byte{byte(ch), cutoff, resonance})
+	return nil
+}
+
+func TestITMacroSelection(t *testing.T) {
+	for _, embedded := range []bool{false, true} {
+		var shared SharedMemory
+		if embedded {
+			shared.Macros = &MacroTable{}
+			copy(shared.Macros.Parameterized[1][:], "F0 F0 01 z F0F00020")
+			copy(shared.Macros.Fixed[0][:], "F0F00031")
+			copy(shared.Macros.Fixed[127][:], "F0F00121")
+		}
+
+		var player macroMachine
+		player.channels[0].Shared, player.channels[1].Shared = &shared, &shared
+		if err := SetActiveMacro[period.Linear](0xf1).RowStart(1, &player); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, param := range []byte{0x7f, 0x80, 0x8f, 0x90, 0xff} {
+			for channel := range 2 {
+				for tick := range 3 {
+					if err := MIDIMacro[period.Linear](param).Tick(index.Channel(channel), &player, tick); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+
+		want := [][3]byte{{0, 255, 0}, {0, 0, 128}, {1, 0, 128}, {0, 0, 248}, {1, 0, 248}}
+		if embedded {
+			want = [][3]byte{{1, 0, 255}, {1, 160, 0}, {0, 177, 0}, {1, 177, 0}, {0, 0, 161}, {1, 0, 161}}
+		}
+
+		if !slices.Equal(player.changes, want) {
+			t.Fatalf("embedded %t: got %v, want %v",
+				embedded,
+				player.changes,
+				want)
+		}
+	}
 }
 
 func TestITSlideTiming(t *testing.T) {

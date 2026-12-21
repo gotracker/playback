@@ -82,6 +82,11 @@ func convertITInstrumentOldToInstrument[TPeriod period.Period](inst *itfile.IMPI
 			},
 		}
 
+		if inst.DuplicateNoteCheck == itfile.DuplicateNoteCheckOn {
+			ii.Static.DuplicateCheck = instrument.DuplicateNote
+			ii.Static.DuplicateAction = note.ActionCut
+		}
+
 		switch inst.NewNoteAction {
 		case itfile.NewNoteActionCut:
 			ii.Static.NewNoteAction = note.ActionCut
@@ -145,11 +150,23 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 
 		ii := instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			Static: instrument.StaticValues[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
-				PC:          pc,
-				VoiceFilter: voiceFilter,
-				PluginSlot:  pluginSlot,
+				PC:              pc,
+				VoiceFilter:     voiceFilter,
+				PluginSlot:      pluginSlot,
+				VolumeVariation: min(uint8(inst.RandomVolumeVariation), 100),
+				PanVariation:    min(uint8(inst.RandomPanVariation), 64),
 			},
 			Inst: &id,
+		}
+
+		ii.Static.DuplicateCheck = instrument.DuplicateCheck(inst.DuplicateCheckType)
+		switch inst.DuplicateCheckAction {
+		case itfile.DuplicateCheckActionOff:
+			ii.Static.DuplicateAction = note.ActionRelease
+		case itfile.DuplicateCheckActionFade:
+			ii.Static.DuplicateAction = note.ActionFadeout
+		default:
+			ii.Static.DuplicateAction = note.ActionCut
 		}
 
 		switch inst.NewNoteAction {
@@ -218,6 +235,7 @@ func convertPitchEnvValue(v int8) types.PitchFiltValue {
 
 func convertEnvelope[T any](outEnv *envelope.Envelope[T], inEnv *itfile.Envelope, convert func(int8) T) error {
 	outEnv.Enabled = (inEnv.Flags & itfile.EnvelopeFlagEnvelopeOn) != 0
+	outEnv.Carry = inEnv.Flags&0x08 != 0
 
 	outEnv.Values = make([]envelope.Point[T], min(int(inEnv.Count), len(inEnv.NodePoints)))
 	for i := range outEnv.Values {

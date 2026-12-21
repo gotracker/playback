@@ -144,6 +144,112 @@ func TestXMRenderedPitch(t *testing.T) {
 	}
 }
 
+func TestXMKeyOff(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		envelope bool
+		row      xmfile.PatternRow
+		levels   [6]int
+	}{
+		{"immediate", false, xmfile.PatternRow{{Flags: 0x08, Effect: 0x14}}, [6]int{}},
+		{"delayed", false, xmfile.PatternRow{{Flags: 0x18, Effect: 0x14, EffectParameter: 2}}, [6]int{8, 8}},
+		{"past-row", false, xmfile.PatternRow{{Flags: 0x18, Effect: 0x14, EffectParameter: 3}}, [6]int{8, 8, 8, 8, 8, 8}},
+		{"release", true, xmfile.PatternRow{{Flags: 0x18, Effect: 0x14}}, [6]int{8, 7, 6, 5, 4, 3}},
+		{"delayed-release", true, xmfile.PatternRow{{Flags: 0x18, Effect: 0x14, EffectParameter: 2}}, [6]int{8, 8, 8, 7, 6, 5}},
+		{"ignore-note", false, xmfile.PatternRow{{Flags: 0x19, Note: 61, Effect: 0x14}}, [6]int{}},
+		{"ignore-instrument", false, xmfile.PatternRow{{Flags: 0x1b, Note: 61, Instrument: 2, Effect: 0x14}}, [6]int{8, 7, 6, 5, 4, 3}},
+		{"ignore-instrument-envelope", true, xmfile.PatternRow{{Flags: 0x1b, Note: 61, Instrument: 2, Effect: 0x14}}, [6]int{8, 7, 6, 5, 4, 3}},
+		{"with-volume", false, xmfile.PatternRow{{Flags: 0x1c, Volume: 0x50, Effect: 0x14}}, [6]int{8, 7, 6, 5, 4, 3}},
+		{"new-note", true, xmfile.PatternRow{{Flags: 0x1b, Note: 61, Instrument: 2, Effect: 0x14, EffectParameter: 1}}, [6]int{-8}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			first := xmfile.InstrumentHeader{VolumeFadeout: 4096}
+			if test.envelope {
+				first.VolFlags, first.VolPoints = xmfile.EnvelopeFlagEnabled, 2
+				first.VolEnv[0] = xmfile.EnvPoint{Y: 64}
+				first.VolEnv[1] = xmfile.EnvPoint{X: 32, Y: 64}
+			}
+
+			banks := []xmfile.InstrumentHeader{first, {}}
+			for slot, value := range []byte{64, 192} {
+				banks[slot].Samples = []xmfile.SampleHeader{{Length: 4, Volume: 64, Panning: 128, Flags: xmfile.SampleFlags(xmfile.SampleLoopModeEnabled), LoopLength: 4, SampleData: []byte{value, value, value, value}}}
+			}
+
+			player := xmTestPlayer(t, xmfile.HeaderFlagLinearSlides, banks, []xmfile.PatternRow{
+				{{Flags: 3, Note: 49, Instrument: 1}}, test.row, {{}},
+			})
+			out := sampler.NewSampler(48000, 2, 1, nil)
+			out.Stereo = &mixing.StereoMixer{}
+			var reference volume.Volume
+			for tick := range 9 {
+				if err := player.Tick(out); err != nil {
+					t.Fatal(err)
+				}
+
+				got := out.Stereo.Frames[800][0]
+				if tick < 3 {
+					reference = got
+					continue
+				}
+
+				if want := reference * volume.Volume(test.levels[tick-3]) / 8; reference <= 0 || math.Abs(float64(got-want)) > 1e-6 {
+					t.Fatalf("tick %d: got %g, want %g",
+						tick-3,
+						got,
+						want)
+				}
+			}
+		})
+	}
+}
+
+func TestXMGlissando(t *testing.T) {
+	rows := []xmfile.PatternRow{
+		{{Flags: 0x1b, Note: 49, Instrument: 1, Effect: 14, EffectParameter: 0x31}},
+		{{Flags: 0x19, Note: 56, Effect: 3, EffectParameter: 6}},
+		{{Flags: 0x18, Effect: 3}},
+		{{Flags: 0x18, Effect: 3}},
+		{{Flags: 0x18, Effect: 14, EffectParameter: 0x30}},
+		{{Flags: 0x18, Effect: 3}},
+	}
+	samples := []xmfile.SampleHeader{{Length: 8192, Volume: 64, Panning: 128, SampleData: make([]byte, 8192)}}
+	amiga := xmPitchPlayer(t, 0, samples, rows)
+	linear := xmPitchPlayer(t, xmfile.HeaderFlagLinearSlides, samples, rows)
+	periods := []period.Amiga{1712, 1712, 1712, 1712, 1712, 1712, 1712, 1616, 1616, 1616, 1616, 1524, 1568, 1568, 1568, 1568, 1544, 1520}
+	offsets := []int{0, 0, 0, 0, 0, 64, 64, 64, 64, 64, 128, 128, 144, 144, 144, 144, 168, 192}
+	for tick, offset := range offsets {
+		if err := amiga.Advance(); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := linear.Advance(); err != nil {
+			t.Fatal(err)
+		}
+
+		amigaPitch, err := amiga.(interface {
+			GetChannelPeriod(index.Channel) (period.Amiga, error)
+		}).GetChannelPeriod(0)
+		if err != nil || amigaPitch != periods[tick] {
+			t.Fatalf("tick %d: Amiga %d, want %d (%v)",
+				tick,
+				amigaPitch,
+				periods[tick],
+				err)
+		}
+
+		linearPitch, err := linear.(interface {
+			GetChannelPeriod(index.Channel) (period.Linear, error)
+		}).GetChannelPeriod(0)
+		if err != nil || int(linearPitch.Finetune) != 60*64+offset {
+			t.Fatalf("tick %d: linear %v, want +%d (%v)",
+				tick,
+				linearPitch,
+				offset,
+				err)
+		}
+	}
+}
+
 func TestXMTunedEffects(t *testing.T) {
 	samples := []xmfile.SampleHeader{
 		{Length: 16384, Volume: 64, Panning: 128, RelativeNoteNumber: 12, SampleData: make([]byte, 16384)},

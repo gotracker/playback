@@ -46,6 +46,7 @@ import (
 	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/instruction"
 	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/player/quirks"
 	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/song"
 	"github.com/gotracker/playback/voice/envelope"
@@ -1941,6 +1942,106 @@ func checkXMLevels(t *testing.T, data *xmLayout.Song[period.Linear], command byt
 	}
 }
 
+func TestTrackerGlissando(t *testing.T) {
+	rows := []sequenceCell{
+		{inst: 1, command: 19, param: 0x11},
+		{inst: 1, command: 7, param: 3},
+		{command: 7},
+		{command: 19, param: 0x10},
+		{command: 7},
+	}
+
+	it := trackerSequence("it", rows).(*itLayout.Song[period.Linear])
+	it.ChannelSettings = append(it.ChannelSettings, it.ChannelSettings[0])
+	it.Patterns[0][1].(itLayout.Row[period.Linear])[0].Note = 67
+	s3m := s3mSequence(rows, false)
+	s3m.ChannelSettings = append(s3m.ChannelSettings, s3m.ChannelSettings[0])
+	s3m.NumChannels, s3m.ChannelOrders = 2, []index.Channel{0, 1}
+	s3m.Patterns[0][1].(s3mLayout.Row)[0].Note = 0x47
+	for row := range rows {
+		itRow := it.Patterns[0][row].(itLayout.Row[period.Linear])
+		s3mRow := s3m.Patterns[0][row].(s3mLayout.Row)
+		itRow = append(itRow, itRow[0])
+		s3mRow = append(s3mRow, s3mRow[0])
+		if row == 0 {
+			itRow[1].EffectParameter, s3mRow[1].Info = 0x10, 0x10
+		}
+
+		it.Patterns[0][row], s3m.Patterns[0][row] = itRow, s3mRow
+	}
+
+	t.Run("it", func(t *testing.T) {
+		checkGlissando(t, it, it.MS.PeriodConverter, []period.Linear{{Finetune: 60 * 64}, {Finetune: 61 * 64}, {Finetune: 62 * 64}})
+	})
+	t.Run("s3m", func(t *testing.T) {
+		checkGlissando(t, s3m, s3m.MS.PeriodConverter, []period.Amiga{1712, 1616, 1524})
+	})
+}
+
+func checkGlissando[Pitch period.Period](t *testing.T, data song.Data, pc period.PeriodConverter[Pitch], grid []Pitch) {
+	t.Helper()
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	channels := player.(interface {
+		GetChannelPeriod(index.Channel) (Pitch, error)
+	})
+	var previous Pitch
+	var held, stepped, smooth int
+	for tick := range 30 {
+		if err := player.Advance(); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := channels.GetChannelPeriod(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		control, err := channels.GetChannelPeriod(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := control
+		if tick >= 6 && tick < 18 {
+			for _, pitch := range grid {
+				want = pitch
+				if pc.GetFrequency(want) >= pc.GetFrequency(control) {
+					break
+				}
+			}
+
+			if any(previous) == any(got) {
+				held++
+			} else {
+				stepped++
+			}
+		} else if tick > 24 && any(previous) != any(got) {
+			smooth++
+		}
+
+		if any(got) != any(want) {
+			t.Fatalf("tick %d: got %v want %v (control %v)",
+				tick,
+				got,
+				want,
+				control)
+		}
+
+		previous = got
+	}
+
+	if held == 0 || stepped < 2 || smooth != 5 {
+		t.Fatalf("held %d, steps %d, smooth %d",
+			held,
+			stepped,
+			smooth)
+	}
+}
+
 func TestITPortaDestination(t *testing.T) {
 	for _, test := range []struct {
 		command, speed byte
@@ -2635,6 +2736,66 @@ func checkOrders(t *testing.T, data song.Data, user settings.UserSettings, posit
 		t.Fatalf("after %d ticks got %v, want stop",
 			len(positions),
 			err)
+	}
+}
+
+func TestXMExtendedZeroSpeed(t *testing.T) {
+	for _, inst := range []byte{0, 1} {
+		data := xmSequence([]sequenceCell{
+			{inst: inst},
+			{command: 15},
+			{command: 15, param: 2},
+			{},
+		})
+		data.InitialTempo = 2
+		var user settings.UserSettings
+		user.Reset()
+		user.PlayUntil.Row.Set(3)
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		position := player.(interface{ GetPosition() machine.Position })
+		out := pullOutput(44100)
+		for row, length := range []int{2, 65536, 2} {
+			for tick := range length {
+				if tick < 12 || tick == length-1 {
+					if err := player.Tick(out); err != nil {
+						t.Fatal(err)
+					}
+
+					audible := slices.ContainsFunc(out.Stereo.Frames, func(frame mixing.StereoFrame) bool { return frame[0] != 0 || frame[1] != 0 })
+					if audible != (inst != 0) {
+						t.Fatalf("instrument %d row %d tick %d: audible %t",
+							inst,
+							row,
+							tick,
+							audible)
+					}
+				} else if err := player.Advance(); err != nil {
+					t.Fatal(err)
+				}
+
+				if pos := position.GetPosition(); pos.Row != index.Row(row) || pos.Tick != tick {
+					t.Fatalf("instrument %d: got %+v, want row %d tick %d",
+						inst,
+						pos,
+						row,
+						tick)
+				}
+			}
+		}
+
+		if err := player.Tick(out); !errors.Is(err, song.ErrStopSong) {
+			t.Fatalf("PlayUntil after F02: %v", err)
+		}
+
+		user.PlayUntil.Row.Set(1)
+		checkOrders(t, data, user, machine.Position{}, machine.Position{Tick: 1})
+		user.PlayUntil.Row.Set(2)
+		user.Quirks.Profile.Set(string(quirks.ProfileST321))
+		checkOrders(t, data, user, machine.Position{}, machine.Position{Tick: 1}, machine.Position{Row: 1}, machine.Position{Row: 1, Tick: 1})
 	}
 }
 

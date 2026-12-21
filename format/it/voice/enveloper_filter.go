@@ -2,6 +2,16 @@ package voice
 
 import "github.com/gotracker/playback/filter"
 
+func (v *itVoice[TPeriod]) SetITFilter(cutoff, resonance uint8, extended bool) {
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.ApplyInstrument(filter.ITResonantFilterParams{Cutoff: cutoff, Resonance: resonance, ExtendedFilterRange: extended})
+	} else {
+		v.voiceFilter = filter.NewITResonantFilter(cutoff, resonance, extended, false)
+	}
+
+	v.applyFilterEnvelope(false)
+}
+
 func (v *itVoice[TPeriod]) applyFilterEnvelope(trigger bool) {
 	stage, ok := v.voiceFilter.(*filter.ResonantFilter)
 	if !ok {

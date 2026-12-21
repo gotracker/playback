@@ -89,10 +89,10 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 	return pat, int(maxCh), nil
 }
 
-func convertItFileToSong(f *itfile.File, features []feature.Feature) (song.Data, error) {
+func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *channel.MacroTable) (song.Data, error) {
 	linearSlides := common.ResolveLinearSlides(f.Head.Flags.IsLinearSlides(), features)
 	if linearSlides {
-		return convertItFileToTypedSong[period.Linear](f, features, linearSlides)
+		return convertItFileToTypedSong[period.Linear](f, features, linearSlides, macros)
 	}
 
 	version := savedVersion(f)
@@ -102,13 +102,13 @@ func convertItFileToSong(f *itfile.File, features []feature.Feature) (song.Data,
 	}
 
 	if legacy {
-		return convertItFileToTypedSong[period.Amiga](f, features, false)
+		return convertItFileToTypedSong[period.Amiga](f, features, false, macros)
 	}
 
-	return convertItFileToTypedSong[period.Hertz](f, features, false)
+	return convertItFileToTypedSong[period.Hertz](f, features, false, macros)
 }
 
-func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool) (*layout.Song[TPeriod], error) {
+func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool, macros *channel.MacroTable) (*layout.Song[TPeriod], error) {
 	h, err := moduleHeaderToHeader(&f.Head, linearFrequencySlides)
 	if err != nil {
 		return nil, err
@@ -177,8 +177,8 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 					return nil, err
 				}
 
-				for _, ci := range instMap {
-					addSampleWithNoteMapToSong(songData, instNum, ci.Inst, ci.NR)
+				for slot, ci := range instMap {
+					addSampleWithNoteMapToSong(songData, instNum, slot, ci.Inst, ci.NR)
 				}
 
 			case *itfile.IMPIInstrument:
@@ -187,8 +187,8 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 					return nil, err
 				}
 
-				for _, ci := range instMap {
-					addSampleWithNoteMapToSong(songData, instNum, ci.Inst, ci.NR)
+				for slot, ci := range instMap {
+					addSampleWithNoteMapToSong(songData, instNum, slot, ci.Inst, ci.NR)
 				}
 			}
 		}
@@ -223,6 +223,8 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	sharedMem := channel.SharedMemory{
+		Macros:                     macros,
+		ExtendedFilterRange:        convSettings.extendedFilterRange,
 		CompatibleGxx:              f.Head.Flags.IsEFGLinking(),
 		RestartPortaSample:         version != 0 && version < 0x01210125,
 		LegacyMultiSample:          version != 0 && version < 0x01270027,
@@ -257,6 +259,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 			ChannelVolume:    min(itVolume.FineVolume(f.Head.ChannelVol[chNum]*2), itVolume.MaxItFineVolume),
 			PanEnabled:       stereoMode,
 			InitialPanning:   pan,
+			Surround:         panByte&0x7f == 100,
 			Memory: channel.Memory{
 				Shared: &sharedMem,
 			},
@@ -332,7 +335,7 @@ type noteRemap struct {
 	Remap note.Semitone
 }
 
-func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod], instNum int, sample *instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], sts []noteRemap) {
+func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod], instNum, slot int, sample *instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], sts []noteRemap) {
 	if sample == nil {
 		return
 	}
@@ -342,7 +345,7 @@ func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod
 
 	id := channel.SampleID{
 		InstID: uint8(instNum + 1),
-		SampID: uint8(idx),
+		SampID: uint8(slot),
 	}
 	sample.Static.ID = id
 
@@ -355,10 +358,71 @@ func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod
 }
 
 func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
-	f, err := itfile.Read(r)
+	var prefix bytes.Buffer
+	head, err := itfile.ReadModuleHeader(io.TeeReader(r, &prefix))
 	if err != nil {
 		return nil, err
 	}
 
-	return convertItFileToSong(f, features)
+	var metadata bytes.Buffer
+	start := prefix.Len() + int(head.OrderCount) + 4*(int(head.InstrumentCount)+int(head.SampleCount)+int(head.PatternCount))
+	if head.Flags.IsReqEmbedMidi() || head.SpecialFlags.IsEmbedMidi() {
+		if _, err := io.CopyN(&prefix, r, int64(start-prefix.Len())); err != nil {
+			return nil, err
+		}
+
+		limit := int64((9 + 16 + 128) * 32)
+		if head.SpecialFlags.IsHistoryIncluded() {
+			limit += 2 + 65535*8
+		}
+
+		r = io.MultiReader(io.TeeReader(io.LimitReader(r, limit), &metadata), r)
+	}
+
+	file, err := itfile.Read(io.MultiReader(&prefix, r))
+	if err != nil {
+		return nil, err
+	}
+
+	return convertItFileToSong(file, features, embeddedMacros(file, start, metadata.Bytes()))
+}
+
+func embeddedMacros(file *itfile.File, start int, data []byte) *channel.MacroTable {
+	const globalSize = 9 * 32
+	const tableSize = globalSize + (16+128)*32
+	if len(data) < tableSize {
+		return nil
+	}
+
+	end := start + len(data)
+	if file.Head.SpecialFlags.IsMessageAttached() && file.Head.MessageLength != 0 && file.Head.MessageOffset.Offset() >= start {
+		end = min(end, file.Head.MessageOffset.Offset())
+	}
+
+	for _, pointers := range [][]itfile.ParaPointer32{file.InstrumentPointers, file.SamplePointers, file.PatternPointers} {
+		for _, ptr := range pointers {
+			if ptr != 0 {
+				end = min(end, ptr.Offset())
+			}
+		}
+	}
+
+	if end-start < tableSize {
+		return nil
+	}
+
+	data = data[:end-start]
+	if file.Head.SpecialFlags.IsHistoryIncluded() {
+		history := 2 + 8*int(binary.LittleEndian.Uint16(data))
+		if history <= len(data) {
+			data = data[history:]
+		}
+	}
+
+	var table channel.MacroTable
+	if len(data) < tableSize || binary.Read(bytes.NewReader(data[globalSize:]), binary.LittleEndian, &table) != nil {
+		return nil
+	}
+
+	return &table
 }

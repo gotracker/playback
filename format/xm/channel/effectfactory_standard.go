@@ -1,6 +1,9 @@
 package channel
 
 import (
+	"github.com/gotracker/playback"
+	xmPanning "github.com/gotracker/playback/format/xm/panning"
+	xmVolume "github.com/gotracker/playback/format/xm/volume"
 	"github.com/gotracker/playback/period"
 )
 
@@ -58,6 +61,9 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, cd Data[TPeriod])
 	case 0x11: // Global volume slide
 		return GlobalVolumeSlide[TPeriod](cd.EffectParameter)
 
+	case 0x14: // Key off
+		return KeyOff[TPeriod]{tick: cd.EffectParameter, fade: cd.IgnoreNoteAndInstrument() && (cd.HasInstrument() || cd.What.HasVolume() && cd.Volume >= 0x10)}
+
 	case 0x15: // Set envelope position
 		return SetEnvelopePosition[TPeriod](cd.EffectParameter)
 
@@ -98,8 +104,8 @@ func specialEffectFactory[TPeriod period.Period](mem *Memory, ce Command, cp Dat
 		return FinePortaUp[TPeriod](cp)
 	case 0x2: // Fine porta down
 		return FinePortaDown[TPeriod](cp)
-	//case 0x3: // Set glissando control
-	// TODO: add glissando functionality
+	case 0x3:
+		return playback.Glissando[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning](cp)
 	case 0x4: // Set vibrato control
 		return SetVibratoWaveform[TPeriod](cp)
 	case 0x5: // Set finetune

@@ -44,6 +44,30 @@ func GetEffectNames(e Effect) []string {
 	return nil
 }
 
+type Glissando[TPeriod period.Period, TGlobalVolume, TMixingVolume, TVolume song.Volume, TPanning song.Panning] byte
+
+func (e Glissando[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) String() string {
+	if e>>4 == 3 {
+		return fmt.Sprintf("E%02x", byte(e))
+	}
+
+	return fmt.Sprintf("S%02x", byte(e))
+}
+
+func (e Glissando[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) TraceData() string {
+	return e.String()
+}
+
+func (e Glissando[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowStart(ch index.Channel, m machine.Machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	if control, ok := m.(interface {
+		SetChannelGlissando(index.Channel, bool) error
+	}); ok {
+		return control.SetChannelGlissando(ch, e&15 != 0)
+	}
+
+	return nil
+}
+
 // CombinedEffect specifies multiple simultaneous effects into one
 type CombinedEffect[TPeriod period.Period, TGlobalVolume, TMixingVolume, TVolume song.Volume, TPanning song.Panning] struct {
 	Effects []Effect

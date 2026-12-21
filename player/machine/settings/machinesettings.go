@@ -34,4 +34,5 @@ type MachineQuirks struct {
 	PreviousPeriodUsesModifiedPeriod   bool
 	PortaToNoteUsesModifiedPeriod      bool
 	DoNotProcessEffectsOnMutedChannels bool
+	FT2ExtendedZeroSpeed               bool
 }

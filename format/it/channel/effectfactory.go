@@ -126,7 +126,7 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 
 		return SampleOffset[TPeriod](data.EffectParameter)
 	case 'P': // Panning Slide
-		//return panningSlideFactory(mem, data.Effect, data.EffectParameter)
+		return PanningSlide[TPeriod](data.EffectParameter)
 	case 'Q': // Retrig + Volume Slide
 		mem.retrigNote = data.HasNote()
 		return RetrigVolumeSlide[TPeriod](data.EffectParameter)
@@ -152,7 +152,7 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 	case 'Y': // Panbrello
 		return Panbrello[TPeriod](data.EffectParameter)
 	case 'Z': // MIDI Macro
-		return nil // TODO: MIDIMacro
+		return MIDIMacro[TPeriod](data.EffectParameter)
 	default:
 	}
 	return UnhandledCommand[TPeriod]{Command: data.Effect, Info: data.EffectParameter}
@@ -162,8 +162,8 @@ func specialEffect[TPeriod period.Period](data Data[TPeriod]) EffectIT {
 	switch data.EffectParameter >> 4 {
 	case 0x0: // unused
 		return nil
-	//case 0x1: // Set Glissando on/off
-
+	case 0x1:
+		return playback.Glissando[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning](data.EffectParameter)
 	case 0x2: // Set FineTune
 		return SetFinetune[TPeriod](data.EffectParameter)
 	case 0x3: // Set Vibrato Waveform
@@ -191,7 +191,7 @@ func specialEffect[TPeriod period.Period](data Data[TPeriod]) EffectIT {
 	case 0xE: // Pattern Delay
 		return PatternDelay[TPeriod](data.EffectParameter)
 	case 0xF: // Set Active Macro
-		return nil // TODO: SetActiveMacro
+		return SetActiveMacro[TPeriod](data.EffectParameter)
 	default:
 	}
 	return UnhandledCommand[TPeriod]{Command: data.Effect, Info: data.EffectParameter}
@@ -252,9 +252,7 @@ func volumeSlideFactory[TPeriod period.Period](mem *Memory, cd Command, ce DataE
 
 func soundControlEffect[TPeriod period.Period](data Data[TPeriod]) EffectIT {
 	switch data.EffectParameter & 0xF {
-	case 0x0: // Surround Off
-	case 0x1: // Surround On
-		// only S91 is supported directly by IT
+	case 0x0, 0x1:
 		return SurroundOn[TPeriod](data.EffectParameter)
 	case 0x8: // Reverb Off
 	case 0x9: // Reverb On

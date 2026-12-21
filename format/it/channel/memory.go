@@ -27,6 +27,7 @@ type Memory struct {
 	volChanVolumeSlide memory.Value[DataEffect] `usage:"vDxy"`
 
 	retrigCount     DataEffect
+	activeMacro     DataEffect
 	retrigNote      bool
 	tremorMem       tremor.Tremor
 	tremorRemaining int
@@ -180,6 +181,7 @@ func (m *Memory) StartOrder0() {
 		m.retrigCount = 0
 		m.tremolo.Reset()
 		m.special.Reset()
+		m.activeMacro = 0
 		m.tempo.Reset()
 		m.HighOffset = 0
 		m.globalVolumeSlide.Reset()

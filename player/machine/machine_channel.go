@@ -229,6 +229,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 			orig := panMod.GetPan()
 			traceChannelValueChangeWithComment(m, ch, "pan", orig, pan, "SetChannelPan")
 			if m.ticker.mode == LoopIT {
+				if c.surround {
+					if err := m.SetChannelSurround(ch, false); err != nil {
+						return err
+					}
+				}
+
 				if err := panMod.SetPanDelta(0); err != nil {
 					return err
 				}
@@ -256,6 +262,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		traceChannelValueChangeWithComment(m, ch, "surround", c.surround, enabled, "SetChannelSurround")
 		c.surround = enabled
+		if source, ok := c.cv.(interface{ SetSurround(bool) }); ok {
+			source.SetSurround(enabled)
+		}
+
+		return nil
+	})
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelITFilter(ch index.Channel, cutoff, resonance uint8, extended bool) error {
+	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if source, ok := c.cv.(interface{ SetITFilter(uint8, uint8, bool) }); ok {
+			source.SetITFilter(cutoff, resonance, extended)
+		}
+
 		return nil
 	})
 }
@@ -441,6 +461,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) StartChannelPortaToNote(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		c.target.PortaActive = true
 		if incoming, set := c.newNote.Inst.Get(); set && c.target.Inst != nil {
 			switch m.ticker.mode {
 			case LoopIT:

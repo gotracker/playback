@@ -12,6 +12,48 @@ import (
 	"github.com/gotracker/playback/period"
 )
 
+func TestGlissandoPeriod(t *testing.T) {
+	for _, rate := range []frequency.Frequency{8363, 22050} {
+		it := itPeriod.HertzConverter{}
+		root := it.GetPeriodAtRate(note.Normal(60), rate)
+		next := it.GetPeriodAtRate(note.Normal(61), rate)
+		if glissandoPeriod[period.Hertz](it, root, rate, 0) != root || glissandoPeriod[period.Hertz](it, root+1, rate, 0) != next {
+			t.Fatalf("IT rate %v: want %d and %d",
+				rate,
+				root,
+				next)
+		}
+
+		s3m := modPeriod.TunedConverter
+		start := s3m.GetPeriodAtRate(note.Normal(48), rate)
+		end := s3m.GetPeriodAtRate(note.Normal(49), rate)
+		if glissandoPeriod[period.Amiga](s3m, start, rate, 0) != start || glissandoPeriod[period.Amiga](s3m, start-1, rate, 0) != end {
+			t.Fatalf("S3M rate %v: want %d and %d",
+				rate,
+				start,
+				end)
+		}
+	}
+
+	for _, fine := range []note.Finetune{-32, 0, 48} {
+		linear := xmPeriod.FT2[period.Linear]{PeriodConverter: xmPeriod.LinearConverter}
+		amiga := xmPeriod.FT2[period.Amiga]{PeriodConverter: xmPeriod.AmigaConverter}
+		mid := linear.GetPeriodWithFinetune(48, fine+64)
+		midAmiga := amiga.GetPeriodWithFinetune(48, fine+64)
+		for offset := range 2 {
+			got := glissandoPeriod[period.Linear](linear, period.Linear{Finetune: mid.Finetune + note.Finetune(offset)}, 8363, fine)
+			gotAmiga := glissandoPeriod[period.Amiga](amiga, midAmiga-period.Amiga(offset), 8363, fine)
+			if got != linear.GetPeriodWithFinetune(48+offset, fine) || gotAmiga != amiga.GetPeriodWithFinetune(48+offset, fine) {
+				t.Fatalf("XM fine %d offset %d: linear %v Amiga %d",
+					fine,
+					offset,
+					got,
+					gotAmiga)
+			}
+		}
+	}
+}
+
 func TestMODArpeggioWrap(t *testing.T) {
 	pc := modPeriod.MODAmigaConverter
 	for _, test := range []struct {

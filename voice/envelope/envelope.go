@@ -9,6 +9,7 @@ import (
 // Envelope is an envelope for instruments
 type Envelope[T any] struct {
 	Enabled bool
+	Carry   bool
 	Loop    loop.Loop
 	Sustain loop.Loop
 	Length  int

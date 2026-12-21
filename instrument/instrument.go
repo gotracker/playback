@@ -31,6 +31,15 @@ type InstrumentIntf interface {
 	GetDefaultVolumeGeneric() volume.Volume
 }
 
+type DuplicateCheck uint8
+
+const (
+	DuplicateOff DuplicateCheck = iota
+	DuplicateNote
+	DuplicateSample
+	DuplicateInstrument
+)
+
 // StaticValues are the static values associated with an instrument
 type StaticValues[TPeriod types.Period, TMixingVolume, TVolume types.Volume, TPanning types.Panning] struct {
 	PC                 period.PeriodConverter[TPeriod]
@@ -43,6 +52,10 @@ type StaticValues[TPeriod types.Period, TMixingVolume, TVolume types.Volume, TPa
 	RelativeNoteNumber int8
 	AutoVibrato        autovibrato.AutoVibratoConfig[TPeriod]
 	NewNoteAction      note.Action
+	DuplicateCheck     DuplicateCheck
+	DuplicateAction    note.Action
+	VolumeVariation    uint8
+	PanVariation       uint8
 	Finetune           note.Finetune
 	VoiceFilter        filter.Info
 	PluginFilter       filter.Info

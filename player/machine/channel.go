@@ -31,6 +31,8 @@ type channel[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	target struct {
 		Finetune              note.Finetune
 		PortaPeriod           TPeriod
+		PortaBase             optional.Value[TPeriod]
+		PortaActive           bool
 		PortaReachedFromBelow bool
 		OPLPortaPending       bool
 		ArpeggioBase          optional.Value[TPeriod]
@@ -41,12 +43,14 @@ type channel[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	}
 	newNote NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]
 
+	glissando     bool
 	surround      bool
 	volumeGated   bool
 	filter        filter.Filter
 	pluginSlot    uint32
 	filterEnabled bool
 	nna           note.Action
+	playing       noteIdentity
 
 	cv        voice.RenderVoice[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 	pastNotes pastNoteList

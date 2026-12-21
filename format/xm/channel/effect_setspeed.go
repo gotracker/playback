@@ -19,6 +19,10 @@ func (e SetSpeed[TPeriod]) String() string {
 
 func (e SetSpeed[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) error {
 	if e == 0 {
+		if m.GetQuirks().FT2ExtendedZeroSpeed {
+			return m.SetTempo(1 << 16)
+		}
+
 		return nil
 	}
 	return m.SetTempo(int(e))

@@ -20,6 +20,7 @@ func init() {
 			PreviousPeriodUsesModifiedPeriod:   false,
 			PortaToNoteUsesModifiedPeriod:      false,
 			DoNotProcessEffectsOnMutedChannels: false,
+			FT2ExtendedZeroSpeed:               true,
 		},
 		MachineDefaults: XMMachineDefaults{
 			AmigaPeriod:      xmPeriod.AmigaConverter,

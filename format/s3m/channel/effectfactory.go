@@ -143,8 +143,8 @@ func specialEffect(mem *Memory, data Data) playback.Effect {
 	switch data.Info >> 4 {
 	case 0x0: // Set Filter on/off
 		return EnableFilter(data.Info)
-	//case 0x1: // Set Glissando on/off
-
+	case 0x1:
+		return playback.Glissando[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning](data.Info)
 	case 0x2: // Set FineTune
 		return SetFinetune(data.Info)
 	case 0x3: // Set Vibrato Waveform

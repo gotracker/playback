@@ -45,6 +45,12 @@ func (v itVoice[TPeriod]) IsPitchPanEnabled() bool {
 	return v.pitchPan.IsPitchPanEnabled()
 }
 
+func (v *itVoice[TPeriod]) SetSurround(enabled bool) { v.surround = enabled }
+
 func (v itVoice[TPeriod]) GetFinalPan() panning.Position {
+	if v.surround {
+		return panning.SurroundPosition
+	}
+
 	return v.finalPan
 }

@@ -1,6 +1,10 @@
 package channel
 
 type SharedMemory struct {
+	// Macros holds the macro table used by the tracker.
+	Macros *MacroTable
+	// ExtendedFilterRange determines whether the tracker should use the extended filter range for IT filters.
+	ExtendedFilterRange bool
 	// CompatibleGxx determines whether the tracker should use the compatible Gxx effect behavior.
 	CompatibleGxx bool
 	// RestartPortaSample determines whether the tracker should restart the sample when a portamento effect is applied.

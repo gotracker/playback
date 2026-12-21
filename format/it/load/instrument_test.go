@@ -55,7 +55,7 @@ func TestITPitchMode(t *testing.T) {
 		var file itfile.File
 		file.Head.TrackerVersion = test.writer
 		binary.LittleEndian.PutUint32(file.Head.Reserved3C[:], test.stamp)
-		data, err := convertItFileToSong(&file, nil)
+		data, err := convertItFileToSong(&file, nil, nil)
 		if err != nil || data.GetMachineSettings() != test.want {
 			t.Errorf("writer %04x stamp %d: got %T (%v), want %T",
 				test.writer,
@@ -75,7 +75,7 @@ func itPitchPlayer(t *testing.T, file *itfile.File, rows uint16, pattern []byte)
 	file.Head.TrackerCompatVersion = 0x214
 	file.OrderList = []uint8{0}
 	file.Patterns = []itfile.PackedPattern{{Length: uint16(len(pattern)), Rows: rows, Data: pattern}}
-	data, err := convertItFileToSong(file, nil)
+	data, err := convertItFileToSong(file, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +88,367 @@ func itPitchPlayer(t *testing.T, file *itfile.File, rows uint16, pattern []byte)
 	}
 
 	return player
+}
+
+func itConstantSample(value byte) itfile.FullSample {
+	data := bytes.Repeat([]byte{value}, 16384)
+	return itfile.FullSample{
+		Header: itfile.Sample{Flags: itfile.SampleFlagSampleExists, Length: uint32(len(data)), ConvertFlags: 1, GlobalVolume: 64, Volume: 64, C5Speed: 8363},
+		Data:   data,
+	}
+}
+
+func TestITSampleModeSlots(t *testing.T) {
+	for _, flags := range []itfile.IMPMFlags{0, itfile.IMPMFlagLinearSlides} {
+		var file itfile.File
+		file.Head.Flags, file.Head.SampleCount = flags, 3
+		file.Samples = []itfile.FullSample{itConstantSample(64), {}, itConstantSample(192)}
+		player := itPitchPlayer(t, &file, 4, []byte{
+			0x81, 3, 60, 1, 0,
+			0x81, 3, 60, 2, 0,
+			0x81, 3, 60, 3, 0,
+			0x81, 3, 60, 1, 0,
+		})
+		out := sampler.NewSampler(48000, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		for row, sign := range []volume.Volume{1, 0, -1, 1} {
+			for range 3 {
+				if err := player.Tick(out); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for _, frame := range out.Stereo.Frames {
+				if sign == 0 && frame != (mixing.StereoFrame{}) || sign != 0 && frame[0]*sign <= 0 {
+					t.Fatalf("flags %x row %d: frame %v, want sign %v",
+						flags,
+						row,
+						frame,
+						sign)
+				}
+			}
+		}
+	}
+}
+
+func TestITSurround(t *testing.T) {
+	var file itfile.File
+	file.Head.Flags, file.Head.ChannelPan[0] = itfile.IMPMFlagStereo, 100
+	file.Samples = []itfile.FullSample{itConstantSample(64)}
+	player := itPitchPlayer(t, &file, 7, []byte{
+		0x81, 3, 60, 1, 0,
+		0x81, 8, 'X' - '@', 128, 0,
+		0x81, 8, 'S' - '@', 0x91, 0,
+		0x81, 8, 'S' - '@', 0x88, 0,
+		0x81, 8, 'S' - '@', 0x91, 0,
+		0x81, 8, 'S' - '@', 0x90, 0,
+		0x81, 8, 'S' - '@', 0x91, 0,
+	})
+	out := sampler.NewSampler(48000, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{}
+	for tick := range 21 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		frame := out.Stereo.Frames[len(out.Stereo.Frames)-1]
+		surround := tick/3%2 == 0
+		if frame[0] <= 0 || surround && frame[0] != -frame[1] || !surround && frame[1] <= 0 {
+			t.Fatalf("tick %d: stereo %v, surround %t",
+				tick,
+				frame,
+				surround)
+		}
+	}
+}
+
+func TestITPanningSlide(t *testing.T) {
+	var file itfile.File
+	file.Head.Flags, file.Head.ChannelPan[0] = itfile.IMPMFlagStereo, 32
+	file.Samples = []itfile.FullSample{itConstantSample(64)}
+	player := itPitchPlayer(t, &file, 12, []byte{
+		0x81, 11, 60, 1, 'P' - '@', 0x20, 0,
+		0x81, 8, 'P' - '@', 0, 0,
+		0x81, 8, 'P' - '@', 0x03, 0,
+		0x81, 8, 'P' - '@', 0x3f, 0,
+		0x81, 8, 'P' - '@', 0xf2, 0,
+		0x81, 8, 'P' - '@', 0, 0,
+		0x81, 8, 'P' - '@', 0x27, 0,
+		0x81, 8, 'P' - '@', 0, 0,
+		0x81, 8, 'X' - '@', 3, 0,
+		0x81, 8, 'P' - '@', 0xf0, 0,
+		0x81, 8, 'X' - '@', 253, 0,
+		0x81, 8, 'P' - '@', 0x0f, 0,
+	})
+	state := player.(interface {
+		GetChannelPan(index.Channel) (itPanning.Panning, error)
+	})
+	for tick, want := range []itPanning.Panning{
+		128, 120, 112, 112, 104, 96, 96, 108, 120,
+		108, 108, 108, 116, 116, 116, 124, 124, 124,
+		124, 124, 124, 124, 124, 124, 3, 3, 3, 3, 0, 0, 253, 253, 253, 253, 255, 255,
+	} {
+		if err := player.Advance(); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := state.GetChannelPan(0); err != nil || got != want {
+			t.Fatalf("tick %d: pan %d, want %d (%v)",
+				tick,
+				got,
+				want,
+				err)
+		}
+	}
+}
+
+func TestITRenderedMacros(t *testing.T) {
+	render := func(flags itfile.IMPMFlags, special itfile.IMPMSpecialFlags, table []byte, selected, value byte) []mixing.StereoFrame {
+		t.Helper()
+		head := itfile.ModuleHeader{IMPM: [4]byte{'I', 'M', 'P', 'M'}, TrackerVersion: 0x214, TrackerCompatVersion: 0x214,
+			OrderCount: 1, SampleCount: 1, PatternCount: 1, InitialSpeed: 1, InitialTempo: 125,
+			GlobalVolume: 128, MixingVolume: 64, Flags: flags, SpecialFlags: special | 2}
+		head.ChannelVol[0] = 64
+		sample := itConstantSample(64)
+		copy(sample.Header.IMPS[:], "IMPS")
+		samplePtr := itfile.ParaPointer32(binary.Size(head) + 1 + 8 + 10 + len(table))
+		patternPtr := samplePtr + itfile.ParaPointer32(binary.Size(sample.Header))
+		pattern := []byte{0x81, 8, 'S' - '@', 0xf0 | selected, 0, 0x81, 11, 60, 1, 'Z' - '@', value, 0}
+		sample.Header.SamplePointer = patternPtr + itfile.ParaPointer32(8+len(pattern))
+		var raw bytes.Buffer
+		for _, part := range []any{head, byte(0), samplePtr, patternPtr, uint16(1), [8]byte{}, table, sample.Header, uint16(len(pattern)), uint16(2), uint32(0), pattern, sample.Data} {
+			if err := binary.Write(&raw, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		data, err := readIT(&raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var user settings.UserSettings
+		user.Reset()
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := sampler.NewSampler(48000, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		for range 2 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return out.Stereo.Frames
+	}
+
+	dry := render(0, 0, nil, 0, 0x7f)
+	cutoff := render(0, 0, nil, 0, 0x20)
+	resonance := render(0, 0, nil, 0, 0x88)
+	if slices.Equal(dry, cutoff) || slices.Equal(dry, resonance) || slices.Equal(cutoff, resonance) {
+		t.Fatal("default filter macros did not produce distinct audio")
+	}
+
+	table := make([]byte, 4896)
+	copy(table[(9+3)*32:], "F0F001z")
+	copy(table[(9+16)*32:], "F0F00020")
+	if !slices.Equal(render(itfile.IMPMFlagReqEmbedMidi, 0, table, 3, 0x40), resonance) ||
+		!slices.Equal(render(0, itfile.IMPMSpecialFlagEmbedMidi, table, 3, 0x80), cutoff) ||
+		!slices.Equal(render(0, itfile.IMPMSpecialFlagEmbedMidi, table, 0, 0x20), dry) ||
+		!slices.Equal(render(0, itfile.IMPMSpecialFlagEmbedMidi, nil, 0, 0x20), cutoff) {
+		t.Fatal("embedded table, blank override or missing-table fallback disagrees with reference PCM")
+	}
+}
+
+func TestITDuplicateChecks(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		check      itfile.DuplicateCheckType
+		key, inst  byte
+		legacy     bool
+		wantVoices int
+	}{
+		{"disabled", 0, 60, 1, false, 4},
+		{"earlier-key", 1, 60, 1, false, 3},
+		{"foreground-key", 1, 62, 1, false, 3},
+		{"same-remap", 1, 61, 1, false, 4},
+		{"shared-sample", 2, 61, 1, false, 3},
+		{"other-instrument", 2, 60, 2, false, 4},
+		{"all-samples", 3, 61, 1, false, 2},
+		{"implicit-instrument", 1, 60, 0, false, 3},
+		{"legacy", 0, 60, 1, true, 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var file itfile.File
+			file.Head.Flags, file.Head.ChannelVol[1] = itfile.IMPMFlagUseInstruments, 64
+			file.Samples = []itfile.FullSample{itConstantSample(64), itConstantSample(48)}
+			header := &itfile.IMPIInstrument{GlobalVolume: 128, NewNoteAction: itfile.NewNoteActionContinue, DuplicateCheckType: test.check}
+			header.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+			header.NoteSampleKeyboard[61] = header.NoteSampleKeyboard[60]
+			header.NoteSampleKeyboard[62] = itfile.NoteSample{Note: 62, Sample: 2}
+			file.Instruments = []itfile.IMPIIntf{header, header}
+			if test.legacy {
+				file.Instruments[0] = &itfile.IMPIInstrumentOld{NewNoteAction: itfile.NewNoteActionContinue, DuplicateNoteCheck: itfile.DuplicateNoteCheckOn, NoteSampleKeyboard: header.NoteSampleKeyboard}
+			}
+
+			pattern := []byte{0x81, 3, 60, 1, 0x82, 3, 60, 1, 0, 0x81, 3, 62, 1, 0}
+			if test.inst == 0 {
+				pattern = append(pattern, 0x81, 1, test.key, 0)
+			} else {
+				pattern = append(pattern, 0x81, 3, test.key, test.inst, 0)
+			}
+
+			player := itPitchPlayer(t, &file, 3, pattern)
+			for range 7 {
+				if err := player.Advance(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			pool := player.(machine.VoiceController)
+			active := 0
+			for slot := range pool.VoiceSlots() {
+				if _, ok := pool.VoiceAt(slot); ok {
+					active++
+				}
+			}
+
+			if active != test.wantVoices {
+				t.Fatalf("got %d voices, want %d",
+					active,
+					test.wantVoices)
+			}
+		})
+	}
+}
+
+func TestITDuplicateActions(t *testing.T) {
+	render := func(action itfile.DuplicateCheckAction, explicit bool) []mixing.StereoFrame {
+		t.Helper()
+		var file itfile.File
+		file.Head.Flags = itfile.IMPMFlagUseInstruments
+		file.Samples = []itfile.FullSample{itConstantSample(64)}
+		header := &itfile.IMPIInstrument{GlobalVolume: 128, Fadeout: 128, NewNoteAction: itfile.NewNoteActionContinue,
+			DuplicateCheckType: itfile.DuplicateCheckTypeNote, DuplicateCheckAction: action}
+		header.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+		env := &header.VolumeEnvelope
+		env.Flags, env.Count = itfile.EnvelopeFlagEnvelopeOn|itfile.EnvelopeFlagSustainLoopOn, 2
+		env.NodePoints[0].Y, env.NodePoints[1].Tick = 64, 4
+		other := &itfile.IMPIInstrument{NoteSampleKeyboard: header.NoteSampleKeyboard, NewNoteAction: itfile.NewNoteActionCut}
+		file.Instruments = []itfile.IMPIIntf{header, other}
+		pattern := []byte{0x81, 3, 60, 1, 0, 0x81, 3, 60, 2, 0}
+		if explicit {
+			header.DuplicateCheckType = itfile.DuplicateCheckTypeOff
+			pattern = append(pattern, 0x81, 15, 60, 1, 0, 'S'-'@', 0x70+byte(action), 0)
+		} else {
+			pattern = append(pattern, 0x81, 7, 60, 1, 0, 0)
+		}
+
+		player := itPitchPlayer(t, &file, 3, pattern)
+		out := sampler.NewSampler(48000, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		for range 9 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return out.Stereo.Frames
+	}
+
+	var levels []volume.Volume
+	for _, action := range []itfile.DuplicateCheckAction{itfile.DuplicateCheckActionCut, itfile.DuplicateCheckActionOff, itfile.DuplicateCheckActionFade} {
+		got, want := render(action, false), render(action, true)
+		if !slices.Equal(got, want) {
+			t.Fatalf("duplicate action %d differs from explicit past-note command",
+				action)
+		}
+
+		levels = append(levels, got[len(got)-1][0])
+	}
+
+	if levels[0] != 0 || levels[1] <= 0 || levels[2] <= levels[1] {
+		t.Fatalf("expected distinct cut, release and fade levels, got %v",
+			levels)
+	}
+}
+
+func TestITEnvelopeCarry(t *testing.T) {
+	for _, carry := range []bool{false, true} {
+		var file itfile.File
+		file.Head.Flags = itfile.IMPMFlagUseInstruments
+		file.Samples = []itfile.FullSample{itConstantSample(64), itConstantSample(64)}
+		header := &itfile.IMPIInstrument{GlobalVolume: 128}
+		header.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+		header.NoteSampleKeyboard[61] = itfile.NoteSample{Note: 60, Sample: 2}
+		env := &header.VolumeEnvelope
+		env.Flags, env.Count = itfile.EnvelopeFlagEnvelopeOn, 2
+		if carry {
+			env.Flags |= 8
+		}
+
+		env.NodePoints[0].Y, env.NodePoints[1].Tick = 64, 16
+		file.Instruments = []itfile.IMPIIntf{header, header}
+		player := itPitchPlayer(t, &file, 5, []byte{
+			0x81, 3, 60, 1, 0,
+			0x81, 3, 60, 1, 0,
+			0x81, 1, 255, 0,
+			0x81, 3, 61, 1, 0,
+			0x81, 3, 61, 2, 0,
+		})
+		out := sampler.NewSampler(48000, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		var initial volume.Volume
+		for tick := range 15 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			got := out.Stereo.Frames[800][0]
+			if tick == 0 {
+				initial = got
+			}
+
+			pos := tick
+			if tick >= 12 {
+				pos -= 12
+			} else if !carry && tick >= 9 {
+				pos -= 9
+			} else if !carry && tick >= 3 {
+				pos -= 3
+			}
+
+			if want := initial * volume.Volume(16-pos) / 16; initial == 0 || math.Abs(float64(got-want)) > 1e-6 {
+				t.Fatalf("carry %t tick %d: got %g, want %g",
+					carry,
+					tick,
+					got,
+					want)
+			}
+		}
+	}
+}
+
+func TestITVariationLimits(t *testing.T) {
+	for _, amounts := range [][2]byte{{}, {73, 13}, {255, 255}} {
+		header := itfile.IMPIInstrument{RandomVolumeVariation: itfile.Percentage8(amounts[0]), RandomPanVariation: itfile.Percentage8(amounts[1])}
+		header.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+		converted, err := convertITInstrumentToInstrument(&header, itPeriod.LinearConverter, []itfile.FullSample{itConstantSample(64)}, convertITInstrumentSettings{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		values := converted[0].Inst.Static
+		if values.VolumeVariation != min(amounts[0], 100) || values.PanVariation != min(amounts[1], 64) {
+			t.Fatalf("input %v: volume %d pan %d",
+				amounts,
+				values.VolumeVariation,
+				values.PanVariation)
+		}
+	}
 }
 
 func TestITRenderedPitch(t *testing.T) {
@@ -385,7 +746,7 @@ func TestITEmptyOrderDuration(t *testing.T) {
 		},
 	}
 
-	data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false)
+	data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +842,7 @@ func TestITKeyboardSlots(t *testing.T) {
 	header.NoteSampleKeyboard[62] = itfile.NoteSample{Note: 62, Sample: 2}
 	file.Instruments = []itfile.IMPIIntf{header, &itfile.IMPIInstrument{}}
 	file.Samples = []itfile.FullSample{{}}
-	data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false)
+	data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +862,7 @@ func TestITCompatiblePortaMemory(t *testing.T) {
 	for _, flags := range []itfile.IMPMFlags{0, 0x20} {
 		var file itfile.File
 		file.Head.Flags = flags
-		data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false)
+		data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -617,7 +978,7 @@ func TestITEchoSavedVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		data, err := convertItFileToTypedSong[period.Linear](file, nil, true)
+		data, err := convertItFileToTypedSong[period.Linear](file, nil, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -661,7 +1022,7 @@ func TestITEchoIdentity(t *testing.T) {
 		file := &itfile.File{Blocks: []itblock.Block{fx}}
 		file.Head.TrackerVersion = test.tracker
 		binary.LittleEndian.PutUint16(file.Head.Reserved3C[:], test.patch)
-		data, err := convertItFileToTypedSong[period.Linear](file, nil, true)
+		data, err := convertItFileToTypedSong[period.Linear](file, nil, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -750,7 +1111,7 @@ func TestITOffsetWriterVersion(t *testing.T) {
 	for _, version := range []uint16{0x100, 0x1ff, 0x200, 0x215} {
 		var file itfile.File
 		file.Head.TrackerVersion = version
-		data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false)
+		data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -774,7 +1135,7 @@ func TestITHeaderAndSamplePan(t *testing.T) {
 		var file itfile.File
 		file.Head.Flags = itfile.IMPMFlagStereo
 		file.Head.ChannelPan[0] = itfile.PanValue(test.raw | 0x80)
-		data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false)
+		data, err := convertItFileToTypedSong[period.Amiga](&file, nil, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

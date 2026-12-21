@@ -147,6 +147,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 
 				rc.OutputFilter = filt
 			}
+
 			rc.GetOPL2Chip = func() *opl2.Chip {
 				return m.opl2
 			}
@@ -188,28 +189,45 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			if c.osc[OscillatorVibrato], err = ms.GetVibratoFactory(); err != nil {
 				return nil, err
 			}
+
 			if c.osc[OscillatorTremolo], err = ms.GetTremoloFactory(); err != nil {
 				return nil, err
 			}
+
 			if c.osc[OscillatorPanbrello], err = ms.GetPanbrelloFactory(); err != nil {
 				return nil, err
 			}
+
 			cmv, err := song.GetChannelMixingVolume[TMixingVolume](cs)
 			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w", i, err)
+				return nil, fmt.Errorf("channel[%d]: %w",
+					i,
+					err)
 			}
+
 			m.SetChannelMute(ch, cs.IsMuted())
 			m.SetChannelMixingVolume(ch, cmv)
 			cv, err := song.GetChannelInitialVolume[TVolume](cs)
 			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w", i, err)
+				return nil, fmt.Errorf("channel[%d]: %w",
+					i,
+					err)
 			}
+
 			m.SetChannelVolume(ch, cv)
 			cp, err := song.GetChannelInitialPanning[TPanning](cs)
 			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w", i, err)
+				return nil, fmt.Errorf("channel[%d]: %w",
+					i,
+					err)
 			}
+
 			m.SetChannelPan(ch, cp)
+			if initial, ok := cs.(interface{ IsSurround() bool }); ok && initial.IsSurround() {
+				if err := m.SetChannelSurround(ch, true); err != nil {
+					return nil, err
+				}
+			}
 		}
 
 		var restart index.Order

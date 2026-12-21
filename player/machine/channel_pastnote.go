@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/voice"
@@ -53,8 +54,60 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 
 	entry := &m.pastNotes[lowest]
 	m.virtualOutputs[lowest].StartVoice(pn, entry.onStop)
+	entry.playing = c.playing
 	entry.pluginSlot = c.pluginSlot
 	c.pastNotes.append(entry)
+}
+
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareNewVoice(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) {
+	var next noteIdentity
+	if m.ticker.mode == LoopIT && inst != nil && inst.Static.ID != nil {
+		id, sample := inst.Static.ID.GetIndexAndSample()
+		next = noteIdentity{instrument: id + 1, sample: sample, key: c.prev.Semitone}
+		if next.instrument == c.playing.instrument && !c.cv.IsDone() {
+			if source, ok := c.cv.(interface{ PrepareEnvelopeCarry() }); ok {
+				source.PrepareEnvelopeCarry()
+			}
+		}
+
+		if inst.Static.DuplicateCheck != instrument.DuplicateOff {
+			c.checkDuplicates(m, next, inst.Static.DuplicateCheck, inst.Static.DuplicateAction)
+		}
+	}
+
+	c.startPastNote(m)
+	c.playing = next
+}
+
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) checkDuplicates(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], next noteIdentity, check instrument.DuplicateCheck, action note.Action) {
+	apply := func(current voice.Voice) {
+		switch action {
+		case note.ActionCut:
+			current.Stop()
+		case note.ActionRelease:
+			current.Release()
+		case note.ActionFadeout:
+			current.Fadeout()
+		}
+	}
+
+	if c.playing.matches(next, check) && !c.cv.IsDone() {
+		apply(c.cv)
+	}
+
+	for entry := c.pastNotes.first; entry != nil; {
+		following := entry.next
+		if entry.playing.matches(next, check) {
+			output := &m.virtualOutputs[entry.slot]
+			if action == note.ActionCut {
+				output.StopVoice()
+			} else if current := output.GetVoice(); current != nil {
+				apply(current)
+			}
+		}
+
+		entry = following
+	}
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doPastNoteAction(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], na note.Action) {

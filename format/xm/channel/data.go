@@ -45,6 +45,10 @@ type Data[TPeriod period.Period] struct {
 	EffectParameter DataEffect
 }
 
+func (d Data[TPeriod]) IgnoreNoteAndInstrument() bool {
+	return d.What.HasEffect() && d.Effect == 0x14 && d.EffectParameter == 0
+}
+
 // HasNote returns true if there exists a note on the channel
 func (d Data[TPeriod]) HasNote() bool {
 	return d.What.HasNote()

@@ -60,7 +60,6 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, xmVolume.XmVolume, xm
 	v.KeyModulator.Setup(component.KeyModulatorSettings{
 		Attack:          v.doAttack,
 		Release:         v.doRelease,
-		Fadeout:         v.doFadeout,
 		DeferredAttack:  v.doDeferredAttack,
 		DeferredRelease: v.doDeferredRelease,
 	})
@@ -108,12 +107,6 @@ func (v *xmVoice[TPeriod]) doRelease() {
 	v.panEnv.Release()
 	if v.voicer != nil {
 		v.voicer.Release()
-	}
-}
-
-func (v *xmVoice[TPeriod]) doFadeout() {
-	if v.voicer != nil {
-		v.voicer.Fadeout()
 	}
 }
 
@@ -307,7 +300,6 @@ func (v *xmVoice[TPeriod]) Clone(bool) voice.Voice {
 	vv.KeyModulator = v.KeyModulator.Clone(component.KeyModulatorSettings{
 		Attack:          vv.doAttack,
 		Release:         vv.doRelease,
-		Fadeout:         vv.doFadeout,
 		DeferredAttack:  vv.doDeferredAttack,
 		DeferredRelease: vv.doDeferredRelease,
 	})

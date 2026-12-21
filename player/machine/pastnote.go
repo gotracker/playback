@@ -1,10 +1,38 @@
 package machine
 
+import (
+	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/note"
+)
+
+type noteIdentity struct {
+	instrument, sample int
+	key                note.Semitone
+}
+
+func (current noteIdentity) matches(next noteIdentity, check instrument.DuplicateCheck) bool {
+	if current.instrument == 0 || current.instrument != next.instrument {
+		return false
+	}
+
+	switch check {
+	case instrument.DuplicateNote:
+		return current.key == next.key
+	case instrument.DuplicateSample:
+		return current.sample == next.sample
+	case instrument.DuplicateInstrument:
+		return true
+	}
+
+	return false
+}
+
 type pastNoteList struct {
 	first, last *pastNote
 }
 
 type pastNote struct {
+	playing    noteIdentity
 	slot       int
 	pluginSlot uint32
 	owner      *pastNoteList
