@@ -28,6 +28,7 @@ type Memory struct {
 
 	retrigCount     DataEffect
 	activeMacro     DataEffect
+	lastMacroValue  byte
 	retrigNote      bool
 	tremorMem       tremor.Tremor
 	tremorRemaining int
@@ -112,6 +113,8 @@ func (m *Memory) SampleOffset(input DataEffect) DataEffect {
 	return m.sampleOffset.Coalesce(input)
 }
 
+func (m *Memory) MIDIOffset() byte { return byte(m.SampleOffset(0)) }
+
 // PanningSlide gets or sets the most recent non-zero value (or input) for Panning Slide
 func (m *Memory) PanningSlide(input DataEffect) DataEffect {
 	return m.panningSlide.Coalesce(input)
@@ -182,6 +185,7 @@ func (m *Memory) StartOrder0() {
 		m.tremolo.Reset()
 		m.special.Reset()
 		m.activeMacro = 0
+		m.lastMacroValue = 0
 		m.tempo.Reset()
 		m.HighOffset = 0
 		m.globalVolumeSlide.Reset()

@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/gotracker/playback/filter"
@@ -52,10 +53,10 @@ func (e MIDIMacro[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, it
 		return nil
 	}
 
-	return e.apply(ch, m)
+	return e.apply(ch, m, false)
 }
 
-func (e MIDIMacro[TPeriod]) apply(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
+func (e MIDIMacro[TPeriod]) apply(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], smooth bool) error {
 	mem, err := machine.GetChannelMemory[*Memory](m, ch)
 	if err != nil {
 		return err
@@ -67,13 +68,29 @@ func (e MIDIMacro[TPeriod]) apply(ch index.Channel, m machine.Machine[TPeriod, i
 		table, extended = mem.Shared.Macros, mem.Shared.ExtendedFilterRange
 	}
 
-	return table.Apply(m, ch, byte(mem.activeMacro), byte(e), extended)
+	param := byte(e)
+	if table != nil && param < 128 {
+		macro, _, _ := bytes.Cut(table.Parameterized[mem.activeMacro&15][:], []byte{0})
+		if bytes.ContainsAny(macro, "zZ") {
+			if clock, ok := m.(interface{ TicksLeftOnRow() int }); ok && smooth && mem.lastMacroValue != 0 {
+				if left := clock.TicksLeftOnRow(); left > 1 {
+					previous := int(mem.lastMacroValue - 1)
+					param = byte((previous*(left-1) + int(param)) / left)
+				}
+			}
+
+			mem.lastMacroValue = param + 1
+		}
+	}
+
+	return table.Apply(m, ch, byte(mem.activeMacro), param, extended)
 }
 
 type SmoothMIDI[TPeriod period.Period] DataEffect
 
 func (e SmoothMIDI[TPeriod]) String() string    { return fmt.Sprintf("\\%02x", byte(e)) }
 func (e SmoothMIDI[TPeriod]) TraceData() string { return e.String() }
+
 func (e SmoothMIDI[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
-	return MIDIMacro[TPeriod](e).apply(ch, m)
+	return MIDIMacro[TPeriod](e).apply(ch, m, true)
 }

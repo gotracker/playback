@@ -145,10 +145,13 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 		plugin := &convInst[TPeriod]{Inst: &instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			Inst: instrument.Plugin{MIDIChannel: channel}, SampleRate: 8363,
 			Static: instrument.StaticValues[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
-				PC:         pc,
-				PluginSlot: pluginSlot,
-				Volume:     64,
-				Name:       inst.GetName(),
+				PC:          pc,
+				PluginSlot:  pluginSlot,
+				MIDIChannel: channel,
+				MIDIProgram: inst.MidiProgram,
+				MIDIBank:    inst.MidiBank,
+				Volume:      64,
+				Name:        inst.GetName(),
 			},
 		}}
 		for key, mapping := range inst.NoteSampleKeyboard {
@@ -182,6 +185,9 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 				PC:              pc,
 				VoiceFilter:     voiceFilter,
 				PluginSlot:      pluginSlot,
+				MIDIChannel:     inst.MidiChannel,
+				MIDIProgram:     inst.MidiProgram,
+				MIDIBank:        inst.MidiBank,
 				VolumeVariation: min(uint8(inst.RandomVolumeVariation), 100),
 				PanVariation:    min(uint8(inst.RandomPanVariation), 64),
 			},

@@ -104,6 +104,7 @@ func SampleEnd(source any) int {
 	if current, ok := source.(interface{ SampleEnd() int }); ok {
 		return current.SampleEnd()
 	}
+
 	return 0
 }
 

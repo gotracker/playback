@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"testing"
@@ -141,6 +142,7 @@ func TestVST2Channels(t *testing.T) {
 
 		adapter := OpenVST2(host, saved, &filter.SlotMix{})
 		adapter.SendMIDI([3]byte{0x90, 43, 100})
+		adapter.SendSysEx([]byte{0xf0, 0x7d, 1, 0xf7})
 		adapter.SendMIDI([3]byte{0x80, 42, 0})
 		input, output := []mixing.StereoFrame{{1, -0.5}}, make([]mixing.StereoFrame, 1)
 		target := &controlTarget{}
@@ -158,5 +160,74 @@ func TestVST2Channels(t *testing.T) {
 		}
 
 		adapter.Close()
+	}
+}
+
+type midiVST struct {
+	testVST
+	events []MIDIEvent
+}
+
+func (host *midiVST) ResolveVST2(VST2Identity) (func() (VST2Instance, error), bool) {
+	return func() (VST2Instance, error) { return host, nil }, true
+}
+
+func (host *midiVST) MIDIEvents(events []MIDIEvent) error {
+	host.log = append(host.log, "events")
+	if host.failed {
+		return errors.New("event failure")
+	}
+
+	for _, event := range events {
+		event.SysEx = bytes.Clone(event.SysEx)
+		host.events = append(host.events, event)
+	}
+
+	return nil
+}
+
+func (host *midiVST) ProcessMIDI(inputs, outputs [][]float32, frames, rate int, send func(MIDIEvent)) error {
+	host.log = append(host.log, "process")
+	for _, event := range host.events {
+		send(event)
+	}
+
+	return nil
+}
+
+func TestVST2SysEx(t *testing.T) {
+	saved := savedDMO(7)
+	copy(saved.Type[:], "PtsV")
+	source, destination := &midiVST{}, &midiVST{}
+	first := OpenVST2(source, saved, &filter.SlotMix{})
+	second := OpenVST2(destination, saved, &filter.SlotMix{})
+	defer first.Close()
+	defer second.Close()
+	dump := append([]byte{0xf0, 0x7d}, bytes.Repeat([]byte{1, 2, 3}, 512)...)
+	dump = append(dump, 0xf7)
+	want := bytes.Clone(dump)
+	first.SendMIDI([3]byte{0x90, 42, 100})
+	first.SendSysEx(dump)
+	clear(dump)
+	first.SendSysEx([]byte{0xf0, 0x7d})
+	first.SendSysEx([]byte{0xf0, 0xf0, 0, 1, 0xf7})
+	first.SendMIDI([3]byte{0xb0, 1, 12})
+	first.SendMIDI([3]byte{0x80, 42, 0})
+	first.Process(nil, nil, Context{Target: second})
+	clear(source.events[2].SysEx)
+	second.Process(nil, nil, Context{})
+	got := destination.events
+	if !slices.Equal(destination.log, []string{"events", "process"}) || len(got) != 4 || got[0].Short[0] != 0x80 || got[1].Short[0] != 0x90 || !bytes.Equal(got[2].SysEx, want) || got[3].Short[0] != 0xb0 {
+		t.Fatalf("unexpected MIDI routing: %v, %d events",
+			destination.log,
+			len(got))
+	}
+
+	destination.failed = true
+	second.SendSysEx(want)
+	input, output := []mixing.StereoFrame{{1, 2}}, make([]mixing.StereoFrame, 1)
+	second.Process(input, output, Context{})
+	if !second.Bypassed() || output[0] != input[0] || len(destination.log) != 3 {
+		t.Fatal("failed SysEx batch should bypass processing")
 	}
 }

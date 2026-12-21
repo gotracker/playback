@@ -62,6 +62,8 @@ type macroMachine struct {
 	slideMachine[period.Linear]
 	channels [2]Memory
 	changes  [][3]byte
+	messages []string
+	params   []int
 }
 
 func (m *macroMachine) GetChannelMemory(ch index.Channel) (song.ChannelMemory, error) {
@@ -71,6 +73,43 @@ func (m *macroMachine) GetChannelMemory(ch index.Channel) (song.ChannelMemory, e
 func (m *macroMachine) SetChannelITFilter(ch index.Channel, cutoff, resonance uint8, extended bool) error {
 	m.changes = append(m.changes, [3]byte{byte(ch), cutoff, resonance})
 	return nil
+}
+
+func (m *macroMachine) SendChannelMIDI(ch index.Channel, message []byte) error {
+	m.messages = append(m.messages, string(message))
+	return nil
+}
+
+func (m *macroMachine) SetChannelPluginParameter(ch index.Channel, parameter int, value float32) error {
+	m.params = append(m.params, parameter)
+	return nil
+}
+
+func TestITMacroSysEx(t *testing.T) {
+	var player macroMachine
+	var table MacroTable
+	copy(table.Parameterized[0][:], "B001z02zF04110421240007Fzs")
+	copy(table.Parameterized[1][:], "F04110004212010203sF7F07DhF7")
+	copy(table.Fixed[0][:], "F0F00020F0F08140F0F1027FF07D01")
+	copy(table.Fixed[1][:], "F0F1")
+	for _, test := range [][2]byte{
+		{0, 3},
+		{1, 4},
+		{0, 128},
+		{0, 129},
+	} {
+		if err := table.Apply(&player, 1, test[0], test[1], false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := []string{"\xb0\x01\x03", "\xb0\x02\x03", "\xf0\x41\x10\x42\x12\x40\x00\x7f\x03\x3e\xf7", "\xf0\x41\x10\x00\x42\x12\x01\x02\x03\x7a\xf7", "\xf0\x7d\x01\xf7", "\xf0\x7d\x01\xf7"}
+	if !slices.Equal(player.messages, want) || !slices.Equal(player.changes, [][3]byte{{1, 0xa0, 0}}) || !slices.Equal(player.params, []int{1, 130}) {
+		t.Fatalf("messages %q filters %v parameters %v",
+			player.messages,
+			player.changes,
+			player.params)
+	}
 }
 
 func TestITMacroSelection(t *testing.T) {

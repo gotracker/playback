@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -1202,6 +1203,234 @@ func (host *hostedInstrument) Process(inputs, outputs [][]float32, frames, rate 
 	}
 
 	return nil
+}
+
+type hostedMIDISlot struct {
+	hostedInstrument
+	messages []plugin.MIDIEvent
+}
+
+func (slot *hostedMIDISlot) MIDIEvents(events []plugin.MIDIEvent) error {
+	for _, event := range events {
+		event.SysEx = slices.Clone(event.SysEx)
+		slot.messages = append(slot.messages, event)
+	}
+
+	return nil
+}
+
+func (slot *hostedMIDISlot) ProcessMIDI(inputs, outputs [][]float32, frames, rate int, send func(plugin.MIDIEvent)) error {
+	for _, message := range slot.messages {
+		if message.SysEx != nil {
+			send(message)
+		}
+	}
+
+	return nil
+}
+
+type hostedMIDIRack [2]hostedMIDISlot
+
+func (rack *hostedMIDIRack) ResolveVST2(id plugin.VST2Identity) (func() (plugin.VST2Instance, error), bool) {
+	return func() (plugin.VST2Instance, error) {
+		return &rack[id.Shell], nil
+	}, id.Shell < 2
+}
+
+func TestITHostedSysEx(t *testing.T) {
+	for _, channelFirst := range []bool{false, true} {
+		data := echoSong(false)
+		data.ChannelPlugins = nil
+		if channelFirst {
+			data.ChannelPlugins = []uint32{1}
+		}
+
+		for number := range 2 {
+			saved := &filter.SavedPlugin{Shell: uint32(number)}
+			copy(saved.Type[:], "PtsV")
+			data.FilterPlugins[number] = filter.Info{Saved: saved, Slot: filter.SlotMix{Output: 0x81}}
+		}
+
+		data.Instruments[0].Inst = instrument.Plugin{MIDIChannel: 3}
+		data.Instruments[0].Static.PluginSlot = 2
+		data.Instruments[0].Static.MIDIProgram = 7
+		data.Instruments[0].Static.MIDIBank = 132
+		table := &channel.MacroTable{}
+		copy(table.Parameterized[0][:], "Bc01zF07D0cpabhz")
+		data.ChannelSettings[0].Memory.Shared.Macros = table
+		row := data.Patterns[0][0].(layout.Row[period.Linear])
+		row[1] = channel.Data[period.Linear]{}
+		row[0].What |= itfile.ChannelDataFlagCommand
+		row[0].Effect, row[0].EffectParameter = 'Z'-'@', 37
+		var rack hostedMIDIRack
+		player, err := machine.NewMachine(data, settings.UserSettings{VST2Host: &rack})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Tick(pullOutput(8000)); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.(interface{ Close() error }).Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		first, second := rack[0].messages, rack[1].messages
+		want := []byte{0xf0, 0x7d, 2, 6, 1, 3, 0, 37, 0xf7}
+		if channelFirst {
+			if len(first) != 2 || first[0].Short != [3]byte{0xb2, 1, 37} || !slices.Equal(first[1].SysEx, want) || len(second) != 2 {
+				t.Fatalf("channel route: %v, %v",
+					first,
+					second)
+			}
+		} else if len(first) != 0 || len(second) != 3 {
+			t.Fatalf("instrument route: %v, %v",
+				first,
+				second)
+		}
+
+		if second[0].Short[0] != 0x92 || !slices.Equal(second[len(second)-1].SysEx, want) {
+			t.Fatalf("instrument note or SysEx lost: %v",
+				second)
+		}
+	}
+}
+
+type hostedMIDIDevice struct {
+	hostedMIDIRack
+	approved bool
+	opened   int
+	closed   int
+	output   []plugin.MIDIEvent
+}
+
+func (device *hostedMIDIDevice) ResolveMIDI(config plugin.MIDIConfig) (func() (plugin.MIDIEndpoint, error), bool) {
+	return func() (plugin.MIDIEndpoint, error) {
+		device.opened++
+		return device, nil
+	}, device.approved && config.Output.ID == 4
+}
+
+func (device *hostedMIDIDevice) ProcessMIDI(events []plugin.MIDIEvent, frames, rate int, send func(plugin.MIDIEvent)) error {
+	for _, event := range events {
+		event.SysEx = slices.Clone(event.SysEx)
+		device.output = append(device.output, event)
+	}
+
+	send(plugin.MIDIEvent{SysEx: []byte{0xf0, 0x7d, 42, 0xf7}})
+	return nil
+}
+
+func (device *hostedMIDIDevice) Close() error {
+	device.closed++
+	return nil
+}
+
+func TestITMIDIDeviceSysEx(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		data := echoSong(false)
+		device := &filter.SavedPlugin{Data: []byte("fEvN")}
+		copy(device.Type[:], "PtsV")
+		copy(device.Unique[:], "DIMM")
+		const parameter = "F07Dh0cz"
+		for _, value := range []uint32{2, 1, 0, 2, 0, 4, 0, 0x24, 1, uint32(len(parameter))} {
+			device.Data = binary.LittleEndian.AppendUint32(device.Data, value)
+		}
+
+		device.Data = append(device.Data, parameter...)
+		receiver := &filter.SavedPlugin{Shell: 1}
+		copy(receiver.Type[:], "PtsV")
+		data.FilterPlugins[0] = filter.Info{Saved: device, Slot: filter.SlotMix{Output: 0x81}}
+		data.FilterPlugins[1] = filter.Info{Saved: receiver}
+		data.Instruments[1].Static.MIDIChannel = 5
+		table := &channel.MacroTable{}
+		copy(table.Parameterized[0][:], "F0F081zF07D00zF7")
+		data.ChannelSettings[1].Memory.Shared.Macros = table
+		cell := &data.Patterns[0][0].(layout.Row[period.Linear])[1]
+		cell.What |= itfile.ChannelDataFlagCommand
+		cell.Effect, cell.EffectParameter = 'Z'-'@', 55
+		host := &hostedMIDIDevice{approved: approved}
+		var missing []filter.PluginID
+		player, err := machine.NewMachine(data, settings.UserSettings{VST2Host: host, MissingPlugin: func(id filter.PluginID) { missing = append(missing, id) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Tick(pullOutput(8000)); err != nil {
+			t.Fatal(err)
+		}
+
+		closer := player.(interface{ Close() error })
+		closer.Close()
+		closer.Close()
+		input := host.hostedMIDIRack[1].messages
+		if !approved {
+			if len(missing) != 1 || missing[0] != device.PluginID || host.opened != 0 || host.closed != 0 || len(input)+len(host.output) != 0 {
+				t.Fatal("unapproved MIDI device was not isolated")
+			}
+
+			continue
+		}
+
+		if len(missing) != 0 || host.opened != 1 || host.closed != 1 || len(host.output) != 2 || !slices.Equal(host.output[0].SysEx, []byte{0xf0, 0x7d, 1, 4, 55, 0xf7}) || !slices.Equal(host.output[1].SysEx, []byte{0xf0, 0x7d, 0, 55, 0xf7}) {
+			t.Fatalf("unexpected device output: %v, missing %v",
+				host.output,
+				missing)
+		}
+
+		if len(input) != 1 || !slices.Equal(input[0].SysEx, []byte{0xf0, 0x7d, 42, 0xf7}) {
+			t.Fatalf("unexpected device input: %v",
+				input)
+		}
+	}
+}
+
+func TestITSmoothSysEx(t *testing.T) {
+	data := (itWorkload{channels: 1, speed: 3, noteRows: 64}).song()
+	data.ChannelPlugins = []uint32{1}
+	saved := &filter.SavedPlugin{}
+	copy(saved.Type[:], "PtsV")
+	data.FilterPlugins = map[int]filter.Info{0: {Saved: saved}}
+	table := &channel.MacroTable{}
+	copy(table.Parameterized[0][:], "F04110421201zzs")
+	data.ChannelSettings[0].Memory.Shared.Macros = table
+	for index, command := range []channel.Command{'Z' - '@', 28, 28} {
+		cell := &data.Patterns[0][index].(layout.Row[period.Linear])[0]
+		cell.What |= itfile.ChannelDataFlagCommand
+		cell.Effect, cell.EffectParameter = command, []channel.DataEffect{0, 100, 0}[index]
+	}
+
+	var rack hostedMIDIRack
+	player, err := machine.NewMachine(data, settings.UserSettings{VST2Host: &rack})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer player.(interface{ Close() error }).Close()
+	out := pullOutput(8000)
+	for range 9 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	values := []byte{0, 33, 66, 100, 66, 33, 0}
+	checksums := []byte{127, 61, 123, 55, 123, 61, 127}
+	if len(rack[0].messages) != len(values) {
+		t.Fatalf("expected one Zxx and six smooth events, got %v",
+			rack[0].messages)
+	}
+
+	for index, param := range values {
+		want := []byte{0xf0, 0x41, 0x10, 0x42, 0x12, 1, param, param, checksums[index], 0xf7}
+		if !slices.Equal(rack[0].messages[index].SysEx, want) {
+			t.Fatalf("event %d: %x, want %x",
+				index,
+				rack[0].messages[index].SysEx,
+				want)
+		}
+	}
 }
 
 func TestITHostedInstrument(t *testing.T) {

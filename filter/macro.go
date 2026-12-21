@@ -1,6 +1,9 @@
 package filter
 
-import "github.com/gotracker/playback/index"
+import (
+	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/internal/midi"
+)
 
 type MacroTable struct {
 	Parameterized [16][32]byte
@@ -8,19 +11,12 @@ type MacroTable struct {
 }
 
 func (table *MacroTable) Apply(player any, ch index.Channel, active, param byte, extended bool) error {
-	target, ok := player.(interface {
-		SetChannelITFilter(index.Channel, uint8, uint8, bool) error
-	})
-	if !ok {
-		return nil
-	}
-
 	if table == nil {
 		switch {
 		case param < 0x80 && active == 0:
-			return target.SetChannelITFilter(ch, 0x80|param, 0, extended)
+			return internalMacro(player, ch, 0xf0, 0, param, extended)
 		case param >= 0x80 && param < 0x90:
-			return target.SetChannelITFilter(ch, 0, 0x80|(param-0x80)*8, extended)
+			return internalMacro(player, ch, 0xf0, 1, (param-0x80)*8, extended)
 		}
 
 		return nil
@@ -31,54 +27,73 @@ func (table *MacroTable) Apply(player any, ch index.Channel, active, param byte,
 		macro = &table.Fixed[param-0x80]
 	}
 
-	var message uint32
-	var digits int
-	for _, token := range macro {
-		switch {
-		case token == 0:
-			return nil
-		case token == ' ' || token == '\t':
-			continue
-		case token == 'z' || token == 'Z':
-			message = message<<8 | uint32(param)
-			digits += 2
-		case token >= '0' && token <= '9':
-			message = message<<4 | uint32(token-'0')
-			digits++
-		case token >= 'A' && token <= 'F':
-			message = message<<4 | uint32(token-'A'+10)
-			digits++
-		default:
-			digits = 0
-			continue
+	values, _ := player.(interface {
+		MIDIMacroValue(index.Channel, byte) byte
+	})
+	target, _ := player.(interface {
+		SendChannelMIDI(index.Channel, []byte) error
+	})
+	data := midi.Expand(macro[:], param, func(token byte) byte {
+		if token == 'h' {
+			return byte(ch) & 127
 		}
 
-		if digits < 8 || digits%2 != 0 || message>>16 != 0xf0f0 || uint8(message) > 127 {
-			continue
+		if values != nil {
+			return values.MIDIMacroValue(ch, token)
 		}
 
-		var cutoff, resonance uint8
-		switch uint8(message >> 8) {
-		case 0:
-			cutoff = 0x80 | uint8(message)
-		case 1:
-			resonance = 0x80 | uint8(message)
-		case 2:
-			if mode, ok := target.(interface {
-				SetChannelITFilterMode(index.Channel, bool, bool) error
-			}); ok && uint8(message) < 0x20 {
-				if err := mode.SetChannelITFilterMode(ch, message&0x10 != 0, extended); err != nil {
-					return err
-				}
+		return 0
+	})
+	return midi.Messages(data, func(message []byte) error {
+		if midi.Internal(message) {
+			return internalMacro(player, ch, message[1], message[2], message[3], extended)
+		}
+
+		if target != nil {
+			return target.SendChannelMIDI(ch, message)
+		}
+
+		return nil
+	})
+}
+
+func internalMacro(player any, ch index.Channel, device, code, value byte, extended bool) error {
+	if value >= 128 {
+		return nil
+	}
+
+	if device == 0xf1 || code >= 128 {
+		if target, ok := player.(interface {
+			SetChannelPluginParameter(index.Channel, int, float32) error
+		}); ok {
+			parameter := int(code & 127)
+			if device == 0xf1 {
+				parameter = 128 + int(code)
 			}
 
-			continue
-		default:
-			continue
+			return target.SetChannelPluginParameter(ch, parameter, float32(value)/127)
 		}
 
-		if err := target.SetChannelITFilter(ch, cutoff, resonance, extended); err != nil {
-			return err
+		return nil
+	}
+
+	target, ok := player.(interface {
+		SetChannelITFilter(index.Channel, uint8, uint8, bool) error
+	})
+	if !ok {
+		return nil
+	}
+
+	switch code {
+	case 0:
+		return target.SetChannelITFilter(ch, 0x80|value, 0, extended)
+	case 1:
+		return target.SetChannelITFilter(ch, 0, 0x80|value, extended)
+	case 2:
+		if mode, ok := player.(interface {
+			SetChannelITFilterMode(index.Channel, bool, bool) error
+		}); ok && value < 0x20 {
+			return mode.SetChannelITFilterMode(ch, value&0x10 != 0, extended)
 		}
 	}
 

@@ -60,6 +60,9 @@ type StaticValues[TPeriod types.Period, TMixingVolume, TVolume types.Volume, TPa
 	VoiceFilter        filter.Info
 	PluginFilter       filter.Info
 	PluginSlot         uint32
+	MIDIChannel        uint8
+	MIDIProgram        uint8
+	MIDIBank           uint16
 	Resampler          *sampling.Resampler
 }
 

@@ -82,13 +82,21 @@ IT retains unavailable plugin records and their original one-based assignments. 
 
 For VST2, supply a `plugin.VST2Host` in `UserSettings.VST2Host`. `ResolveVST2` receives the plugin ID pair, shell child and decoded library name. The host must explicitly approve the identity and return an instance factory. Playback never loads a binary from a song string. It restores the saved state, delivers events before processing and bypasses an instance on failure. When finished, call `Close()` on the player through `io.Closer` to release hosted instances. Closing twice is safe.
 
+### MIDI and SysEx
+
+IT MIDI macros can mix short messages and System Exclusive (SysEx) messages. Playback expands macro variables, calculates Roland checksums (`s`), and adds a missing final `F7`. For example, `F07Dz` with `Z25` sends `F0 7D 25 F7`. Smooth macros update the parameter and checksum each tick. Macros use the channel's assigned slot first, then the instrument's slot. OpenMPT's `F0 F0` and `F0 F1` commands stay internal.
+
+For bidirectional SysEx, implement `plugin.VST2MIDI` on the approved `plugin.VST2Instance`. Playback calls `MIDIEvents` before `ProcessMIDI` instead of the short-only `Events` and `Process` methods. A `plugin.MIDIEvent` carries either a complete `SysEx` byte slice, including `F0` and `F7`, or a `Short` message with zero padding. Use the processing callback to return events to the next routed slot. Event batches and their payloads are borrowed for the call; copy anything you retain. Existing short-only hosts still receive short events and skip SysEx without truncating it.
+
+OpenMPT MIDI Input Output slots (`VstP` / `MMID`) support saved initialization dumps and parameter macros. Internal output needs no device. For external ports, implement `plugin.MIDIHost` on the object supplied as `UserSettings.VST2Host`. `ResolveMIDI` receives the saved port IDs, names, timing settings and initial dump. Approve only trusted routes and return a factory for a `plugin.MIDIEndpoint`. Its `ProcessMIDI` receives outgoing events and can return incoming messages through the callback. Playback never opens hardware itself. Missing or denied endpoints use the missing-slot behavior above. Closing the player releases the endpoint.
+
 ## Bugs
 
 ### Known bugs and limitations
 
 | Tags | Notes |
 |------|-------|
-| `it` | VST2 needs an approved host adapter. Plugin MIDI support covers short three-byte events, not SysEx. Other unsupported plugins use the missing-slot behavior above. |
+| `it` | External MIDI clock, transport synchronization and hardware note cleanup are not implemented by Playback. The endpoint must handle device-specific timing and silence active notes on close. |
 
 ### Unknown bugs
 

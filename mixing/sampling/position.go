@@ -32,6 +32,8 @@ func (p Pos) WithIncrement(step Increment) Pos {
 	return p
 }
 
+func (p Pos) IsReverse() bool { return p.reverse }
+
 func (p *Pos) SetReverse(reverse bool) {
 	p.reverse = reverse
 	p.lowHold = 0

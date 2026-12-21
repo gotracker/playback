@@ -64,7 +64,9 @@ func (rack *echoSlots) setup(data any, missing func(filter.PluginID), host plugi
 		}
 
 		processor := plugin.NewBuiltin(info.Saved)
-		if processor == nil && host != nil {
+		if plugin.IsMIDIIO(info.Saved) {
+			processor = plugin.OpenMIDI(host, info.Saved)
+		} else if processor == nil && host != nil {
 			if hosted := plugin.OpenVST2(host, info.Saved, &info.Slot); hosted != nil {
 				processor = hosted
 			}
@@ -97,7 +99,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Clos
 			continue
 		}
 
-		if hosted, ok := slot.processor.(*plugin.VST2); ok {
+		if hosted, ok := slot.processor.(interface{ Close() error }); ok {
 			result = errors.Join(result, hosted.Close())
 			slot.mix.Flags |= 2
 		}
@@ -127,6 +129,72 @@ func (processor *echoSlot) SendMIDI(message [3]byte) {
 	if receiver, ok := processor.processor.(interface{ SendMIDI([3]byte) }); ok {
 		receiver.SendMIDI(message)
 	}
+}
+
+func (processor *echoSlot) SendSysEx(message []byte) {
+	if receiver, ok := processor.processor.(plugin.SysExTarget); ok && processor.mix.Flags&2 == 0 {
+		receiver.SendSysEx(message)
+	}
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) macroSlot(ch index.Channel) *echoSlot {
+	if int(ch) < 0 || int(ch) >= len(m.channels) {
+		return nil
+	}
+
+	var number uint32
+	if int(ch) < len(m.echoes.channels) {
+		number = m.echoes.channels[ch]
+	}
+
+	if number == 0 || number > 250 {
+		if inst := m.channels[ch].target.Inst; inst != nil {
+			number = inst.Static.PluginSlot
+		}
+	}
+
+	if number == 0 || number >= uint32(len(m.echoes.slots)) {
+		return nil
+	}
+
+	return m.echoes.slots[number]
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SendChannelMIDI(ch index.Channel, message []byte) error {
+	slot := m.macroSlot(ch)
+	if slot == nil || len(message) == 0 {
+		return nil
+	}
+
+	if message[0] == 0xf0 {
+		slot.SendSysEx(message)
+	} else if len(message) <= 3 {
+		var short [3]byte
+		copy(short[:], message)
+		slot.SendMIDI(short)
+	}
+
+	return nil
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelPluginParameter(ch index.Channel, parameter int, value float32) error {
+	if slot := m.macroSlot(ch); slot != nil {
+		if device, ok := slot.processor.(interface {
+			SetMIDIParameter(int, float32, func(byte) byte) bool
+		}); ok {
+			if slot.mix.Flags&2 == 0 {
+				device.SetMIDIParameter(parameter, value, func(token byte) byte {
+					return m.MIDIMacroValue(ch, token)
+				})
+			}
+
+			return nil
+		}
+
+		slot.SetParameter(parameter, value)
+	}
+
+	return nil
 }
 
 func (processor *echoSlot) SetParameter(parameter int, value float32) bool {
@@ -415,7 +483,10 @@ func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequenc
 
 		path.processed = path.processed[:samples]
 		path.processor.Process(path.bus.Frames, path.processed, path.context)
-		if hosted, ok := path.processor.(*plugin.VST2); ok {
+		if hosted, ok := path.processor.(interface {
+			Bypassed() bool
+			HasOutput() bool
+		}); ok {
 			if hosted.Bypassed() {
 				slot.Flags |= 2
 			} else if !hosted.HasOutput() {

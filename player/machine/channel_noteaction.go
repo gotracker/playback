@@ -3,9 +3,91 @@ package machine
 import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/voice"
 )
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) MIDIMacroValue(ch index.Channel, token byte) byte {
+	if int(ch) < 0 || int(ch) >= len(m.channels) {
+		return 0
+	}
+
+	current := &m.channels[ch]
+	inst := current.target.Inst
+	switch token {
+	case 'h':
+		return byte(ch) & 127
+	case 'c':
+		if inst == nil {
+			return 0
+		}
+
+		number := inst.Static.MIDIChannel
+		if payload, ok := inst.GetData().(instrument.Plugin); ok {
+			number = payload.MIDIChannel
+		}
+
+		if number >= 1 && number <= 16 {
+			return number - 1
+		}
+
+		return byte(ch) & 15
+	case 'n':
+		return min(byte(current.prev.Semitone), 127)
+	case 'p':
+		if inst != nil && inst.Static.MIDIProgram != 0 {
+			return (inst.Static.MIDIProgram - 1) & 127
+		}
+
+	case 'a', 'b':
+		if inst != nil && inst.Static.MIDIBank != 0 {
+			bank := inst.Static.MIDIBank - 1
+			if token == 'a' {
+				bank >>= 7
+			}
+
+			return byte(bank) & 127
+		}
+
+	case 'o':
+		if source, ok := current.memory.(interface{ MIDIOffset() byte }); ok {
+			return source.MIDIOffset()
+		}
+
+	case 'm':
+		if source, ok := current.cv.(interface{ GetPos() (sampling.Pos, error) }); ok {
+			if pos, err := source.GetPos(); err == nil && pos.IsReverse() {
+				return 1
+			}
+		}
+
+	case 'v', 'u':
+		level, _ := m.GetChannelVolume(ch)
+		gain := level.ToVolume()
+		if token == 'u' {
+			if source, ok := current.cv.(interface{ GetFinalVolume() volume.Volume }); ok {
+				gain = source.GetFinalVolume()
+			}
+		}
+
+		return byte(min(max(gain*m.gv.ToVolume()*128, 1), 127))
+	case 'x', 'y':
+		pan, _ := m.GetChannelPan(ch)
+		pos := pan.ToPosition()
+		if token == 'y' {
+			if source, ok := current.cv.(interface{ GetFinalPan() panning.Position }); ok {
+				pos = source.GetFinalPan()
+			}
+		}
+
+		return byte(min(max(panning.FromStereoPosition(pos, 0, 255)+0.5, 0), 255)) >> 1
+	}
+
+	return 0
+}
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) releasePlugin(rack *echoSlots) {
 	if c.pluginOff[0] != 0 {
@@ -68,15 +150,11 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	case note.ActionRetrigger:
 		c.cv.Release()
 		if inst := c.target.Inst; inst != nil {
-			if payload, plugin := inst.GetData().(instrument.Plugin); plugin {
+			if _, plugin := inst.GetData().(instrument.Plugin); plugin {
 				c.cv.Stop()
 				c.pluginSlot = m.echoes.route(int(ch), inst.Static.PluginSlot)
 				if c.pluginSlot != 0 {
-					midi := byte(ch) & 15
-					if payload.MIDIChannel >= 1 && payload.MIDIChannel <= 16 {
-						midi = payload.MIDIChannel - 1
-					}
-
+					midi := m.MIDIMacroValue(ch, 'c')
 					key := min(byte(c.prev.Semitone), 127)
 					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, 127})
 					c.pluginOff = [3]byte{0x80 | midi, key, 0}

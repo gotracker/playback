@@ -35,11 +35,41 @@ type VST2Instance interface {
 	Close() error
 }
 
+type MIDIEvent struct {
+	Short [3]byte
+	SysEx []byte
+}
+
+type SysExTarget interface {
+	SendSysEx(message []byte)
+}
+
+func (event MIDIEvent) forward(target Target) {
+	if target == nil {
+		return
+	}
+
+	if event.SysEx == nil {
+		if event.Short[0] != 0xf0 {
+			target.SendMIDI(event.Short)
+		}
+	} else if receiver, ok := target.(SysExTarget); ok && validSysEx(event.SysEx) {
+		receiver.SendSysEx(event.SysEx)
+	}
+}
+
+type VST2MIDI interface {
+	MIDIEvents(events []MIDIEvent) error
+	ProcessMIDI(inputs, outputs [][]float32, frames, rate int, send func(MIDIEvent)) error
+}
+
 type VST2 struct {
 	instance      VST2Instance
 	info          VST2Info
 	input, output [][]float32
 	messages      [][3]byte
+	midi          VST2MIDI
+	events        []MIDIEvent
 	failed        bool
 }
 
@@ -89,6 +119,7 @@ func OpenVST2(host VST2Host, saved *filter.SavedPlugin, mix *filter.SlotMix) *VS
 	}
 
 	adapter := &VST2{instance: instance, info: info, input: make([][]float32, info.Inputs), output: make([][]float32, info.Outputs)}
+	adapter.midi, _ = instance.(VST2MIDI)
 	if bytes.HasPrefix(saved.Data, []byte("fEvN")) {
 		bank := saved.Program >= 0 && int(saved.Program) < info.Programs
 		err = instance.SetChunk(bytes.Clone(saved.Data[4:]), bank)
@@ -124,6 +155,7 @@ func (adapter *VST2) Close() error {
 
 	instance := adapter.instance
 	adapter.instance, adapter.failed, adapter.messages = nil, true, nil
+	adapter.midi, adapter.events = nil, nil
 	return instance.Close()
 }
 
@@ -141,7 +173,17 @@ func (adapter *VST2) SetParameter(index int, value float32) bool {
 }
 
 func (adapter *VST2) SendMIDI(message [3]byte) {
-	if adapter.failed {
+	if adapter.failed || message[0] == 0xf0 {
+		return
+	}
+
+	if adapter.midi != nil {
+		adapter.events = append(adapter.events, MIDIEvent{Short: message})
+		if message[0]&0xf0 == 0x80 {
+			copy(adapter.events[1:], adapter.events)
+			adapter.events[0] = MIDIEvent{Short: message}
+		}
+
 		return
 	}
 
@@ -149,6 +191,26 @@ func (adapter *VST2) SendMIDI(message [3]byte) {
 	if message[0]&0xf0 == 0x80 {
 		copy(adapter.messages[1:], adapter.messages)
 		adapter.messages[0] = message
+	}
+}
+
+func validSysEx(message []byte) bool {
+	if len(message) < 2 || message[0] != 0xf0 || message[len(message)-1] != 0xf7 {
+		return false
+	}
+
+	for _, value := range message[1 : len(message)-1] {
+		if value >= 0x80 {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (adapter *VST2) SendSysEx(message []byte) {
+	if !adapter.failed && adapter.midi != nil && validSysEx(message) {
+		adapter.events = append(adapter.events, MIDIEvent{SysEx: bytes.Clone(message)})
 	}
 }
 
@@ -166,7 +228,11 @@ func prepareChannels(channels [][]float32, frames int) {
 }
 
 func (adapter *VST2) Process(input, output []mixing.StereoFrame, context Context) {
-	if !adapter.failed && len(adapter.messages) > 0 {
+	if !adapter.failed && len(adapter.events) > 0 {
+		adapter.failed = adapter.midi.MIDIEvents(adapter.events) != nil
+		clear(adapter.events)
+		adapter.events = adapter.events[:0]
+	} else if !adapter.failed && len(adapter.messages) > 0 {
 		adapter.failed = adapter.instance.Events(adapter.messages) != nil
 		adapter.messages = adapter.messages[:0]
 	}
@@ -188,13 +254,18 @@ func (adapter *VST2) Process(input, output []mixing.StereoFrame, context Context
 		}
 	}
 
-	send := func(message [3]byte) {
-		if context.Target != nil {
-			context.Target.SendMIDI(message)
-		}
+	var err error
+	if adapter.midi != nil {
+		err = adapter.midi.ProcessMIDI(adapter.input, adapter.output, len(input), context.Rate, func(event MIDIEvent) {
+			event.forward(context.Target)
+		})
+	} else {
+		err = adapter.instance.Process(adapter.input, adapter.output, len(input), context.Rate, func(message [3]byte) {
+			MIDIEvent{Short: message}.forward(context.Target)
+		})
 	}
 
-	if err := adapter.instance.Process(adapter.input, adapter.output, len(input), context.Rate, send); err != nil {
+	if err != nil {
 		adapter.failed = true
 		copy(output, input)
 		return
