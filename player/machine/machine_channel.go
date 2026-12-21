@@ -870,6 +870,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		traceChannelValueChangeWithComment(m, ch, "active", !c.volumeGated, on, "SetChannelVolumeActive")
 		c.volumeGated = !on
+		if hardware, ok := c.cv.(interface{ SetOPL2VolumeGated(bool) }); ok {
+			hardware.SetOPL2VolumeGated(c.volumeGated)
+		}
+
 		return nil
 	})
 }

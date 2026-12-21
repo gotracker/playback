@@ -78,6 +78,7 @@ func (c *Channel[TPeriod]) BeginNote() {
 func (c *Channel[TPeriod]) CancelSampleEnd() {
 	c.endAfter = 0
 	c.tail.offsetFrames = 0
+	c.tail.offsetPending = false
 	c.tail.offset = volume.Matrix{}
 }
 

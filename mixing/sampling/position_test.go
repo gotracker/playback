@@ -54,11 +54,14 @@ func TestPingPongTurns(t *testing.T) {
 		want []float32
 	}{
 		{true, 6, 1, []float32{2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3}},
-		{false, 6, 1, []float32{2, 3, 4, 5, 5, 4, 3, 2, 3, 4, 5, 5, 4, 3}},
+		{false, 6, 1, []float32{2, 3, 4, 5, 5, 4, 3, 2, 2, 3, 4, 5, 5, 4}},
+		{true, 6, 3, []float32{2, 5, 2, 5, 2, 5}},
+		{true, 6, 7, []float32{2, 3, 4, 5, 4, 3, 2, 3}},
+		{false, 6, 17, []float32{2, 3, 4, 5, 5, 4, 3, 2, 2, 3}},
 		{true, 5, 1, []float32{2, 3, 4, 3, 2, 2, 3, 4, 3, 2, 2}},
 		{false, 4, 1, []float32{2, 3, 3, 2, 2, 3, 3, 2, 2}},
 		{true, 6, 1.25, []float32{2, 3.25, 4.5, 5.75, 3, 2.25, 3.5, 4.75, 4, 2.75, 2.5}},
-		{false, 6, 1.25, []float32{2, 3.25, 4.5, 5.75, 4, 2.75, 2.5, 3.75, 5, 4.75, 3.5, 2.25, 3}},
+		{false, 6, 1.25, []float32{2, 3.25, 4.5, 5.75, 4, 2.75, 2, 2.75, 4, 5.25, 4.5, 3.25, 2}},
 	} {
 		pos := Pos{Pos: 2}
 		for frame, want := range test.want {
@@ -75,6 +78,37 @@ func TestPingPongTurns(t *testing.T) {
 
 			pos.Add(test.step)
 		}
+	}
+}
+
+func TestPingPongOvershootPhase(t *testing.T) {
+	pos := Pos{Pos: 2}
+	pos.SetPingPong(2, 6, true)
+	pos.Advance(NewIncrement(19) + 1)
+	if pos.Pos != 3 || pos.Phase() != 1 || pos.reverse {
+		t.Errorf("forward overshoot: %+v",
+			pos)
+	}
+
+	pos.Advance(NewIncrement(15))
+	if pos.Pos != 3 || pos.Phase() != 0xffffffff || !pos.reverse {
+		t.Errorf("backward overshoot: %+v",
+			pos)
+	}
+
+	pos.Advance(NewIncrement(14))
+	if pos.Pos != 2 || pos.Phase() != 1 || pos.reverse {
+		t.Errorf("low overshoot: %+v",
+			pos)
+	}
+
+	pos = Pos{Pos: 2}
+	pos.SetPingPong(2, 6, false)
+	pos.Advance(NewIncrement(23) + 1)
+	pos.Advance(NewIncrement(1))
+	if pos.Pos != 2 || pos.Phase() != 1 || pos.reverse {
+		t.Errorf("lost phase at repeated low endpoint: %+v",
+			pos)
 	}
 }
 

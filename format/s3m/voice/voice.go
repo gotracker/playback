@@ -37,6 +37,7 @@ type s3mVoice struct {
 	component.FreqModulator[period.Amiga]
 	component.PanModulator[s3mPanning.Panning]
 	opl2               component.OPL2Registers
+	opl2VolumeGated    bool
 	vol0Opt            component.Vol0Optimization
 	voiceFilter        filter.Filter
 	cubicInterpolation bool
@@ -291,6 +292,10 @@ func (v s3mVoice) IsDone() bool {
 	return v.vol0Opt.IsDone()
 }
 
+func (v *s3mVoice) SetOPL2VolumeGated(gated bool) {
+	v.opl2VolumeGated = gated
+}
+
 func (v *s3mVoice) Tick() error {
 	// has to be after the mod/env updates
 	v.KeyModulator.DeferredUpdate()
@@ -300,7 +305,13 @@ func (v *s3mVoice) Tick() error {
 		if err != nil {
 			return err
 		}
-		o.Advance(v.GetFinalVolume(), fp)
+
+		gain := v.GetFinalVolume()
+		if v.opl2VolumeGated {
+			gain = 0
+		}
+
+		o.Advance(gain, fp)
 	}
 
 	v.KeyModulator.Advance()
@@ -325,6 +336,7 @@ func (v *s3mVoice) Clone(bool) voice.Voice {
 		FreqModulator:      v.FreqModulator.Clone(),
 		PanModulator:       v.PanModulator.Clone(),
 		opl2:               v.opl2.Clone(),
+		opl2VolumeGated:    v.opl2VolumeGated,
 		vol0Opt:            v.vol0Opt.Clone(),
 	}
 

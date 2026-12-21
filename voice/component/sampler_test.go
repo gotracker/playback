@@ -514,7 +514,7 @@ func TestLivePingPongCursor(t *testing.T) {
 		want []volume.Volume
 	}{
 		{loop.ModeITPingPong, []volume.Volume{2, 3.25, 4.5, 4.25, 3, 2.25, 3.5, 4.75, 4, 2.75, 2.5, 3.75}},
-		{loop.ModePingPong, []volume.Volume{2, 3.25, 4.5, 5, 4, 2.75, 2.5, 3.75, 5, 4.75, 3.5, 2.25}},
+		{loop.ModePingPong, []volume.Volume{2, 3.25, 4.5, 5, 4, 2.75, 2, 2.75, 4, 5, 4.5, 3.25}},
 	} {
 		active := loop.NewLoop(test.mode, loop.Settings{Begin: 2, End: 6})
 		for _, size := range []int{1, 3, 5, 12} {

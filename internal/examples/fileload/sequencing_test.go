@@ -657,6 +657,27 @@ func TestS3MFMPreamp(t *testing.T) {
 	}
 }
 
+func TestS3MFMTremor(t *testing.T) {
+	tremor := fmSequence(sequenceCell{inst: 1, command: 'I' - '@', param: 0x11}, sequenceCell{})
+	control := fmSequence(sequenceCell{inst: 1}, sequenceCell{volume: 1}, sequenceCell{volume: 64}, sequenceCell{})
+	control.InitialTempo = 2
+	control.Patterns[0][1].(s3mLayout.Row)[0].Volume = 0
+	want := renderSequence(t, control, 8)
+	got := renderSequence(t, tremor, 8)
+	if fmEnergy(want[1]) == 0 || fmEnergy(want[3]) >= fmEnergy(want[1])/100 || fmEnergy(want[5]) == 0 {
+		t.Fatal("expected an audible FM note, attenuation and recovery")
+	}
+
+	for tick := range want {
+		if !slices.Equal(got[tick], want[tick]) {
+			t.Fatalf("tick %d: I11 energy %g, explicit volume energy %g",
+				tick,
+				fmEnergy(got[tick]),
+				fmEnergy(want[tick]))
+		}
+	}
+}
+
 func TestS3MFMMute(t *testing.T) {
 	var user settings.UserSettings
 	user.Reset()

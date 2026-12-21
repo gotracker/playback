@@ -21,11 +21,13 @@ type Pos struct {
 	turnEnd   int
 	itTurn    bool
 	reverse   bool
+	lowHold   uint32
 }
 
 func (p *Pos) SetPingPong(begin, end int, it bool) {
 	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn {
 		p.turnStart, p.turnEnd, p.itTurn, p.reverse = begin, end, it, false
+		p.lowHold = 0
 	}
 }
 
@@ -53,35 +55,54 @@ func (p *Pos) Add(amt float32) {
 }
 
 func (p *Pos) Advance(amt Increment) {
+	frames, fraction := int(amt>>32), int64(uint32(amt))
 	if p.reverse {
-		amt = -amt
+		frames, fraction = -frames, -fraction
 	}
 
-	phase := Increment(p.Phase()) + amt
-	p.Pos += int(phase >> 32)
+	phase := int64(p.Phase()) + fraction - int64(p.lowHold)
+	p.lowHold = 0
+	p.Pos += frames + int(phase>>32)
 	p.SetPhase(uint32(phase))
-	if p.turnEnd <= p.turnStart {
+	if p.turnEnd <= p.turnStart || p.Pos < p.turnEnd && (p.Pos >= p.turnStart || !p.reverse && amt >= 0) {
 		return
 	}
 
-	if p.Pos >= p.turnEnd {
-		p.reverse = true
-		last := p.turnEnd - 1
-		if p.itTurn {
-			last--
-		}
+	length := p.turnEnd - p.turnStart
+	if length == 1 {
+		p.Pos = p.turnStart
+		p.SetPhase(0)
+		return
+	}
 
-		p.reflect(p.turnEnd + last)
-		if p.Pos < p.turnStart {
+	returnFrame := 2*length - 1
+	if p.itTurn {
+		returnFrame--
+	}
+
+	cycle := returnFrame
+	if !p.itTurn || length < 4 {
+		cycle++
+	}
+
+	if p.reverse {
+		p.reflect(2*p.turnStart + returnFrame)
+	}
+
+	distance := (p.Pos - p.turnStart) % cycle
+	if distance < 0 {
+		distance += cycle
+	}
+
+	p.Pos = p.turnStart + distance
+	p.reverse = distance >= length
+	if p.reverse {
+		if distance == returnFrame {
 			p.Pos = p.turnStart
+			p.lowHold = p.Phase()
 			p.SetPhase(0)
-		}
-	} else if amt < 0 && p.Pos < p.turnStart {
-		p.reverse = false
-		p.reflect(2 * p.turnStart)
-		if p.Pos < p.turnStart || p.Pos >= (p.turnStart+p.turnEnd)/2 {
-			p.Pos = p.turnStart
-			p.SetPhase(0)
+		} else {
+			p.reflect(2*p.turnStart + returnFrame)
 		}
 	}
 }

@@ -13,35 +13,53 @@ import (
 )
 
 type voiceTail struct {
-	remaining    int
-	offsetFrames int
-	offset       volume.Matrix
-	channels     int
-	instrument   int
-	pan          panning.Position
-	insert       filter.Filter
-	plugin       filter.Filter
-	gain         volume.Volume
-	output       filter.Filter
+	remaining     int
+	offsetFrames  int
+	offset        volume.Matrix
+	offsetPending bool
+	channels      int
+	instrument    int
+	pan           panning.Position
+	insert        filter.Filter
+	plugin        filter.Filter
+	gain          volume.Volume
+	output        filter.Filter
 }
 
 const offsetFloor = 1.0 / (1 << 20)
 
-func (tail *voiceTail) startOffset(last volume.Matrix) {
+func offsetDuration(last volume.Matrix) int {
 	var peak float64
 	for lane := range last.Channels {
 		peak = max(peak, math.Abs(float64(last.Get(lane))))
 	}
 
 	if peak <= offsetFloor || math.IsInf(peak, 0) || math.IsNaN(peak) {
-		return
+		return 0
 	}
 
+	return int(math.Ceil(math.Log(offsetFloor/peak) / math.Log(255.0/256)))
+}
+
+func (tail *voiceTail) startOffset(last volume.Matrix) {
 	tail.offset, tail.channels = last, last.Channels
-	tail.offsetFrames = int(math.Ceil(math.Log(offsetFloor/peak) / math.Log(255.0/256)))
+	tail.offsetFrames = offsetDuration(last)
+	tail.offsetPending = tail.offsetFrames > 0
 }
 
 func (tail *voiceTail) addOffset(wet *volume.Matrix) {
+	if tail.offsetPending {
+		tail.offsetPending = false
+		for lane := range tail.offset.Channels {
+			tail.offset.Set(lane, tail.offset.Get(lane)-wet.Get(lane))
+		}
+
+		tail.offsetFrames = offsetDuration(tail.offset)
+		if tail.offsetFrames == 0 {
+			return
+		}
+	}
+
 	for lane := range tail.offset.Channels {
 		value := tail.offset.Get(lane)
 		value -= value / 256
