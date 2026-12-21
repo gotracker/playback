@@ -430,6 +430,38 @@ func TestLoopLookahead(t *testing.T) {
 	}
 }
 
+func TestOneFrameLoopLookahead(t *testing.T) {
+	raw := []byte{0, 0, 16, 32, 64, 96}
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	pos := sampling.Pos{Pos: 3, Frac: 0.5}
+	want := catmullRom(0.125, 0.25, 0.5, 0.5, pos.Frac)
+	for _, mode := range []loop.Mode{loop.ModeNormal, loop.ModePingPong, loop.ModeITPingPong} {
+		active := loop.NewLoop(mode, loop.Settings{Begin: 4, End: 5})
+		for index, frame := range []int{2, 3, 4, 4} {
+			if got := loop.Tap(active, pos.Pos, index-1, len(raw)); got != frame {
+				t.Errorf("mode %v tap %d: got frame %d, want %d",
+					mode,
+					index-1,
+					got,
+					frame)
+			}
+		}
+
+		current := makePCMSampler(sample, active, nil)
+		current.settings.CubicInterpolation = true
+		current.unkeyed.mixVol = 1
+		var block [1]volume.Volume
+		current.RenderMono(block[:], pos, 1)
+		if scalar := current.GetSample(pos).Get(0); scalar != want || block[0] != want {
+			t.Errorf("mode %v scalar %v block %v, want %v",
+				mode,
+				scalar,
+				block[0],
+				want)
+		}
+	}
+}
+
 func TestPingPongPadding(t *testing.T) {
 	raw := []byte{0, 0, 0, 0, 96, 0, 0, 32, 64, 0, 0, 80, 48, 0, 0, 16}
 	resident := pcm.NewSample(raw, 8, 2, pcm.SampleDataFormat8BitSigned)

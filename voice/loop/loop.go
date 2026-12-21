@@ -15,6 +15,10 @@ type Settings struct {
 
 const lookaheadFrames = 16
 
+func (settings Settings) needsPadding(center, delta int) bool {
+	return center+delta >= settings.End || center >= max(settings.Begin, settings.End-lookaheadFrames)
+}
+
 func Tap(active Loop, frame, delta, length int) int {
 	if active == nil {
 		return min(max(0, frame+delta), length-1)
@@ -29,7 +33,7 @@ func Tap(active Loop, frame, delta, length int) int {
 			}
 		}
 
-		if center < bounce.Begin || center < bounce.End-lookaheadFrames {
+		if !bounce.needsPadding(center, delta) {
 			return min(max(0, center+delta), length-1)
 		}
 
@@ -48,7 +52,7 @@ func Tap(active Loop, frame, delta, length int) int {
 
 	if normal, ok := active.(*Normal); ok && normal.End > normal.Begin {
 		center, wrapped := normal.CalcPos(frame, length)
-		if center >= normal.Begin && (wrapped || center >= normal.End-lookaheadFrames) {
+		if wrapped || normal.needsPadding(center, delta) {
 			span := normal.End - normal.Begin
 			relative := (center - normal.Begin + delta) % span
 			if relative < 0 {

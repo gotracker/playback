@@ -3960,6 +3960,28 @@ func TestST3ShortRetrigger(t *testing.T) {
 	}
 }
 
+func TestS3MLongRetrigger(t *testing.T) {
+	control := renderSequence(t, s3mSequence([]sequenceCell{{inst: 1}}, false), 3)
+	for _, interval := range []int{1, 3} {
+		rows := make([]sequenceCell, 45)
+		for row := range rows {
+			rows[row].command = 'Q' - '@'
+		}
+
+		rows[0].inst, rows[0].param = 1, byte(interval)
+		blocks := renderSequence(t, s3mSequence(rows, false), 264)
+		for tick, block := range blocks {
+			if !slices.Equal(block, control[tick%interval]) {
+				t.Errorf("Q%02X tick %d: expected sample tick %d",
+					interval,
+					tick,
+					tick%interval)
+				break
+			}
+		}
+	}
+}
+
 func TestTrackerRetriggers(t *testing.T) {
 	for _, test := range []struct {
 		format               string

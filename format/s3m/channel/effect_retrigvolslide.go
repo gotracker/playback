@@ -30,6 +30,7 @@ func (e RetrigVolumeSlide) Tick(ch index.Channel, m machine.Machine[period.Amiga
 		return nil
 	}
 
+	mem.retrigCount = 1
 	attack := false
 	if mem.Shared != nil && mem.Shared.OPLRealRetrig {
 		inst, err := m.GetChannelInstrument(ch)
