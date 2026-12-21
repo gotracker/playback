@@ -89,11 +89,37 @@ func TestS3MSoundBlasterFilterIsNotLED(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if !data.UsesSoundBlasterFilter() {
+		t.Fatal("ST3 Sound Blaster flag lost")
+	}
+
 	for idx, cs := range data.ChannelSettings {
 		if !cs.Memory.Shared.LowPassFilterEnable || cs.IsDefaultFilterEnabled() {
 			t.Fatalf("channel %d: Sound Blaster flag installed %v",
 				idx,
 				cs.DefaultFilter)
+		}
+	}
+
+	header := &s3mfile.SCRSDigiplayerHeader{}
+	file.Instruments = []s3mfile.SCRSFull{{SCRS: s3mfile.SCRS{Ancillary: header}}}
+	for _, test := range []struct {
+		flag, address uint16
+		want          bool
+	}{
+		{0, 0, false},
+		{0x20, 1, true},
+		{0x20, 0x100, false},
+	} {
+		file.Head.Flags = test.flag
+		header.Reserved28[0], header.Reserved28[1] = byte(test.address), byte(test.address>>8)
+		loaded, err := convertS3MFileToSong(file, nil, nil, false)
+		if err != nil || loaded.UsesSoundBlasterFilter() != test.want {
+			t.Fatalf("flag=%x GUS address=%x: expected filter=%t, err=%v",
+				test.flag,
+				test.address,
+				test.want,
+				err)
 		}
 	}
 }

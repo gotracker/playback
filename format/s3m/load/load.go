@@ -39,6 +39,10 @@ func readMOD(r io.Reader, features []feature.Feature) (song.Data, error) {
 		for rowNum, cells := range source.Patterns[pat] {
 			row := data.Patterns[pat][rowNum].(layout.Row)
 			for ch, cell := range cells[:min(len(cells), data.NumChannels)] {
+				if raw := cell.Period(); raw != 0 && raw != 0xfff && ch < len(row) {
+					row[ch].MODPeriod = uint16(raw)
+				}
+
 				effect := uint16(cell.Effect())<<8 | uint16(cell.EffectParameter())
 				if effect == 0 {
 					continue

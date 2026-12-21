@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing"
@@ -152,6 +153,54 @@ type renderFrame struct {
 	centerAheadPan panning.PanMixer
 	stereo         *mixing.StereoMixer
 	workers        *mixing.VoiceWorkers
+}
+
+type soundBlasterMix struct {
+	filter.SoundBlasterLPF
+	buffer mixing.MixBuffer
+	unity  volume.Matrix
+}
+
+func (mix *soundBlasterMix) stereo(frames []mixing.StereoFrame) {
+	for idx, pair := range frames {
+		frames[idx][0] = mix.ProcessChannel(0, pair[0])
+		frames[idx][1] = mix.ProcessChannel(1, pair[1])
+	}
+}
+
+func (mix *soundBlasterMix) premix(frame renderFrame, stems mixing.ChannelData) mixing.ChannelData {
+	var buffer mixing.MixBuffer
+	if frame.buffers != nil {
+		buffer = mix.buffer
+	}
+
+	buffer.Flatten(frame.details.Samples, []mixing.ChannelData{stems})
+	if frame.buffers != nil {
+		mix.buffer = buffer
+	}
+
+	channels := frame.details.Mix.Channels
+	for idx := range buffer {
+		sample := &buffer[idx]
+		sample.Channels = channels
+		for side := range channels {
+			sample.StaticMatrix[side] = mix.ProcessChannel(side, sample.StaticMatrix[side])
+		}
+	}
+
+	if mix.unity.Channels != channels {
+		mix.unity.Channels = channels
+		for side := range channels {
+			mix.unity.StaticMatrix[side] = 1
+		}
+	}
+
+	return append(stems[:0], mixing.Data{
+		Data:       buffer,
+		PanMatrix:  mix.unity,
+		Volume:     1,
+		SamplesLen: len(buffer),
+	})
 }
 
 func (frame *renderFrame) silentData() mixing.Data {
@@ -453,6 +502,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	}
 
 	mixData = m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate, mixData)
+	if mix := m.soundBlaster; mix != nil {
+		mix.SetPlaybackRate(int(frame.details.SampleRate))
+		if frame.stereo != nil {
+			mix.stereo(frame.stereo.Frames)
+		} else {
+			mixData = mix.premix(frame, mixData)
+		}
+	}
 
 	if frame.stereo != nil {
 		remaining = max(remaining, m.echoes.pending())
@@ -489,6 +546,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Drai
 	if len(m.echoes.slots) != 0 {
 		m.echoes.mix(bus, len(bus.Frames), m.echoes.rate, nil)
 		remaining = max(remaining, m.echoes.pending())
+	}
+
+	if m.soundBlaster != nil {
+		m.soundBlaster.stereo(bus.Frames)
 	}
 
 	if remaining > 0 {

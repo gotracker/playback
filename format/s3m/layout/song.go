@@ -25,7 +25,24 @@ type Song struct {
 	ChannelOrders   []index.Channel
 	NumChannels     int
 	FMVolume        s3mVolume.FineVolume
+	RhythmPatches   map[int]*instrument.OPL2
 	MODLoops        [][]byte
+}
+
+func (s *Song) OPL2RhythmCopy() (song.Data, bool) {
+	if len(s.RhythmPatches) == 0 {
+		return s, false
+	}
+
+	player := *s
+	player.Instruments = slices.Clone(s.Instruments)
+	for slot, patch := range s.RhythmPatches {
+		inst := *s.Instruments[slot]
+		inst.Inst = patch
+		player.Instruments[slot] = &inst
+	}
+
+	return &player, true
 }
 
 func (s *Song) PlaybackCopy() song.Data {
@@ -79,6 +96,15 @@ func (s Song) GetMachineSettings() any {
 	settings := *s.MS
 	settings.PeriodConverter = s3mPeriod.TunedConverter
 	return &settings
+}
+
+func (s Song) UsesSoundBlasterFilter() bool {
+	if len(s.ChannelSettings) == 0 {
+		return false
+	}
+
+	shared := s.ChannelSettings[0].Memory.Shared
+	return shared != nil && shared.SoundBlaster && shared.LowPassFilterEnable && !shared.ModCompatibility
 }
 
 func (s Song) OPL2Gain() volume.Volume {

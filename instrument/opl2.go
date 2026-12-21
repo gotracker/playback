@@ -68,6 +68,7 @@ type OPL2OperatorData struct {
 type OPL2 struct {
 	Modulator OPL2OperatorData
 	Carrier   OPL2OperatorData
+	RhythmBit uint8
 
 	// ModulationFeedback returns the modulation feedback
 	ModulationFeedback uint8

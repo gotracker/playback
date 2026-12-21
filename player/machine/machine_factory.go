@@ -57,6 +57,10 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		}
 
 		var m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
+		if source, ok := songData.(interface{ OPL2RhythmCopy() (song.Data, bool) }); ok && us.OPL2Rhythm {
+			songData, m.opl2Rhythm = source.OPL2RhythmCopy()
+		}
+
 		// we have to use the songData's machine settings
 		sms := songData.GetMachineSettings()
 
@@ -69,6 +73,9 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		m.songData = songData
 		m.us = us
 		m.echoes.setup(songData)
+		if source, ok := songData.(interface{ UsesSoundBlasterFilter() bool }); ok && us.SoundBlasterFilter && source.UsesSoundBlasterFilter() {
+			m.soundBlaster = new(soundBlasterMix)
+		}
 
 		// Apply quirks overrides (user profile or flag overrides)
 		msCopy := *m.ms

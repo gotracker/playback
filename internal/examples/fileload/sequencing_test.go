@@ -13,6 +13,7 @@ import (
 	modfile "github.com/gotracker/goaudiofile/music/tracked/mod"
 	s3mfile "github.com/gotracker/goaudiofile/music/tracked/s3m"
 	xmfile "github.com/gotracker/goaudiofile/music/tracked/xm"
+	"github.com/gotracker/playback/filter"
 	itChannel "github.com/gotracker/playback/format/it/channel"
 	itLayout "github.com/gotracker/playback/format/it/layout"
 	itPan "github.com/gotracker/playback/format/it/panning"
@@ -408,6 +409,126 @@ func fmSequence(rows ...sequenceCell) *s3mLayout.Song {
 	return data
 }
 
+func TestS3MSoundBlasterMix(t *testing.T) {
+	for _, rate := range []int{44100, 48000} {
+		play := func(data *s3mLayout.Song, enabled bool) []mixing.StereoFrame {
+			t.Helper()
+			player, err := machine.NewMachine(data, settings.UserSettings{SoundBlasterFilter: enabled})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			out := pullOutput(rate)
+			var frames []mixing.StereoFrame
+			for range 3 {
+				if err := player.Tick(out); err != nil {
+					t.Fatal(err)
+				}
+
+				frames = append(frames, out.Stereo.Frames...)
+			}
+
+			return frames
+		}
+
+		for _, sweep := range []bool{false, true} {
+			data := s3mSequence([]sequenceCell{{inst: 1}}, false)
+			shared := data.ChannelSettings[0].Memory.Shared
+			shared.SoundBlaster = true
+			data.NumChannels = 2
+			data.ChannelOrders = []index.Channel{0, 1}
+			data.ChannelSettings = append(data.ChannelSettings, data.ChannelSettings[0])
+			data.ChannelSettings[1].InitialPanning = 2
+			row := data.Patterns[0][0].(s3mLayout.Row)
+			data.Patterns[0][0] = append(row, row[0])
+			raw := make([]byte, rate/10)
+			raw[0], raw[rate/50-1] = 64, 64
+			if sweep {
+				for idx := range raw {
+					seconds := float64(idx) / float64(rate)
+					raw[idx] = byte(int8(64 * math.Sin(2*math.Pi*seconds*(100+100000*seconds))))
+				}
+			}
+
+			data.Instruments[0].SampleRate = frequency.Frequency(rate)
+			data.Instruments[0].Inst = &instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPan.Panning]{Sample: pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)}
+			dry := play(data, true)
+			shared.LowPassFilterEnable = true
+			if fmEnergy(dry) == 0 || !slices.Equal(dry, play(data, false)) {
+				t.Fatalf("%d sweep=%t: default and flag-off differ or are silent",
+					rate,
+					sweep)
+			}
+
+			wet := mixing.StereoMixer{Frames: play(data, true)}
+			if slices.Equal(wet.Frames, dry) {
+				t.Fatal("no filter response")
+			}
+
+			var reference filter.SoundBlasterLPF
+			reference.SetPlaybackRate(rate)
+			for idx, pair := range dry {
+				for side, sample := range pair {
+					want := reference.ProcessChannel(side, sample)
+					if math.Abs(float64(wet.Frames[idx][side]-want)) > 1e-6 {
+						t.Fatalf("%d sweep=%t frame %d side %d: got %g, want %g",
+							rate,
+							sweep,
+							idx,
+							side,
+							wet.Frames[idx][side],
+							want)
+					}
+				}
+			}
+
+			for _, reuse := range []bool{false, true} {
+				player, err := machine.NewMachine(data, settings.UserSettings{SoundBlasterFilter: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				var result []byte
+				out := sampler.NewSampler(rate, 2, pullOutput(rate).StereoSeparation, func(block *output.PremixData) {
+					if len(block.Data) != 1 || len(block.Data[0]) != 1 {
+						t.Fatal("expected a single PCM bus")
+					}
+
+					result = append(result, (mixing.Mixer{Channels: 2}).Flatten(block.SamplesLen, block.Data, block.MixerVolume, sampling.Format16BitLESigned)...)
+				})
+				out.ReusePremix = reuse
+				for range 3 {
+					if err := player.Tick(out); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				if !bytes.Equal(result, wet.AppendPCM16LE(nil)) {
+					t.Fatalf("%d sweep=%t reuse=%t: premix differs",
+						rate,
+						sweep,
+						reuse)
+				}
+			}
+
+			shared.SoundBlaster = false
+			if !slices.Equal(dry, play(data, true)) {
+				t.Fatal("GUS filtered")
+			}
+		}
+
+		for _, data := range []*s3mLayout.Song{fmSequence(sequenceCell{inst: 1}), s3mSequence([]sequenceCell{{inst: 1}}, true)} {
+			shared := data.ChannelSettings[0].Memory.Shared
+			shared.SoundBlaster, shared.LowPassFilterEnable = true, true
+			if dry := play(data, false); fmEnergy(dry) == 0 || !slices.Equal(dry, play(data, true)) {
+				t.Fatalf("%d MOD=%t: AdLib or MOD filtered",
+					rate,
+					shared.ModCompatibility)
+			}
+		}
+	}
+}
+
 func TestS3MFMBytes(t *testing.T) {
 	play := func(kind, gain, override byte) []mixing.StereoFrame {
 		header := s3mfile.ModuleHeader{SCRM: [4]byte{'S', 'C', 'R', 'M'}, Type: 16, Reserved1C: 26, OrderCount: 2, InstrumentCount: 1, PatternCount: 1, TrackerVersion: 0x1303, FileFormatInformation: 2, GlobalVolume: 64, InitialSpeed: 6, InitialTempo: 125, MixingVolume: 0xc0}
@@ -447,6 +568,162 @@ func TestS3MFMBytes(t *testing.T) {
 		if fmEnergy(play(kind, 64, 0)) != 0 {
 			t.Fatalf("rhythm patch %d sounded as melodic",
 				kind)
+		}
+	}
+}
+
+func rhythmSong(t *testing.T, kinds ...byte) *s3mLayout.Song {
+	t.Helper()
+	header := s3mfile.ModuleHeader{SCRM: [4]byte{'S', 'C', 'R', 'M'}, Type: 16, Reserved1C: 26, OrderCount: 2, InstrumentCount: uint16(len(kinds)), PatternCount: 1, TrackerVersion: 0x1303, FileFormatInformation: 2, GlobalVolume: 64, InitialSpeed: 1, InitialTempo: 125, MixingVolume: 0xc0}
+	var channels [32]s3mfile.ChannelSetting
+	for slot := range channels {
+		channels[slot] = 255
+	}
+
+	var pattern []byte
+	pointers := make([]uint16, len(kinds)+1)
+	for idx, kind := range kinds {
+		channels[idx] = s3mfile.ChannelSetting(25 + kind - 3)
+		if kind == 2 {
+			channels[idx] = 16
+		}
+
+		pointers[idx] = uint16(7 + 5*idx)
+		pattern = append(pattern, 0x20|byte(idx), 0x40, byte(idx+1))
+	}
+
+	pointers[len(kinds)] = uint16(7 + 5*len(kinds))
+	var raw bytes.Buffer
+	write := func(parts ...any) {
+		t.Helper()
+		for _, part := range parts {
+			if err := binary.Write(&raw, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	write(header, channels, [2]byte{0, 255}, pointers)
+	write(make([]byte, 7*16-raw.Len()))
+	patch := s3mfile.SCRSAdlibHeader{Volume: 64, C2Spd: s3mfile.HiLo32{Lo: 8363}, SCRI: [4]byte{'S', 'C', 'R', 'I'}}
+	patch.OPL2 = s3mfile.OPL2Specs{Modulat0: 0x21, Carrier0: 0x22, Modulat2: 0xf0, Carrier2: 0xf0, Modulat3: 15, Carrier3: 15}
+	for _, kind := range kinds {
+		write(s3mfile.SCRSHeader{Type: s3mfile.SCRSType(kind)}, patch)
+	}
+
+	write(uint16(len(pattern)+66), pattern, [64]byte{})
+	data, err := s3mLoad.S3M(bytes.NewReader(raw.Bytes()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return data.(*s3mLayout.Song)
+}
+
+func TestS3MOPL2Rhythm(t *testing.T) {
+	user := settings.UserSettings{OPL2Rhythm: true}
+	var hits [][]mixing.StereoFrame
+	for kind := byte(3); kind <= 7; kind++ {
+		data := rhythmSong(t, kind)
+		if patch := data.RhythmPatches[0]; patch == nil || patch.RhythmBit != 1<<(7-kind) {
+			t.Fatalf("missing rhythm patch %d: %+v",
+				kind,
+				patch)
+		}
+
+		data.Patterns[0][1] = s3mLayout.Row{{What: s3mfile.PatternFlagNote, Note: 0xfe}}
+		data.Patterns[0][3] = slices.Clone(data.Patterns[0][0].(s3mLayout.Row))
+		got := renderSequenceWithSettings(t, data, 4, user)
+		if fmEnergy(got[0]) == 0 || fmEnergy(got[2]) >= fmEnergy(got[0])/100 || fmEnergy(got[3]) == 0 {
+			t.Fatalf("type %d attack, release, retrigger: %g %g %g",
+				kind,
+				fmEnergy(got[0]),
+				fmEnergy(got[2]),
+				fmEnergy(got[3]))
+		}
+
+		for _, prior := range hits {
+			if slices.Equal(got[0], prior) {
+				t.Fatalf("duplicate drum output for type %d",
+					kind)
+			}
+		}
+
+		hits = append(hits, got[0])
+		if fmEnergy(renderSequence(t, data, 1)[0]) != 0 {
+			t.Fatalf("type %d leaked into default playback",
+				kind)
+		}
+	}
+
+	all := rhythmSong(t, 3, 4, 5, 6, 7)
+	combined := renderSequenceWithSettings(t, all, 3, user)[2]
+	if fmEnergy(combined) == 0 || !slices.Equal(combined, renderSequenceWithSettings(t, all, 3, settings.UserSettings{OPL2Rhythm: true, OpenMPTOPL3: true})[2]) {
+		t.Fatal("rhythm did not select the hardware chip")
+	}
+
+	var phaseMatched [][]mixing.StereoFrame
+	for solo := range hits {
+		release := make(s3mLayout.Row, len(hits))
+		for channel := range release {
+			if channel != solo {
+				release[channel] = s3mChannel.Data{What: s3mfile.PatternFlagNote, Note: 0xfe}
+			}
+		}
+
+		all.Patterns[0][1] = release
+		held := renderSequenceWithSettings(t, all, 3, user)[2]
+		if fmEnergy(held) == 0 {
+			t.Fatalf("drum %d lost after releasing its neighbors",
+				solo)
+		}
+
+		phaseMatched = append(phaseMatched, held)
+	}
+
+	for idx, pair := range combined {
+		var sum volume.Volume
+		for _, hit := range phaseMatched {
+			sum += hit[idx][0]
+		}
+
+		if math.Abs(float64(pair[0]-sum)) > 1e-6 {
+			t.Fatalf("simultaneous hits frame %d: got %g want %g",
+				idx,
+				pair[0],
+				sum)
+		}
+	}
+
+	for _, pair := range [][2]byte{{4, 7}, {6, 5}} {
+		data := rhythmSong(t, pair[0], pair[1])
+		data.Patterns[0][1] = s3mLayout.Row{{What: s3mfile.PatternFlagNote, Note: 0xfe}}
+		got := renderSequenceWithSettings(t, data, 3, user)
+		if fmEnergy(got[2]) == 0 || !slices.Equal(got[2], renderSequenceWithSettings(t, rhythmSong(t, pair[1]), 3, user)[2]) {
+			t.Fatalf("release of %d affected %d",
+				pair[0],
+				pair[1])
+		}
+	}
+
+	tom := rhythmSong(t, 5)
+	tom.InitialTempo = 6
+	plain := renderSequenceWithSettings(t, tom, 3, user)
+	cell := &tom.Patterns[0][0].(s3mLayout.Row)[0]
+	cell.What |= s3mfile.PatternFlagCommand
+	cell.Command, cell.Info = 17, 2
+	retrigger := renderSequenceWithSettings(t, tom, 3, user)
+	if !slices.Equal(plain[1], retrigger[1]) || slices.Equal(plain[2], retrigger[2]) || fmEnergy(retrigger[2]) == 0 {
+		t.Fatal("Q02 did not retrigger the tom at tick 2")
+	}
+
+	for _, opal := range []bool{false, true} {
+		melody := rhythmSong(t, 2)
+		base := renderSequenceWithSettings(t, melody, 1, settings.UserSettings{OpenMPTOPL3: opal})[0]
+		optional := renderSequenceWithSettings(t, melody, 1, settings.UserSettings{OpenMPTOPL3: opal, OPL2Rhythm: true})[0]
+		if fmEnergy(base) == 0 || !slices.Equal(base, optional) {
+			t.Fatalf("type 2 changed, Opal=%t",
+				opal)
 		}
 	}
 }
@@ -927,6 +1204,11 @@ func renderSequence(t *testing.T, data song.Data, ticks int) [][]mixing.StereoFr
 	var user settings.UserSettings
 	user.Reset()
 	user.EnableNewNoteActions = false
+	return renderSequenceWithSettings(t, data, ticks, user)
+}
+
+func renderSequenceWithSettings(t *testing.T, data song.Data, ticks int, user settings.UserSettings) [][]mixing.StereoFrame {
+	t.Helper()
 	player, err := machine.NewMachine(data, user)
 	if err != nil {
 		t.Fatal(err)
@@ -4330,6 +4612,81 @@ func TestMODGlissando(t *testing.T) {
 				tick,
 				got,
 				want,
+				err)
+		}
+	}
+}
+
+func TestRawMODPeriods(t *testing.T) {
+	data := loadedMOD(t, 4, []modfile.Channel{
+		{1, 0xac, 0x10, 0}, {1, 0x9e, 0, 0}, {}, {0, 0, 1, 2}, {0, 0, 2, 4},
+		{1, 0xac, 0, 0}, {1, 0x9e, 3, 32}, {1, 0x94, 0, 0}, {0, 0, 14, 0xc0},
+	}, 0)
+	data.InitialTempo = 2
+	var rounded []mixing.StereoFrame
+	for _, raw := range []bool{false, true} {
+		user := settings.UserSettings{RawMODPeriods: raw}
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		reader := player.(interface {
+			GetChannelPeriod(index.Channel) (period.Amiga, error)
+		})
+		target := period.Amiga(404)
+		if raw {
+			target = 414
+		}
+
+		out := pullOutput(44100)
+		for tick, want := range []period.Amiga{428, 428, target, target, target, target, target, target - 2, target - 2, target + 2, 428, 428, 428, target, 404, 404, 404, 404} {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if got, err := reader.GetChannelPeriod(0); err != nil || got != 2*want {
+				t.Fatalf("raw=%v tick %d: period %d/2, want %d (%v)",
+					raw,
+					tick,
+					got,
+					want,
+					err)
+			}
+
+			if tick == 2 {
+				if raw && slices.Equal(out.Stereo.Frames, rounded) {
+					t.Fatal("off-table period did not affect rendered pitch")
+				}
+
+				rounded = slices.Clone(out.Stereo.Frames)
+			}
+
+			if (fmEnergy(out.Stereo.Frames) == 0) != (tick >= 16) {
+				t.Fatalf("raw=%v tick %d: unexpected note cut state",
+					raw,
+					tick)
+			}
+		}
+
+		native := s3mSequence([]sequenceCell{{inst: 1}}, false)
+		native.Instruments[0].SampleRate = 22050
+		native.Patterns[0][0].(s3mLayout.Row)[0].Note = 0x49
+		player, err = machine.NewMachine(native, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Advance(); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := player.(interface {
+			GetChannelPeriod(index.Channel) (period.Amiga, error)
+		}).GetChannelPeriod(0); err != nil || got != 385 {
+			t.Fatalf("raw=%v native S3M: %d, %v",
+				raw,
+				got,
 				err)
 		}
 	}

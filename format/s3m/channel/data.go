@@ -30,6 +30,11 @@ type Data struct {
 	Command    uint8
 	Info       DataEffect
 	MODEffect  uint16
+	MODPeriod  uint16
+}
+
+func (d Data) OriginalPeriod() period.Amiga {
+	return period.Amiga(d.MODPeriod) * 2
 }
 
 // HasNote returns true if there exists a note on the channel

@@ -164,7 +164,16 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 				rate = inst.SampleRate
 			}
 
-			if pitch := m.periodAtRate(note.Normal(st), rate); !pitch.IsInvalid() {
+			pitch := m.periodAtRate(note.Normal(st), rate)
+			if m.us.RawMODPeriods && m.ticker.mode == LoopMOD {
+				if source, ok := d.(interface{ OriginalPeriod() TPeriod }); ok {
+					if raw := source.OriginalPeriod(); !raw.IsInvalid() {
+						pitch = raw
+					}
+				}
+			}
+
+			if !pitch.IsInvalid() {
 				changeNote.Period.Set(pitch)
 			}
 		}

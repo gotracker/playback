@@ -145,9 +145,11 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	opl2           *opl2.Chip
 	opl2Rate       int
 	opl2Enabled    bool
+	opl2Rhythm     bool
 	hardwareSynths []hardwareSynth
 	buffers        renderBuffers
 	echoes         echoSlots
+	soundBlaster   *soundBlasterMix
 	voiceSteals    uint64
 	pool           voicePool
 

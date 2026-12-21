@@ -19,6 +19,122 @@ type oplWrites map[uint32]uint8
 
 func (writes oplWrites) WriteReg(reg uint32, value uint8) { writes[reg] = value }
 
+type rhythmWrites struct {
+	oplWrites
+	triggers []uint8
+}
+
+func (writes *rhythmWrites) WriteReg(reg uint32, value uint8) {
+	writes.oplWrites[reg] = value
+	if reg == 0xbd {
+		writes.triggers = append(writes.triggers, value)
+	}
+}
+
+func TestOPL2Rhythm(t *testing.T) {
+	writes := &rhythmWrites{oplWrites: make(oplWrites)}
+	registers := writes.oplWrites
+	rhythm := &OPL2Rhythm{Chip: writes}
+	start := func(bit uint8, pitch period.Amiga) *testFM {
+		patch := OPL2Registers{
+			RhythmBit: bit, RegC0: 0x0e,
+			Mod: OPL2Operator{Reg20: 0x21, Reg40: 0x41, Reg60: 0xf1, Reg80: 0x32, RegE0: 1},
+			Car: OPL2Operator{Reg20: 0x22, Reg40: 0x82, Reg60: 0xe2, Reg80: 0x23, RegE0: 2},
+		}
+
+		current := new(testFM)
+		current.Setup(nil, 8, patch, s3mPeriod.S3MAmigaConverter, 8363, 64)
+		current.BindRhythm(rhythm)
+		current.DeferredAttack()
+		current.Advance(1, pitch)
+		return current
+	}
+
+	var drums []*testFM
+	for idx, test := range []struct {
+		bit, mask uint8
+		channel   uint32
+		offsets   []uint32
+	}{
+		{16, 0x30, 6, []uint32{16, 19}},
+		{8, 0x38, 7, []uint32{20}},
+		{4, 0x3c, 8, []uint32{18}},
+		{2, 0x3e, 8, []uint32{21}},
+		{1, 0x3f, 7, []uint32{17}},
+	} {
+		clear(registers)
+		drum := start(test.bit, period.Amiga(856+idx*30))
+		drums = append(drums, drum)
+		if registers[0xbd] != test.mask || registers[0xa0+test.channel] == 0 || registers[0xb0+test.channel] == 0 || registers[0xb0+test.channel]&0x20 != 0 {
+			t.Fatalf("trigger %02x: %x",
+				test.bit,
+				registers)
+		}
+
+		for offset := uint32(16); offset <= 21; offset++ {
+			want := []uint8{0x21, 0x41, 0xf1, 0x32, 1}
+			if offset >= 19 {
+				want = []uint8{0x22, 0x82, 0xe2, 0x23, 2}
+			}
+
+			for pos, base := range []uint32{0x20, 0x40, 0x60, 0x80, 0xe0} {
+				got, set := registers[base+offset]
+				if set != slices.Contains(test.offsets, offset) || set && got != want[pos] {
+					t.Fatalf("trigger %02x operator %d: %x",
+						test.bit,
+						offset,
+						registers)
+				}
+			}
+		}
+	}
+
+	clear(registers)
+	drums[1].Advance(1, 886)
+	if _, updated := registers[0xa7]; updated {
+		t.Fatal("held snare overwrote new hi-hat pitch")
+	}
+
+	drums[1].DeferredRelease()
+	if registers[0xbd] != 0x37 {
+		t.Fatal("snare release affected another drum")
+	}
+
+	clear(registers)
+	drums[2].Cut()
+	if registers[0xbd] != 0x33 || registers[0x52] != 0x7f || registers[0x55] != 0 {
+		t.Fatalf("tom cut touched cymbal: %x",
+			registers)
+	}
+
+	drums[4].DeferredAttack()
+	drums[4].Advance(0, 856)
+	if !slices.Equal(writes.triggers, []uint8{0x30, 0x38, 0x3c, 0x3e, 0x3f, 0x37, 0x33, 0x32, 0x33}) || registers[0x51] != 0x7f {
+		t.Fatalf("hi-hat retrigger or level: %x %x",
+			writes.triggers,
+			registers)
+	}
+
+	replacement := start(1, 428)
+	fresh := &OPL2Rhythm{Chip: make(oplWrites)}
+	replacement.BindRhythm(fresh)
+	drums[4].BindRhythm(fresh)
+	drums[4].Cut()
+	replacement.Advance(1, 428)
+	if registers[0xbd] != 0x33 || registers[0x51] != 0x41 || fresh.triggers != 1 || fresh.owners[1] != &replacement.oplKey {
+		t.Fatal("stale hi-hat owner cut a replacement")
+	}
+
+	for slot := range 7 {
+		current := start(0, 856)
+		if slot < 6 && current.channel != slot || slot == 6 && current.channel != -1 {
+			t.Fatalf("melodic slot %d got channel %d",
+				slot,
+				current.channel)
+		}
+	}
+}
+
 func TestOPL3Ownership(t *testing.T) {
 	writes := make(oplWrites)
 	slots := &OPL3Slots{Chip: writes}

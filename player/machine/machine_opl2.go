@@ -22,7 +22,8 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) setu
 
 	var active opl2Synth
 	var stereo *component.OPL3Slots
-	if m.us.OpenMPTOPL3 {
+	var rhythm *component.OPL2Rhythm
+	if m.us.OpenMPTOPL3 && !m.opl2Rhythm {
 		active.opal = newOpalOutput(int(s.SampleRate))
 		stereo = &component.OPL3Slots{Chip: active.opal.chip}
 	} else {
@@ -30,13 +31,26 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) setu
 		active.chip.WriteReg(0x01, 0x20)
 		active.chip.WriteReg(0x04, 0x00)
 		active.chip.WriteReg(0x08, 0x40)
-		active.chip.WriteReg(0xBD, 0x00)
+		if m.opl2Rhythm {
+			active.chip.WriteReg(0xBD, 0x20)
+			rhythm = &component.OPL2Rhythm{Chip: active.chip}
+		} else {
+			active.chip.WriteReg(0xBD, 0x00)
+		}
 	}
 
 	previous := m.opl2
 	m.opl2, m.opl2Rate = active.chip, s.SampleRate
 	slots := new(component.OPL2Slots)
 	bind := func(current voice.Voice) {
+		if rhythm != nil {
+			if voice, ok := current.(interface{ BindOPL2Rhythm(*component.OPL2Rhythm) }); ok {
+				voice.BindOPL2Rhythm(rhythm)
+			}
+
+			return
+		}
+
 		if stereo != nil {
 			if voice, ok := current.(interface{ BindOPL3(*component.OPL3Slots) }); ok {
 				voice.BindOPL3(stereo)

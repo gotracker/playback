@@ -41,7 +41,11 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		case MODDeferredTempoCommand:
 			return modTempo(d.Info)
 		case MODRetriggerCommand:
-			return modRetrigger{interval: int(d.Info & 0xf), note: d.HasNote() && d.Note < 0xfe}
+			return MODRetrigger{
+				Interval: int(d.Info & 0xf),
+				HasNote:  d.HasNote() && d.Note < 0xfe,
+			}
+
 		case MODFineSlideCommand:
 			if d.Info&15 == 0 {
 				return nil

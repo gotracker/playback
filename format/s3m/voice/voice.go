@@ -25,6 +25,7 @@ type s3mVoice struct {
 	inst        *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
 	opl2Chip    *opl2.Chip
 	opl2Slots   *component.OPL2Slots
+	opl2Rhythm  *component.OPL2Rhythm
 	opl3Slots   *component.OPL3Slots
 	opl2Channel index.OPLChannel
 	pc          period.PeriodConverter[period.Amiga]
@@ -94,15 +95,22 @@ func (v *s3mVoice) SetOPL2Chip(chip *opl2.Chip) {
 	v.BindOPL2(chip, nil)
 }
 
+func (v *s3mVoice) BindOPL2Rhythm(rhythm *component.OPL2Rhythm) {
+	v.opl2Rhythm, v.opl3Slots = rhythm, nil
+	if current, ok := v.voicer.(*fmVoice); ok {
+		current.BindRhythm(rhythm)
+	}
+}
+
 func (v *s3mVoice) BindOPL3(slots *component.OPL3Slots) {
-	v.opl3Slots = slots
+	v.opl3Slots, v.opl2Rhythm = slots, nil
 	if current, ok := v.voicer.(*fmVoice); ok {
 		current.BindOPL3(slots)
 	}
 }
 
 func (v *s3mVoice) BindOPL2(chip *opl2.Chip, slots *component.OPL2Slots) {
-	v.opl3Slots = nil
+	v.opl3Slots, v.opl2Rhythm = nil, nil
 	v.opl2Chip = chip
 	v.opl2Slots = slots
 	if fm, ok := v.voicer.(*fmVoice); ok {
@@ -181,13 +189,13 @@ func fmRegisters(patch *instrument.OPL2) component.OPL2Registers {
 		}
 	}
 
-	return component.OPL2Registers{Mod: operator(patch.Modulator), Car: operator(patch.Carrier), RegC0: patch.GetRegC0()}
+	return component.OPL2Registers{Mod: operator(patch.Modulator), Car: operator(patch.Carrier), RegC0: patch.GetRegC0(), RhythmBit: patch.RhythmBit}
 }
 
 func (v *s3mVoice) SwapOPLInstrument(inst *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) bool {
 	fm, active := v.voicer.(*fmVoice)
 	patch, melodic := inst.Inst.(*instrument.OPL2)
-	if !active || !melodic || v.stopped || v.IsMuted() {
+	if !active || !melodic || v.stopped || v.IsMuted() || patch.RhythmBit != v.opl2.RhythmBit {
 		return false
 	}
 
@@ -236,7 +244,9 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 
 		var o fmVoice
 		o.Setup(v.opl2Chip, int(v.opl2Channel), v.opl2, v.pc, inst.SampleRate, inst.GetDefaultVolume())
-		if v.opl3Slots != nil {
+		if v.opl2Rhythm != nil {
+			o.BindRhythm(v.opl2Rhythm)
+		} else if v.opl3Slots != nil {
 			o.BindOPL3(v.opl3Slots)
 		} else {
 			o.Bind(v.opl2Chip, v.opl2Slots)
@@ -372,6 +382,7 @@ func (v *s3mVoice) Clone(bool) voice.Voice {
 		inst:               v.inst,
 		opl2Chip:           v.opl2Chip,
 		opl2Slots:          v.opl2Slots,
+		opl2Rhythm:         v.opl2Rhythm,
 		opl3Slots:          v.opl3Slots,
 		opl2Channel:        v.opl2Channel,
 		stopped:            v.stopped,

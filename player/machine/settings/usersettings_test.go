@@ -81,39 +81,56 @@ func TestUserSettingsReset(t *testing.T) {
 	s.IgnoreUnknownEffect = true
 	s.EnableNewNoteActions = false
 	s.CubicInterpolation = true
+	s.RawMODPeriods, s.SoundBlasterFilter = true, true
+	s.OPL2Rhythm = true
 
 	s.Reset()
 
+	if s.RawMODPeriods || s.SoundBlasterFilter || s.OPL2Rhythm {
+		t.Fatal("optional hardware playback settings survived reset")
+	}
+
 	if s.Tracer != ft {
-		t.Fatalf("expected tracer preserved after reset")
+		t.Fatal("expected tracer preserved after reset")
 	}
+
 	if s.SongLoopCount != 0 {
-		t.Fatalf("expected SongLoopCount reset to 0, got %d", s.SongLoopCount)
+		t.Fatalf("expected SongLoopCount reset to 0, got %d",
+			s.SongLoopCount)
 	}
+
 	if _, ok := s.Start.Order.Get(); ok {
-		t.Fatalf("expected Start.Order cleared")
+		t.Fatal("expected Start.Order cleared")
 	}
+
 	if _, ok := s.Start.Row.Get(); ok {
-		t.Fatalf("expected Start.Row cleared")
+		t.Fatal("expected Start.Row cleared")
 	}
+
 	if s.Start.Tempo != 0 || s.Start.BPM != 0 {
-		t.Fatalf("expected Start tempo/BPM reset")
+		t.Fatal("expected Start tempo/BPM reset")
 	}
+
 	if _, ok := s.PlayUntil.Order.Get(); ok {
-		t.Fatalf("expected PlayUntil.Order cleared")
+		t.Fatal("expected PlayUntil.Order cleared")
 	}
+
 	if _, ok := s.PlayUntil.Row.Get(); ok {
-		t.Fatalf("expected PlayUntil.Row cleared")
+		t.Fatal("expected PlayUntil.Row cleared")
 	}
+
 	if !s.LongChannelOutput {
-		t.Fatalf("expected LongChannelOutput default true")
+		t.Fatal("expected LongChannelOutput default true")
 	}
+
 	if s.IgnoreUnknownEffect {
-		t.Fatalf("expected IgnoreUnknownEffect default false")
+		t.Fatal("expected IgnoreUnknownEffect default false")
 	}
+
 	if !s.EnableNewNoteActions {
-		t.Fatalf("expected EnableNewNoteActions default true")
+		t.Fatal("expected EnableNewNoteActions default true")
 	}
+
 	if s.CubicInterpolation {
 		t.Fatal("expected default linear interpolation")
 	}
@@ -135,19 +152,22 @@ func TestUserSettingsTraceDelegation(t *testing.T) {
 	s.TraceChannelValueChangeWithComment(7, "h", 1, 2, "fmt")
 
 	if len(ft.calls) != 10 {
-		t.Fatalf("expected 10 tracer calls, got %d", len(ft.calls))
+		t.Fatalf("expected 10 tracer calls, got %d",
+			len(ft.calls))
 	}
 	if ft.lastTick.order != 1 || ft.lastTick.row != 2 || ft.lastTick.tick != 3 {
-		t.Fatalf("unexpected SetTracingTick args: %+v", ft.lastTick)
+		t.Fatalf("unexpected SetTracingTick args: %+v",
+			ft.lastTick)
 	}
 	if ft.closed {
-		t.Fatalf("tracer should not be closed yet")
+		t.Fatal("tracer should not be closed yet")
 	}
 	if err := s.CloseTracing(); err != nil {
-		t.Fatalf("CloseTracing returned error: %v", err)
+		t.Fatalf("CloseTracing returned error: %v",
+			err)
 	}
 	if !ft.closed {
-		t.Fatalf("expected tracer closed after CloseTracing")
+		t.Fatal("expected tracer closed after CloseTracing")
 	}
 }
 
@@ -164,7 +184,8 @@ func TestUserSettingsTracingNilGuard(t *testing.T) {
 	s.TraceChannelValueChange(0, "noop", 1, 2)
 	s.TraceChannelValueChangeWithComment(0, "noop", 1, 2, "fmt")
 	if err := s.CloseTracing(); err != nil {
-		t.Fatalf("CloseTracing returned error on nil tracer: %v", err)
+		t.Fatalf("CloseTracing returned error on nil tracer: %v",
+			err)
 	}
 }
 
@@ -172,15 +193,21 @@ func TestSetupTracingWithFilename(t *testing.T) {
 	var s UserSettings
 	path := filepath.Join(t.TempDir(), "trace.log")
 	if err := s.SetupTracingWithFilename(path); err != nil {
-		t.Fatalf("SetupTracingWithFilename error: %v", err)
+		t.Fatalf("SetupTracingWithFilename error: %v",
+			err)
 	}
+
 	if s.Tracer == nil {
-		t.Fatalf("expected tracer to be created")
+		t.Fatal("expected tracer to be created")
 	}
+
 	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("expected trace file to exist: %v", err)
+		t.Fatalf("expected trace file to exist: %v",
+			err)
 	}
+
 	if err := s.CloseTracing(); err != nil {
-		t.Fatalf("CloseTracing error: %v", err)
+		t.Fatalf("CloseTracing error: %v",
+			err)
 	}
 }

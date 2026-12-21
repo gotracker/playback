@@ -34,9 +34,12 @@ type UserSettings struct {
 	IgnoreUnknownEffect  bool
 	EnableNewNoteActions bool
 	CubicInterpolation   bool
+	RawMODPeriods        bool
+	SoundBlasterFilter   bool
 	SongReverb           bool
 	SongReverbDepth      uint8
 	OpenMPTOPL3          bool
+	OPL2Rhythm           bool
 	VoiceBudget          VoiceBudget
 }
 
@@ -71,8 +74,11 @@ func (s *UserSettings) Reset() {
 	s.IgnoreUnknownEffect = false
 	s.EnableNewNoteActions = true
 	s.CubicInterpolation = false
+	s.RawMODPeriods = false
+	s.SoundBlasterFilter = false
 	s.SongReverb, s.SongReverbDepth = false, 0
 	s.OpenMPTOPL3 = false
+	s.OPL2Rhythm = false
 	s.VoiceBudget = VoiceBudget{}
 }
 

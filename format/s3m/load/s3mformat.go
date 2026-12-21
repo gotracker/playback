@@ -181,7 +181,12 @@ func scrsOpl2ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSAdlibHeader, s
 		return &inst, nil
 	}
 
-	idata := instrument.OPL2{
+	inst.Inst = adlibPatch(si)
+	return &inst, nil
+}
+
+func adlibPatch(si *s3mfile.SCRSAdlibHeader) *instrument.OPL2 {
+	return &instrument.OPL2{
 		Modulator: instrument.OPL2OperatorData{
 			KeyScaleRateSelect:  si.OPL2.ModulatorKeyScaleRateSelect(),
 			Sustain:             si.OPL2.ModulatorSustain(),
@@ -213,9 +218,6 @@ func scrsOpl2ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSAdlibHeader, s
 		ModulationFeedback: uint8(si.OPL2.ModulationFeedback()),
 		AdditiveSynthesis:  si.OPL2.AdditiveSynthesis(),
 	}
-
-	inst.Inst = &idata
-	return &inst, nil
 }
 
 func convertSCRSFullToInstrument(scrs *s3mfile.SCRSFull, signedSamples, st3 bool, features []feature.Feature) (*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], error) {
@@ -426,6 +428,15 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 
 		sample.Static.ID = channel.InstID(uint8(instNum + 1))
 		s.Instruments[instNum] = sample
+		if header, ok := scrs.Ancillary.(*s3mfile.SCRSAdlibHeader); ok && scrs.Head.Type >= 3 && scrs.Head.Type <= 7 {
+			if s.RhythmPatches == nil {
+				s.RhythmPatches = make(map[int]*instrument.OPL2)
+			}
+
+			patch := adlibPatch(header)
+			patch.RhythmBit = 0x10 >> (scrs.Head.Type - 3)
+			s.RhythmPatches[instNum] = patch
+		}
 	}
 
 	maxPatternChannel := 3

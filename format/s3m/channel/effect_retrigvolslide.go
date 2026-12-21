@@ -32,14 +32,15 @@ func (e RetrigVolumeSlide) Tick(ch index.Channel, m machine.Machine[period.Amiga
 
 	mem.retrigCount = 1
 	attack := false
-	if mem.Shared != nil && mem.Shared.OPLRealRetrig {
+	if mem.Shared != nil {
 		inst, err := m.GetChannelInstrument(ch)
 		if err != nil {
 			return err
 		}
 
 		if inst != nil {
-			_, attack = inst.Inst.(*instrument.OPL2)
+			patch, fm := inst.Inst.(*instrument.OPL2)
+			attack = fm && (mem.Shared.OPLRealRetrig || patch.RhythmBit != 0)
 		}
 	}
 
@@ -48,20 +49,4 @@ func (e RetrigVolumeSlide) Tick(ch index.Channel, m machine.Machine[period.Amiga
 
 func (e RetrigVolumeSlide) TraceData() string {
 	return e.String()
-}
-
-type modRetrigger struct {
-	interval int
-	note     bool
-}
-
-func (e modRetrigger) String() string    { return fmt.Sprintf("E9%X", e.interval) }
-func (e modRetrigger) TraceData() string { return e.String() }
-
-func (e modRetrigger) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
-	if e.interval == 0 || tick == 0 && e.note || tick%e.interval != 0 {
-		return nil
-	}
-
-	return m.DoChannelRetrigger(ch, 0, false)
 }
