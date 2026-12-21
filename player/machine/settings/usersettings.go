@@ -51,6 +51,16 @@ type UserSettings struct {
 	VoiceBudget          VoiceBudget
 	MissingPlugin        func(filter.PluginID)
 	VST2Host             plugin.VST2Host
+	SlotHost             plugin.SlotHost
+	InstrumentRoutes     map[int]uint32
+	Transport            TransportSettings
+}
+
+type TransportSettings struct {
+	QueuedFrames                func() int64
+	RowsPerBeat, RowsPerMeasure int
+	LegacyPPQ                   bool
+	Observer                    plugin.TransportReceiver
 }
 
 type QuirkOverride[T any] = optional.Value[T]
@@ -95,6 +105,8 @@ func (s *UserSettings) Reset() {
 	s.VoiceBudget = VoiceBudget{}
 	s.MissingPlugin = nil
 	s.VST2Host = nil
+	s.SlotHost, s.InstrumentRoutes = nil, nil
+	s.Transport = TransportSettings{}
 }
 
 func (s *UserSettings) SetupTracingWithFilename(filename string) error {

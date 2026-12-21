@@ -150,9 +150,14 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	case note.ActionRetrigger:
 		c.cv.Release()
 		if inst := c.target.Inst; inst != nil {
-			if _, plugin := inst.GetData().(instrument.Plugin); plugin {
+			override := m.us.InstrumentRoutes[c.prev.InstrumentNumber]
+			if _, plugin := inst.GetData().(instrument.Plugin); plugin || override != 0 {
 				c.cv.Stop()
-				c.pluginSlot = m.echoes.route(int(ch), inst.Static.PluginSlot)
+				if override == 0 {
+					override = inst.Static.PluginSlot
+				}
+
+				c.pluginSlot = m.echoes.route(int(ch), override)
 				if c.pluginSlot != 0 {
 					midi := m.MIDIMacroValue(ch, 'c')
 					key := min(byte(c.prev.Semitone), 127)

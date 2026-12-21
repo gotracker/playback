@@ -84,6 +84,22 @@ func TestMIDIInputOutputSysEx(t *testing.T) {
 		t.Fatal(sink.log)
 	}
 
+	for _, flags := range []byte{0x36, 0x76} {
+		saved.Data[32] = flags
+		sink := &midiSink{}
+		device := OpenMIDI(sink, saved).(*midiDevice)
+		for _, change := range []Transition{Start, Steady, Resume} {
+			device.SetTransport(Transport{Transition: change})
+			device.Process(nil, nil, Context{})
+		}
+
+		if len(sink.output) != 2+int(flags>>6)*2 {
+			t.Fatal(flags, sink.output)
+		}
+
+		device.Close()
+	}
+
 	binary.LittleEndian.PutUint32(saved.Data[24:], MIDIInternal)
 	internal := OpenMIDI(nil, saved)
 	if internal == nil {

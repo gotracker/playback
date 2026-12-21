@@ -39,11 +39,12 @@ type MIDIEndpoint interface {
 }
 
 type midiDevice struct {
-	endpoint MIDIEndpoint
-	macros   map[int][]byte
-	events   []MIDIEvent
-	output   uint32
-	failed   bool
+	resumeDump []byte
+	endpoint   MIDIEndpoint
+	macros     map[int][]byte
+	events     []MIDIEvent
+	output     uint32
+	failed     bool
 }
 
 func midiConfig(data []byte) (MIDIConfig, map[int][]byte, bool) {
@@ -111,19 +112,46 @@ func midiConfig(data []byte) (MIDIConfig, map[int][]byte, bool) {
 }
 
 func OpenMIDI(host VST2Host, saved *filter.SavedPlugin) Processor {
+	resolver, _ := host.(MIDIHost)
+	return OpenMIDIRoute(resolver, saved)
+}
+
+func SavedMIDIConfig(saved *filter.SavedPlugin) (MIDIConfig, bool) {
 	if !IsMIDIIO(saved) {
-		return nil
+		return MIDIConfig{}, false
 	}
 
-	config, macros, ok := midiConfig(saved.Data)
-	if !ok {
-		return nil
+	config, _, valid := midiConfig(saved.Data)
+	return config, valid
+}
+
+func OpenMIDIRoute(resolver MIDIHost, saved *filter.SavedPlugin) Processor {
+	config := MIDIConfig{
+		Input: MIDIPort{
+			ID: MIDINoDevice,
+		},
+		SendTiming: true,
+	}
+	var macros map[int][]byte
+	if saved != nil {
+		if !IsMIDIIO(saved) {
+			return nil
+		}
+
+		var ok bool
+		config, macros, ok = midiConfig(saved.Data)
+		if !ok {
+			return nil
+		}
 	}
 
 	device := &midiDevice{macros: macros, output: config.Output.ID}
+	if config.AlwaysSend {
+		device.resumeDump = bytes.Clone(config.InitialDump)
+	}
+
 	if config.Output.ID != MIDIInternal || config.Input.ID != MIDINoDevice {
-		resolver, ok := host.(MIDIHost)
-		if !ok {
+		if resolver == nil {
 			return nil
 		}
 
@@ -134,6 +162,10 @@ func OpenMIDI(host VST2Host, saved *filter.SavedPlugin) Processor {
 
 		endpoint, err := factory()
 		if err != nil || endpoint == nil {
+			if endpoint != nil {
+				endpoint.Close()
+			}
+
 			return nil
 		}
 
@@ -181,15 +213,31 @@ func (device *midiDevice) queue(data []byte) {
 }
 
 func (device *midiDevice) SendMIDI(message [3]byte) {
-	if !device.failed && device.output != MIDINoDevice && message[0] != 0xf0 {
-		device.events = append(device.events, MIDIEvent{Short: message})
-	}
+	device.SendEvent(MIDIEvent{Short: message})
 }
 
 func (device *midiDevice) SendSysEx(message []byte) {
-	if !device.failed && device.output != MIDINoDevice && validSysEx(message) {
-		device.events = append(device.events, MIDIEvent{SysEx: bytes.Clone(message)})
+	if message != nil {
+		device.SendEvent(MIDIEvent{SysEx: message})
 	}
+}
+
+func (device *midiDevice) SendEvent(event MIDIEvent) {
+	if device.failed || device.output == MIDINoDevice || event.Offset < 0 {
+		return
+	}
+
+	if event.SysEx != nil {
+		if !validSysEx(event.SysEx) {
+			return
+		}
+
+		event.SysEx = bytes.Clone(event.SysEx)
+	} else if event.Short[0] == 0xf0 {
+		return
+	}
+
+	device.events = append(device.events, event)
 }
 
 func (device *midiDevice) Process(input, output []mixing.StereoFrame, context Context) {

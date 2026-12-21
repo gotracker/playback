@@ -27,6 +27,10 @@ type Processor interface {
 	PendingFrames() int
 }
 
+type SlotHost interface {
+	OpenSlot(number uint32, saved *filter.SavedPlugin, mix *filter.SlotMix) (processor Processor, handled bool, err error)
+}
+
 type parameters struct {
 	values  []float32
 	pending int

@@ -90,13 +90,32 @@ For bidirectional SysEx, implement `plugin.VST2MIDI` on the approved `plugin.VST
 
 OpenMPT MIDI Input Output slots (`VstP` / `MMID`) support saved initialization dumps and parameter macros. Internal output needs no device. For external ports, implement `plugin.MIDIHost` on the object supplied as `UserSettings.VST2Host`. `ResolveMIDI` receives the saved port IDs, names, timing settings and initial dump. Approve only trusted routes and return a factory for a `plugin.MIDIEndpoint`. Its `ProcessMIDI` receives outgoing events and can return incoming messages through the callback. Playback never opens hardware itself. Missing or denied endpoints use the missing-slot behavior above. Closing the player releases the endpoint.
 
+### Transport and routing
+
+`UserSettings.SlotHost` may supply approved processors per one-based slot,
+including MIDI-only routes through `plugin.OpenMIDIRoute`. An explicit
+`InstrumentRoutes` entry replaces that instrument's samples with MIDI notes.
+`plugin.SavedMIDIConfig` reads a saved MMID configuration without opening a
+device. No approved host is required for internal MIDI output.
+
+Implement `plugin.TransportReceiver` on a processor, approved endpoint or
+`UserSettings.Transport.Observer` to receive frame position, audible position,
+rate, block length, tempo, PPQ, bar and transport changes. Supply the outstanding
+output frame count through `Transport.QueuedFrames`. `MIDIEvent.Offset` is a
+zero-based frame offset in the current block. `Transport.DelayFrames` includes
+the queued frame count and the supplied signed port latency, clamped at zero.
+`RowsPerBeat`, `RowsPerMeasure` and `LegacyPPQ` select the musical time model.
+`machine.TransportControl` supports pause, resume, seek, stop, end and external
+tempo (zero releases tempo control). The caller must also suspend ticking while
+paused. Drain stereo tails before ending the transport and closing the machine.
+
 ## Bugs
 
 ### Known bugs and limitations
 
 | Tags | Notes |
 |------|-------|
-| `it` | External MIDI clock, transport synchronization and hardware note cleanup are not implemented by Playback. The endpoint must handle device-specific timing and silence active notes on close. |
+| `it` | Hardware clock scheduling, device I/O and note cleanup belong to the host. GoTracker offers optional Windows routes. Seeking selects a row without replaying prior instrument and effect state. |
 
 ### Unknown bugs
 

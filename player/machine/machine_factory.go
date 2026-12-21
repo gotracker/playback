@@ -277,7 +277,11 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			restart = sequence.GetRestartOrder()
 		}
 
-		m.echoes.setup(songData, us.MissingPlugin, us.VST2Host)
+		if err := m.echoes.setup(songData, us.MissingPlugin, us.VST2Host, us.SlotHost); err != nil {
+			m.Close()
+			return nil, err
+		}
+
 		if err := initTick(&m.ticker, &m, tickerSettings{
 			InitialOrder:          order,
 			InitialRow:            row,

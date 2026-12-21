@@ -226,6 +226,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 	}
 
 	samples := int(float64(s.SampleRate) * tickDuration.Seconds())
+	if clock := &m.echoes.timeline; clock.external > 0 {
+		beat, _ := m.signature()
+		exact := float64(s.SampleRate)*60/(clock.external*float64(beat*max(1, m.tempo))) + clock.residual
+		samples = max(1, int(exact))
+		clock.residual = max(0, exact-float64(samples))
+		tickDuration = time.Duration(float64(time.Second) * float64(samples) / float64(s.SampleRate))
+	}
+
 	frame := renderFrame{
 		stereo:  s.Stereo,
 		workers: s.Workers,
@@ -521,6 +529,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	}
 
 	m.echoes.bpm, m.echoes.tickFrames = m.bpm, frame.details.Samples
+	m.publishTick(frame.details.Samples, int(frame.details.SampleRate))
 	mixData = m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate, mixData)
 	if mix := m.soundBlaster; mix != nil {
 		mix.SetPlaybackRate(int(frame.details.SampleRate))
@@ -543,6 +552,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DrainVoiceTails(bus *mixing.StereoMixer) {
+	position := &m.echoes.timeline.position
+	if position.Rate > 0 && position.Playing {
+		position.Draining = true
+		position.Frames = len(bus.Frames)
+		m.publish(*position)
+		position.Frame += int64(position.Frames)
+		position.PPQ += float64(position.Frames) * position.Tempo / (60 * float64(position.Rate))
+	}
+
 	bus.SetMixProfile(m.us.MixProfile)
 	var counts mixing.VoiceCounts
 	remaining := 0
