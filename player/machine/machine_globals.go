@@ -17,7 +17,12 @@ type globals[TGlobalVolume Volume] struct {
 	synv  volume.Volume // synth volume
 	sampv volume.Volume // sample volume
 
-	sharedLoop patternLoop
+	sharedLoop   patternLoop
+	localFilters bool
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetLocalFilters(enabled bool) {
+	m.localFilters = enabled
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetTempo(tempo int) error {

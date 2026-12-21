@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"slices"
+
 	"github.com/gotracker/playback/format/common"
 	"github.com/gotracker/playback/format/s3m/channel"
 	s3mPanning "github.com/gotracker/playback/format/s3m/panning"
@@ -12,6 +14,8 @@ import (
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/song"
+	"github.com/gotracker/playback/voice/loop"
+	"github.com/gotracker/playback/voice/pcm"
 )
 
 type Song struct {
@@ -21,6 +25,48 @@ type Song struct {
 	ChannelOrders   []index.Channel
 	NumChannels     int
 	FMVolume        s3mVolume.FineVolume
+	MODLoops        [][]byte
+}
+
+func (s *Song) PlaybackCopy() song.Data {
+	if len(s.MODLoops) == 0 {
+		return s
+	}
+
+	player := *s
+	player.Instruments = slices.Clone(s.Instruments)
+	for slot, raw := range s.MODLoops {
+		if len(raw) == 0 || s.Instruments[slot] == nil {
+			continue
+		}
+
+		inst := *s.Instruments[slot]
+		source, ok := inst.Inst.(*instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning])
+		if !ok || source.SustainLoop == nil || !source.SustainLoop.Enabled() {
+			continue
+		}
+
+		var bounds loop.Settings
+		switch active := source.SustainLoop.(type) {
+		case *loop.Normal:
+			bounds = active.Settings
+		case *loop.Legacy:
+			bounds = active.Settings
+		}
+
+		if bounds.Begin < 0 || bounds.End > len(raw) || bounds.End <= bounds.Begin {
+			continue
+		}
+
+		local := *source
+		frames := slices.Clone(raw)
+		local.Sample = pcm.NewSample(frames, len(frames), 1, pcm.SampleDataFormat8BitSigned)
+		local.InvertLoop = frames[bounds.Begin:bounds.End]
+		inst.Inst = &local
+		player.Instruments[slot] = &inst
+	}
+
+	return &player
 }
 
 func (s Song) GetMachineSettings() any {
@@ -56,18 +102,14 @@ func (s Song) GetChannelSettings(channelNum index.Channel) song.ChannelSettings 
 func (s Song) GetRowRenderStringer(row song.Row, channels int, longFormat bool) render.RowStringer {
 	nch := min(s.NumChannels, channels)
 	vm := render.NewRowViewModel[channel.Data](nch)
-	rowData := vm.Channels[:0]
 	song.ForEachRowChannel(row, func(ch index.Channel, d song.ChannelData[s3mVolume.Volume]) (bool, error) {
 		if int(ch) >= nch || !s.ChannelSettings[ch].Enabled || s.ChannelSettings[ch].Muted {
 			return true, nil
 		}
-		rowData = append(rowData, d.(channel.Data))
+
+		vm.Channels[ch] = d.(channel.Data)
 		return true, nil
 	})
-	for len(rowData) < nch {
-		rowData = append(rowData, channel.Data{})
-	}
-	vm.Channels = rowData
 	return render.FormatRowText(vm, longFormat)
 }
 

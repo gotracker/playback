@@ -10,6 +10,19 @@ import (
 	"github.com/gotracker/playback/player/machine"
 )
 
+type filterPolicy[TPeriod period.Period] DataEffect
+
+func (e filterPolicy[TPeriod]) String() string    { return fmt.Sprintf("S%02x", byte(e)) }
+func (e filterPolicy[TPeriod]) TraceData() string { return e.String() }
+
+func (e filterPolicy[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
+	if state, ok := m.(interface{ SetLocalFilters(bool) }); ok {
+		state.SetLocalFilters(e&1 != 0)
+	}
+
+	return nil
+}
+
 type MacroTable struct {
 	Parameterized [16][32]byte
 	Fixed         [128][32]byte
@@ -110,6 +123,16 @@ func runFilterMacro(target macroFilter, ch index.Channel, macro *[32]byte, param
 			cutoff = 0x80 | uint8(message)
 		case 1:
 			resonance = 0x80 | uint8(message)
+		case 2:
+			if mode, ok := target.(interface {
+				SetChannelITFilterMode(index.Channel, bool, bool) error
+			}); ok && uint8(message) < 0x20 {
+				if err := mode.SetChannelITFilterMode(ch, message&0x10 != 0, extended); err != nil {
+					return err
+				}
+			}
+
+			continue
 		default:
 			continue
 		}

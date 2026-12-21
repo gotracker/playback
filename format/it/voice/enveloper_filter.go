@@ -2,14 +2,48 @@ package voice
 
 import "github.com/gotracker/playback/filter"
 
-func (v *itVoice[TPeriod]) SetITFilter(cutoff, resonance uint8, extended bool) {
+func (v *itVoice[TPeriod]) PrepareFilterAttack(local bool) {
+	v.localFilters = local
 	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
-		stage.ApplyInstrument(filter.ITResonantFilterParams{Cutoff: cutoff, Resonance: resonance, ExtendedFilterRange: extended})
+		stage.ResetHistory()
+	}
+}
+
+func (v *itVoice[TPeriod]) initializeFilter() {
+	stage, ok := v.voiceFilter.(*filter.ResonantFilter)
+	if !ok || v.inst == nil {
+		return
+	}
+
+	params, preset := v.inst.GetVoiceFilterInfo().Params.(filter.ITResonantFilterParams)
+	if v.localFilters && (params.Cutoff|params.Resonance)&0x80 == 0 && !v.IsFilterEnvelopeEnabled() {
+		stage.Suspend()
+		return
+	}
+
+	if preset {
+		stage.ApplyControls(params)
+	}
+
+	v.applyFilterEnvelope(true)
+}
+
+func (v *itVoice[TPeriod]) SetITFilterMode(highpass bool, extended bool) {
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.SetHighpass(highpass)
+	} else {
+		v.voiceFilter = filter.NewITResonantFilter(0, 0, extended, highpass)
+	}
+}
+
+func (v *itVoice[TPeriod]) SetITFilter(cutoff, resonance uint8, extended, trigger bool) {
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.ApplyControls(filter.ITResonantFilterParams{Cutoff: cutoff, Resonance: resonance, ExtendedFilterRange: extended})
 	} else {
 		v.voiceFilter = filter.NewITResonantFilter(cutoff, resonance, extended, false)
 	}
 
-	v.applyFilterEnvelope(false)
+	v.applyFilterEnvelope(trigger)
 }
 
 func (v *itVoice[TPeriod]) applyFilterEnvelope(trigger bool) {

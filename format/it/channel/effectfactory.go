@@ -252,14 +252,14 @@ func volumeSlideFactory[TPeriod period.Period](mem *Memory, cd Command, ce DataE
 
 func soundControlEffect[TPeriod period.Period](data Data[TPeriod]) EffectIT {
 	switch data.EffectParameter & 0xF {
-	case 0x0, 0x1:
+	case 0x0, 0x1: // Surround Off/On
 		return SurroundOn[TPeriod](data.EffectParameter)
-	case 0x8: // Reverb Off
-	case 0x9: // Reverb On
+	case 0x8, 0x9: // Reverb Off/On
+		return playback.ReverbSend[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{Command: 'S', Enabled: data.EffectParameter == 0x99}
 	case 0xA: // Center Surround
 	case 0xB: // Quad Surround
-	case 0xC: // Global Filters
-	case 0xD: // Local Filters
+	case 0xC, 0xD: // Global/Local Filters
+		return filterPolicy[TPeriod](data.EffectParameter)
 	case 0xE: // Play Forward
 	case 0xF: // Play Backward
 	}

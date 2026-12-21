@@ -23,18 +23,33 @@ type Format interface {
 }
 
 type formatEntry struct {
-	suffixes []string
-	loader   Format
+	suffixes   []string
+	loader     Format
+	recognizes func([]byte) bool
 }
 
 var supportedFormats = []formatEntry{
-	{[]string{"xm"}, xm.XM},
-	{[]string{"it"}, it.IT},
-	{[]string{"s3m"}, s3m.S3M},
-	{[]string{"mod"}, mod.MOD},
+	{[]string{"xm"}, xm.XM, func(header []byte) bool { return len(header) >= 17 && string(header[:17]) == "Extended Module: " }},
+	{[]string{"it"}, it.IT, func(header []byte) bool { return len(header) >= 4 && string(header[:4]) == "IMPM" }},
+	{[]string{"s3m"}, s3m.S3M, func(header []byte) bool { return len(header) >= 48 && string(header[44:48]) == "SCRM" }},
+	{[]string{"mod"}, mod.MOD, recognizesMOD},
 }
 
 var errUnsupported = errors.New("unsupported format")
+
+func recognizesMOD(header []byte) bool {
+	if len(header) < 1084 {
+		return false
+	}
+
+	sig := string(header[1080:1084])
+	switch sig {
+	case "M.K.", "M!K!", "FLT4", "FLT8", "2CHN", "4CHN", "6CHN", "8CHN":
+		return true
+	}
+
+	return sig[2:] == "CH" && sig[1] >= '0' && sig[1] <= '9' && sig >= "10CH" && sig <= "32CH"
+}
 
 func (entry formatEntry) matches(hint string) bool {
 	if hint == "" {
@@ -68,8 +83,8 @@ func LoadFromReader(format string, r io.ReadSeeker, features ...feature.Feature)
 		return nil, nil, err
 	}
 
-	var firstErr error
-	for _, entry := range supportedFormats {
+	failures := make([]error, len(supportedFormats))
+	for idx, entry := range supportedFormats {
 		if !entry.matches(format) {
 			continue
 		}
@@ -83,17 +98,31 @@ func LoadFromReader(format string, r io.ReadSeeker, features ...feature.Feature)
 			return data, entry.loader, nil
 		}
 
-		if firstErr == nil {
-			firstErr = err
-		}
+		failures[idx] = err
 	}
 
 	if _, err := r.Seek(pos, io.SeekStart); err != nil {
 		return nil, nil, err
 	}
 
-	if format != "" && firstErr != nil {
-		return nil, nil, firstErr
+	var header [1084]byte
+	var size int
+	if format == "" {
+		size, err = io.ReadFull(r, header[:])
+		if _, seekErr := r.Seek(pos, io.SeekStart); seekErr != nil {
+			return nil, nil, seekErr
+		}
+
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return nil, nil, err
+		}
+	}
+
+	for idx, failure := range failures {
+		recognizes := supportedFormats[idx].recognizes
+		if failure != nil && (format != "" || recognizes != nil && recognizes(header[:size])) {
+			return nil, nil, failure
+		}
 	}
 
 	return nil, nil, errUnsupported

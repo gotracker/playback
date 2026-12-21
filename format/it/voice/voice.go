@@ -60,6 +60,7 @@ type itVoice[TPeriod Period] struct {
 	carry              envelopePositions
 	vol0Opt            component.Vol0Optimization
 	voiceFilter        filter.Filter
+	localFilters       bool
 	cubicInterpolation bool
 
 	// finals
@@ -158,7 +159,7 @@ func (v *itVoice[TPeriod]) doAttack() {
 	v.panEnv.AttackAt(v.carry.pan)
 	v.filterEnv.AttackAt(v.carry.filter)
 	v.carry = envelopePositions{}
-	v.applyFilterEnvelope(true)
+	v.initializeFilter()
 	if v.voicer != nil {
 		v.voicer.Attack()
 	}
@@ -273,7 +274,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 	current, resonant := v.voiceFilter.(*filter.ResonantFilter)
 	params, valid := info.Params.(filter.ITResonantFilterParams)
 	if resonant && info.Name == "itresonant" && valid {
-		current.ApplyInstrument(params)
+		current.ApplyControls(params)
 	} else if !resonant || info.Name != "" {
 		f, err := itFilter.Factory(info.Name, inst.SampleRate, info.Params)
 		if err != nil {

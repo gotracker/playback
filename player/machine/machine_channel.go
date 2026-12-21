@@ -76,6 +76,16 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	})
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ApplyChannelGain(ch index.Channel, amount int, absolute bool) error {
+	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if gain, ok := c.cv.(interface{ ApplyChannelGain(int, bool) }); ok {
+			gain.ApplyChannelGain(amount, absolute)
+		}
+
+		return nil
+	})
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelMixingVolume(ch index.Channel, v TMixingVolume) error {
 	if v.IsInvalid() {
 		return fmt.Errorf("channel[%d] mixing volume out of range: %v", ch, v)
@@ -270,10 +280,22 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	})
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelITFilterMode(ch index.Channel, highpass, extended bool) error {
+	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if source, ok := c.cv.(interface{ SetITFilterMode(bool, bool) }); ok {
+			source.SetITFilterMode(highpass, extended)
+		}
+
+		return nil
+	})
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelITFilter(ch index.Channel, cutoff, resonance uint8, extended bool) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
-		if source, ok := c.cv.(interface{ SetITFilter(uint8, uint8, bool) }); ok {
-			source.SetITFilter(cutoff, resonance, extended)
+		if source, ok := c.cv.(interface {
+			SetITFilter(uint8, uint8, bool, bool)
+		}); ok {
+			source.SetITFilter(cutoff, resonance, extended, c.filterAttack)
 		}
 
 		return nil

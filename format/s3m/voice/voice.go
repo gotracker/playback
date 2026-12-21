@@ -13,6 +13,7 @@ import (
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/component"
@@ -24,6 +25,7 @@ type s3mVoice struct {
 	inst        *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
 	opl2Chip    *opl2.Chip
 	opl2Slots   *component.OPL2Slots
+	opl3Slots   *component.OPL3Slots
 	opl2Channel index.OPLChannel
 	pc          period.PeriodConverter[period.Amiga]
 	sampleRate  frequency.Frequency
@@ -38,6 +40,7 @@ type s3mVoice struct {
 	component.PanModulator[s3mPanning.Panning]
 	opl2               component.OPL2Registers
 	opl2VolumeGated    bool
+	channelGain        s3mVolume.Volume
 	vol0Opt            component.Vol0Optimization
 	voiceFilter        filter.Filter
 	cubicInterpolation bool
@@ -52,6 +55,7 @@ var (
 
 func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) voice.RenderVoice[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning] {
 	v := &s3mVoice{
+		channelGain:        64,
 		cubicInterpolation: config.CubicInterpolation,
 		pc:                 config.PC,
 		opl2Chip:           config.OPLChip,
@@ -90,12 +94,32 @@ func (v *s3mVoice) SetOPL2Chip(chip *opl2.Chip) {
 	v.BindOPL2(chip, nil)
 }
 
+func (v *s3mVoice) BindOPL3(slots *component.OPL3Slots) {
+	v.opl3Slots = slots
+	if current, ok := v.voicer.(*fmVoice); ok {
+		current.BindOPL3(slots)
+	}
+}
+
 func (v *s3mVoice) BindOPL2(chip *opl2.Chip, slots *component.OPL2Slots) {
+	v.opl3Slots = nil
 	v.opl2Chip = chip
 	v.opl2Slots = slots
 	if fm, ok := v.voicer.(*fmVoice); ok {
 		fm.Bind(chip, slots)
 	}
+}
+
+func (v *s3mVoice) ApplyChannelGain(amount int, absolute bool) {
+	if !absolute {
+		amount += int(v.channelGain)
+	}
+
+	v.channelGain = s3mVolume.Volume(min(max(amount, 0), 64))
+}
+
+func (v *s3mVoice) GetFinalVolume() volume.Volume {
+	return v.AmpModulator.GetFinalVolume() * v.channelGain.ToVolume()
 }
 
 func (v *s3mVoice) doAttack() {
@@ -212,7 +236,12 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 
 		var o fmVoice
 		o.Setup(v.opl2Chip, int(v.opl2Channel), v.opl2, v.pc, inst.SampleRate, inst.GetDefaultVolume())
-		o.Bind(v.opl2Chip, v.opl2Slots)
+		if v.opl3Slots != nil {
+			o.BindOPL3(v.opl3Slots)
+		} else {
+			o.Bind(v.opl2Chip, v.opl2Slots)
+		}
+
 		v.voicer = &o
 
 	default:
@@ -311,6 +340,18 @@ func (v *s3mVoice) Tick() error {
 			gain = 0
 		}
 
+		if v.opl3Slots != nil {
+			pan := v.GetPan().AddDelta(v.GetPanDelta())
+			switch {
+			case pan == s3mPanning.Surround:
+				o.SetOPLPan(128)
+			case pan >= 256:
+				o.SetOPLPan(int(pan) - 256)
+			default:
+				o.SetOPLPan(int(pan) * 256 / 15)
+			}
+		}
+
 		o.Advance(gain, fp)
 	}
 
@@ -330,6 +371,8 @@ func (v *s3mVoice) Clone(bool) voice.Voice {
 		cubicInterpolation: v.cubicInterpolation,
 		inst:               v.inst,
 		opl2Chip:           v.opl2Chip,
+		opl2Slots:          v.opl2Slots,
+		opl3Slots:          v.opl3Slots,
 		opl2Channel:        v.opl2Channel,
 		stopped:            v.stopped,
 		AmpModulator:       v.AmpModulator.Clone(),
@@ -337,6 +380,7 @@ func (v *s3mVoice) Clone(bool) voice.Voice {
 		PanModulator:       v.PanModulator.Clone(),
 		opl2:               v.opl2.Clone(),
 		opl2VolumeGated:    v.opl2VolumeGated,
+		channelGain:        v.channelGain,
 		vol0Opt:            v.vol0Opt.Clone(),
 	}
 

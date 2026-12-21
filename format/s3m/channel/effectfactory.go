@@ -109,10 +109,14 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		return NewVibratoVolumeSlide(mem, d.Command, d.Info)
 	case 'L': // Porta+Volume Slide
 		return NewPortaVolumeSlide(mem, d.Command, d.Info)
-	case 'M': // unused
-		return nil
-	case 'N': // unused
-		return nil
+	case 'M':
+		if d.Info > 64 {
+			return nil
+		}
+
+		return mixVolume{'M', d.Info}
+	case 'N':
+		return mixVolume{'N', mem.channelSlide.Coalesce(d.Info)}
 	case 'O': // Sample Offset
 		if d.Info == 0 && mem.Shared != nil && mem.Shared.IgnoreOffsetRecall {
 			return nil
@@ -133,6 +137,14 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		return FineVibrato(d.Info)
 	case 'V': // Global Volume
 		return SetGlobalVolume(d.Info)
+	case 'W':
+		return mixVolume{'W', mem.globalSlide.Coalesce(d.Info)}
+	case 'X':
+		if d.Info <= 0x80 || d.Info == 0xa4 {
+			return StereoPan(d.Info)
+		}
+
+		return nil
 	default:
 	}
 
@@ -171,7 +183,11 @@ func specialEffect(mem *Memory, data Data) playback.Effect {
 		return NoteDelay(data.Info)
 	case 0xE: // Pattern Delay
 		return PatternDelay(data.Info)
-	//case 0xF: // Funk Repeat (invert loop)
+	case 0xF:
+		if mem.Shared != nil && mem.Shared.ModCompatibility {
+			return invertLoop(data.Info & 15)
+		}
+
 	default:
 	}
 	return UnhandledCommand{Command: data.Command, Info: data.Info}
@@ -221,12 +237,11 @@ func volumeSlideFactory(mem *Memory, cd uint8, ce DataEffect) playback.Effect {
 
 func soundControlEffect(data Data) playback.Effect {
 	switch data.Info & 0xF {
-	case 0x0: // Surround Off
-	case 0x1: // Surround On
-		// only S91 is supported directly by S3M
+	case 0x0, 0x1: // Surround Off/On
+		// only S91 is supported directly by S3M (OpenMPT has additional surround commands)
 		return SurroundOn(data.Info)
-	case 0x8: // Reverb Off
-	case 0x9: // Reverb On
+	case 0x8, 0x9: // Reverb Off/On
+		return playback.ReverbSend[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{Command: 'S', Enabled: data.Info == 0x99}
 	case 0xA: // Center Surround
 	case 0xB: // Quad Surround
 	case 0xC: // Global Filters

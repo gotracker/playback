@@ -28,7 +28,7 @@ func (c Command) ToRune() rune {
 	case c >= 10 && c < 36:
 		return 'A' + rune(c-10)
 	default:
-		panic("effect out of range")
+		return '?'
 	}
 }
 

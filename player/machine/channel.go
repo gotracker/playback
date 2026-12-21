@@ -43,30 +43,18 @@ type channel[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	}
 	newNote NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]
 
-	glissando     bool
-	surround      bool
-	volumeGated   bool
-	filter        filter.Filter
-	pluginSlot    uint32
-	filterEnabled bool
-	nna           note.Action
-	playing       noteIdentity
+	glissando    bool
+	surround     bool
+	volumeGated  bool
+	filter       filter.Filter
+	pluginSlot   uint32
+	reverb       bool
+	filterAttack bool
+	nna          note.Action
+	playing      noteIdentity
 
 	cv        voice.RenderVoice[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 	pastNotes pastNoteList
 
 	instructions []instruction.Instruction
-}
-
-type channelInfo[TPeriod Period, TMixingVolume, TVolume Volume, TPanning Panning] struct {
-	Period TPeriod
-	Inst   *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
-}
-
-type channelTargets[TPeriod Period, TMixingVolume, TVolume Volume, TPanning Panning] struct {
-	channelInfo[TPeriod, TMixingVolume, TVolume, TPanning]
-
-	Pos        optional.Value[sampling.Pos]
-	Action     note.Action
-	ActionTick int
 }

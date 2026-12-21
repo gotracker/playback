@@ -17,6 +17,7 @@ type PCM[TMixingVolume, TVolume types.Volume, TPanning types.Panning] struct {
 	Sample               pcm.Sample
 	Loop                 loop.Loop
 	SustainLoop          loop.Loop
+	InvertLoop           []byte
 	Panning              optional.Value[TPanning]
 	MixingVolume         optional.Value[TMixingVolume]
 	FadeOut              fadeout.Settings

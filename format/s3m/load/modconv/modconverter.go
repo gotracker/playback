@@ -17,6 +17,7 @@ type modPlayback struct {
 	proTracker bool
 	pan7Bit    bool
 	ignorePan  bool
+	invertLoop bool
 }
 
 func detectPlayback(file *modfile.File) modPlayback {
@@ -28,7 +29,7 @@ func detectPlayback(file *modfile.File) modPlayback {
 		}
 	}
 
-	var left, extended bool
+	var left, extended, invertLoop bool
 	var maxPan byte
 	for _, pattern := range file.Patterns {
 		for _, row := range pattern {
@@ -47,6 +48,7 @@ func detectPlayback(file *modfile.File) modPlayback {
 					left = left || param < 0x80
 					extended = extended || param > 0x8f && param != 0xa4
 				case 14:
+					invertLoop = invertLoop || param > 0xf0
 					if param>>4 == 8 {
 						maxPan = max(maxPan, param<<4)
 					}
@@ -59,6 +61,7 @@ func detectPlayback(file *modfile.File) modPlayback {
 		proTracker: proTracker,
 		pan7Bit:    left && !extended && maxPan >= 0x30,
 		ignorePan:  proTracker && maxPan < 0x30,
+		invertLoop: invertLoop,
 	}
 }
 
@@ -377,11 +380,26 @@ func ReadWithRestart(r io.Reader) (*s3mfile.File, uint8, error) {
 }
 
 func ReadWithPlayback(r io.Reader) (*s3mfile.File, uint8, bool, error) {
+	file, restart, options, err := ReadWithOptions(r)
+	return file, restart, options.ProTracker, err
+}
+
+type PlaybackOptions struct {
+	ProTracker bool
+	OneShot    bool
+	InvertLoop bool
+}
+
+func ReadWithOptions(r io.Reader) (*s3mfile.File, uint8, PlaybackOptions, error) {
 	mf, err := modfile.Read(r)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, PlaybackOptions{}, err
 	}
 
+	return Convert(mf)
+}
+
+func Convert(mf *modfile.File) (*s3mfile.File, uint8, PlaybackOptions, error) {
 	// assume we've got a valid channel number at this pattern:row
 	numCh := len(mf.Patterns[0][0])
 
@@ -431,7 +449,7 @@ func ReadWithPlayback(r io.Reader) (*s3mfile.File, uint8, bool, error) {
 	for i, p := range mf.Patterns {
 		pattern, err := convertMODPatternToS3M(&p, mode)
 		if err != nil {
-			return nil, 0, false, err
+			return nil, 0, PlaybackOptions{}, err
 		}
 
 		if pattern == nil {
@@ -445,7 +463,7 @@ func ReadWithPlayback(r io.Reader) (*s3mfile.File, uint8, bool, error) {
 	for instNum, inst := range mf.Head.Instrument {
 		scrs, err := convertMODInstrumentToS3M(instNum, &inst, mf.Samples[instNum], numCh)
 		if err != nil {
-			return nil, 0, false, err
+			return nil, 0, PlaybackOptions{}, err
 		}
 
 		if scrs == nil {
@@ -460,5 +478,11 @@ func ReadWithPlayback(r io.Reader) (*s3mfile.File, uint8, bool, error) {
 		restart = 0
 	}
 
-	return &f, restart, mode.proTracker, nil
+	opt := PlaybackOptions{
+		ProTracker: mode.proTracker,
+		OneShot:    mode.ignorePan && mf.Head.RestartPos != 0x7f,
+		InvertLoop: mode.invertLoop,
+	}
+
+	return &f, restart, opt, nil
 }

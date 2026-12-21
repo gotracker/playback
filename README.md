@@ -33,6 +33,10 @@ Not well, but it's good enough to play some moderately complex stuff.
 
 Take a look at a few examples provided in the [internal/examples](internal/examples) folder. They will be able to show a start-to-finish example of the player, final stage mixing, and format conversion code in action.
 
+`format.Load` and `format.LoadFromReader("", reader)` try each decoder in order. If none succeeds, a recognized file signature gives you that decoder's error. Unrecognized data returns `unsupported format`. To request a specific decoder, pass a hint such as `format.LoadFromReader("xm", reader)`.
+
+An unhandled command returns an error with the format, zero-based order, row and channel, and the command bytes. Check `machine.NewMachine` for errors on the starting row and `Advance` or `Tick` for later rows. Set `UserSettings.IgnoreUnknownEffect` to `true` to skip just the unhandled command. That keeps the song playing, not necessarily the way its author intended.
+
 For caller-owned stereo buffers, device callbacks and sample-timed gain or balance changes, see [pull rendering](mixing/STEREO.md#pull-rendering).
 
 For instrument and group routing, shared effects, convolution and spatial output, see [audio buses](mixing/STEREO.md#audio-buses).
@@ -41,26 +45,34 @@ For an optional physical voice budget, generation-safe note actions and per-voic
 
 For optional worker threads with deterministic stereo, bus and premix output, see [parallel rendering](mixing/STEREO.md#parallel-rendering).
 
+### Tracker audio settings
+
+Set these fields on `player/machine/settings.UserSettings` before calling `machine.NewMachine`:
+
+* `OpenMPTOPL3` selects 18 two-operator melodic voices with left, center and right routing. Opal runs at 49,716 Hz and the player resamples the stereo mix to the output rate. The default is native mono OPL2 with nine voices.
+* `SongReverb` enables the GM Plate send by default. `SongReverbDepth` accepts 1 through 16; zero selects the default depth of 8. `S98` and `S99` override the send per channel, as do `X98` and `X99` in ModPlug and OpenMPT XM files. An active plugin destination takes priority. This send includes dry sound and is separate from the wet-only `mixing.Reverb` bus effect.
+
+The GM Plate runs for five seconds after the last active send, even if that send contained silence. It uses OpenMPT's SSE2 rounding on x86 and scalar rounding elsewhere. Both paths are implemented in Go.
+
+IT files can route DMO Echo from instruments, channels, or the master mix. A master slot takes the current mix, including the song reverb return, and combines it with any explicit sends to that slot. Saved gain, dry ratio, mix mode, bypass, and forward routing apply separately from Echo's own wet/dry setting. `Z7F` with zero resonance bypasses the IT resonant filter on a new note; mid-note it preserves the current response.
+
 ## Bugs
 
-### Known bugs
+### Known bugs and limitations
 
 | Tags | Notes |
 |------|-------|
-| `player` | Unknown/unhandled commands (effects) will cause a panic. There aren't many left, but there are still some laying around. |
-| `player` | The rendering system is fairly bad - it originally was designed only to work with S3M, but we decided to rework some of it to be more flexible. We managed to pull most of the mixing functionality out into somewhat generic structures/algorithms, but it still needs a lot of work. |
-| `loader` | Attempting to load a corrupted tracker file may cause the deserializer to panic or go running off into the weeds indefinitely. |
-| `mod` | MOD file support is buggy, at best. |
-| `mod` `loader` | MOD files are up-converted to S3M internally and the S3M player uses NTSC-based lookup tables, so with a PAL-based MOD, the period values produced will end up being very slightly divergent from what is expected, as the S3M format converts note information to key-octave pairs, opting to look up the period information at time of need instead. |
-| `xm` | XM file support is in a somewhat nascent state. Playback should work alright, but some things like Linear Frequency Slides are a little rough. |
-| `it` | IT file support is in a somewhat nascent state. Playback should work alright in most cases, but some things like DSP plugins will not function. |
-| `s3m` `opl2` | Attempting to play an S3M file with Adlib/OPL2 instruments does not produce the expected output. The OPL2 code has something wrong with it - it sounds pretty bad, though steps have been taken to remedy its strange output. |
-| `mod` `s3m` | Amiga Paula/"LED" low-pass filter support is available, but the filter itself is a very lazy (and very over-optimized) Butterworth implementation. It will not produce the expected output. |
-| `s3m` | SoundBlaster low-pass filter support is available, but comes in the form of a reused Amiga Paula low-pass (3.2kHz) filter. It does not function on the final output data, but instead the separate pre-final output channels. Taking all that into account, the output will not match expectations, but will perform relatively ok. |
-| `xm` `opl2` | Attempting to play an XM file with Adlib/OPL2 instruments does not work. Most of the code for playback is there, but there's none for loading OPL2 instruments from file, so there's no way for the instruments to make it to the playback code. |
-| `player` | Channel readouts are lazily attempted to match the layout from the tracker the song file came from. As a result, there are probably strange artifacts presented in it by the attempted simulation. |
-| `player` `mixing` | The mixer still uses some simple saturation mixing techniques, but it's a lot better than it used to be. |
-| `xm` `it` | Linear Frequency Slide support uses an _in-situ_ floating point power-of-2 calculation, which may be very slow on some hardware. Additionally, it is not going to match what Fasttracker II and Impulse Tracker do internally - using a pre-calculated lookup table - so the output may sound slightly different from expectation. |
+| `mod` `loader` | Not every MOD signature is recognized. `4CHN` and `6CHN` work, but apparently `5CHN` was asking too much. Startrekker's `FLT4` and `FLT8` are recognized; `EXO4` and `EXO8` aren't. |
+| `mod` `loader` | Conversion to S3M rounds periods to the nearest table note. For example, 414 becomes 404. If the composer put it between notes on purpose, that bit of tuning is gone. |
+| `mod` | `E00` and `E01` switch the 3275 Hz LED filter on and off. It runs at the output rate, not inside a clocked Amiga Paula resampler. |
+| `s3m` | `Pxy` panning slides are ignored. `Yxy` panbrello and `Zxx` MIDI macros are unhandled. |
+| `s3m` | The loader retains the Sound Blaster low-pass flag but doesn't emulate the hardware filter. |
+| `s3m` `opl2` | AdLib playback supports melodic patches, not the chip's hardware rhythm mode. |
+| `xm` `loader` | The loader rejects XMs with more than 32 channels, 256 patterns or 128 instruments. |
+| `xm` | `X98` and `X99` control reverb in recognized ModPlug/OpenMPT files, but `Yxy` panbrello and `X5x` waveform selection are unhandled. |
+| `it` | Of the plugins saved in an IT file, only DMO Echo runs. If a VST instrument supplies the bass, you're getting the bass-free mix. |
+| `mixing` | PCM playback uses linear interpolation by default or four-point cubic interpolation with `UserSettings.CubicInterpolation`. Neither is OpenMPT's anti-aliased sinc resampler, so pitching samples up can introduce aliasing. |
+| `mixing` | Stereo panning uses a sine/cosine curve. The same pan setting can give different left and right levels than in FastTracker II or OpenMPT. |
 
 ### Unknown bugs
 

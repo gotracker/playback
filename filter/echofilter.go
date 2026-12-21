@@ -65,15 +65,19 @@ func (e *EchoFilter) SetPlaybackRate(playback frequency.Frequency) {
 	e.Feedback = echoParameter(e.Feedback)
 	e.LeftDelay = echoParameter(e.LeftDelay)
 	e.RightDelay = echoParameter(e.RightDelay)
-	e.PanDelay = echoParameter(e.PanDelay)
+	e.PanDelay = float32(math.Round(float64(echoParameter(e.PanDelay))))
 	e.initialFeedback = volume.Volume(math.Sqrt(float64(1.0 - (e.Feedback * e.Feedback))))
 
 	playbackRate := float32(playback)
-	bufferSize := max(1, int(playbackRate*2)) + 1
+	bufferSize := max(1, int(playbackRate*2))
 
 	for c, delayMs := range [2]float32{e.LeftDelay, e.RightDelay} {
 		e.delay[c].delay = max(1, int((1+1999*delayMs)/1000*playbackRate))
 		e.delay[c].buf = make([]volume.Volume, bufferSize)
+	}
+
+	if e.PanDelay == 1 && e.delay[0].delay == bufferSize {
+		e.delay[0].delay = 0
 	}
 }
 

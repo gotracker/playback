@@ -207,7 +207,15 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Tick
 		}
 	}
 
-	if c.glissando && c.target.PortaActive {
+	if m.ticker.mode == LoopMOD && c.target.Inst != nil {
+		if pcm, ok := c.target.Inst.Inst.(*instrument.PCM[TMixingVolume, TVolume, TPanning]); ok && pcm.InvertLoop != nil {
+			if effect, ok := c.memory.(interface{ InvertMODLoop(int, []byte) }); ok {
+				effect.InvertMODLoop(m.ticker.current.Tick, pcm.InvertLoop)
+			}
+		}
+	}
+
+	if c.glissando && c.target.PortaActive && c.glissandoTick(m.ticker) {
 		if pitch, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			base := pitch.GetPeriod()
 			c.target.PortaBase.Set(base)

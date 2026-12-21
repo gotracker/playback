@@ -6,8 +6,15 @@ import (
 )
 
 type Info struct {
+	Slot   SlotMix
 	Name   string
 	Params any
+}
+
+type SlotMix struct {
+	Flags, Mode, Gain uint8
+	DryRatio          float32
+	Output            uint32
 }
 
 // Filter is an interface to a filter

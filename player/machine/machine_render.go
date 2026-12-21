@@ -452,9 +452,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		return nil, err
 	}
 
-	if returns := m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate); len(returns) != 0 {
-		mixData = append(mixData, returns...)
-	}
+	mixData = m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate, mixData)
 
 	if frame.stereo != nil {
 		remaining = max(remaining, m.echoes.pending())
@@ -489,7 +487,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Drai
 	}
 
 	if len(m.echoes.slots) != 0 {
-		m.echoes.mix(bus, len(bus.Frames), m.echoes.rate)
+		m.echoes.mix(bus, len(bus.Frames), m.echoes.rate, nil)
 		remaining = max(remaining, m.echoes.pending())
 	}
 

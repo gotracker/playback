@@ -28,7 +28,7 @@ func (c Command) ToRune() rune {
 	case c > 0 && c <= 26:
 		return '@' + rune(c)
 	default:
-		panic("effect out of range")
+		return '?'
 	}
 }
 

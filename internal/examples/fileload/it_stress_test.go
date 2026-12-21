@@ -903,6 +903,170 @@ func echoSong(split bool) *layout.Song[period.Linear] {
 	return data
 }
 
+func TestITReverbSend(t *testing.T) {
+	render := func(global bool, left, right channel.DataEffect, plugin uint32) []mixing.StereoFrame {
+		t.Helper()
+		data := echoSong(false)
+		data.ChannelPlugins = []uint32{plugin, 0}
+		data.ChannelSettings[1].InitialPanning = itPan.FromPan64(64)
+		for slot, command := range []channel.DataEffect{left, right} {
+			if command != 0 {
+				cell := &data.Patterns[0][0].(layout.Row[period.Linear])[slot]
+				cell.What |= itfile.ChannelDataFlagCommand
+				cell.Effect, cell.EffectParameter = 'S'-'@', command
+			}
+
+			cut := &data.Patterns[0][1].(layout.Row[period.Linear])[slot]
+			cut.What |= itfile.ChannelDataFlagCommand
+			cut.Effect, cut.EffectParameter = 'S'-'@', 0x98
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{SongReverb: global})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		var frames []mixing.StereoFrame
+		for range 3 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			frames = append(frames, out.Stereo.Frames...)
+		}
+
+		return frames
+	}
+
+	dry := render(false, 0, 0, 0)
+	left := render(false, 0x99, 0, 0)
+	right := render(true, 0x98, 0, 0)
+	plugin := render(false, 0x99, 0, 1)
+	const step = 16.0 / (1 << 27)
+	if left[0][0] >= dry[0][0] || math.Abs(float64(left[0][1]-dry[0][1])) > step || right[0][1] >= dry[0][1] || math.Abs(float64(right[0][0]-dry[0][0])) > step {
+		t.Fatalf("dry %v left %v right %v",
+			dry[0],
+			left[0],
+			right[0])
+	}
+
+	if left[96][0] <= 0 || right[96][1] <= 0 || left[165][1] == 0 || right[165][0] == 0 || plugin[96][0] != 0 || plugin[320][1] <= 0 {
+		t.Fatalf("first %v/%v, disabled %v/%v, plugin %v/%v",
+			left[96],
+			right[96],
+			left[165],
+			right[165],
+			plugin[96],
+			plugin[320])
+	}
+}
+
+func TestITEchoMaster(t *testing.T) {
+	render := func(premix bool, flags uint8, target uint32, channels []uint32) []byte {
+		t.Helper()
+		data := echoSong(false)
+		data.ChannelPlugins = channels
+		info := data.FilterPlugins[0]
+		info.Slot = filter.SlotMix{Flags: flags, Output: target}
+		data.FilterPlugins[0] = info
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		var pcmBytes []byte
+		if premix {
+			out.Stereo = nil
+			out.ReusePremix = true
+			out.OnGenerate = func(block *output.PremixData) {
+				pcmBytes = append(pcmBytes, out.Mixer().Flatten(block.SamplesLen, block.Data, block.MixerVolume, sampling.Format16BitLESigned)...)
+			}
+		}
+
+		for range 8 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if !premix {
+				pcmBytes = out.Stereo.AppendPCM16LE(pcmBytes)
+			}
+		}
+
+		return pcmBytes
+	}
+
+	for _, target := range []uint32{0, 0x81} {
+		for _, flags := range []uint8{0, 2} {
+			control := render(false, flags, target, []uint32{1, 1})
+			if !slices.ContainsFunc(control, func(value byte) bool { return value != 0 }) {
+				t.Fatal("silent Echo control")
+			}
+
+			for _, premix := range []bool{false, true} {
+				for _, channels := range [][]uint32{nil, {1, 0}, {1, 1}} {
+					if got := render(premix, flags|1, target, channels); !slices.Equal(got, control) {
+						t.Fatalf("master Echo differs: premix=%t flags=%d output=%x channels=%v",
+							premix,
+							flags,
+							target,
+							channels)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestITEchoSlotMix(t *testing.T) {
+	impulse := func(slot filter.SlotMix) []mixing.StereoFrame {
+		t.Helper()
+		data := echoSong(false)
+		info := data.FilterPlugins[0]
+		info.Slot = slot
+		data.FilterPlugins[0] = info
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		var frames []mixing.StereoFrame
+		for range 6 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			frames = append(frames, out.Stereo.Frames[0])
+		}
+
+		return frames
+	}
+
+	plain := impulse(filter.SlotMix{Flags: 2, Gain: 20})
+	full := impulse(filter.SlotMix{})
+	blend := impulse(filter.SlotMix{Gain: 20, DryRatio: 0.25})
+	chain := impulse(filter.SlotMix{Output: 0x81})
+	sub := impulse(filter.SlotMix{Mode: 1})
+	feedbackGain := volume.Volume(math.Sqrt(0.75))
+	if plain[0][0] <= 0 || plain[2][1] != 0 || full[0][0] != 0 || full[2][1] != plain[0][0]*feedbackGain || blend[0][0] != plain[0][0]/2 || blend[2][1] != full[2][1]*1.5 || sub[0][0] != plain[0][0] || sub[2][1] != -full[2][1] {
+		t.Fatalf("bypass %v full %v blend %v subtract %v",
+			plain,
+			full,
+			blend,
+			sub)
+	}
+
+	if chain[0][0] != 0 || chain[2][1] != 0 || chain[3][1] != 0 || chain[5][0] != full[2][1]*feedbackGain {
+		t.Fatalf("incorrect chain %v",
+			chain)
+	}
+}
+
 func TestITEchoRouting(t *testing.T) {
 	var shared volume.Volume
 	for _, split := range []bool{false, true} {

@@ -56,6 +56,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 	m.virtualOutputs[lowest].StartVoice(pn, entry.onStop)
 	entry.playing = c.playing
 	entry.pluginSlot = c.pluginSlot
+	entry.reverb = c.reverb
 	c.pastNotes.append(entry)
 }
 

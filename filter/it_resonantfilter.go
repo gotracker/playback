@@ -16,12 +16,14 @@ type itResonantFilterChannelData struct {
 
 // ResonantFilter is a modified 2-pole resonant filter
 type ResonantFilter struct {
-	channels [len(volume.StaticMatrix{})]itResonantFilterChannelData
-	a0       volume.Volume
-	b0       volume.Volume
-	b1       volume.Volume
+	channels      [len(volume.StaticMatrix{})]itResonantFilterChannelData
+	a0            volume.Volume
+	b0            volume.Volume
+	b1            volume.Volume
+	subtractInput bool
 
 	enabled             bool
+	suspended           bool
 	resonance           optional.Value[uint8]
 	cutoff              optional.Value[uint8]
 	highpass            bool
@@ -47,6 +49,22 @@ func NewITResonantFilter(cutoff uint8, resonance uint8, extendedFilterRange bool
 
 func (f *ResonantFilter) ApplyInstrument(params ITResonantFilterParams) {
 	f.highpass = params.Highpass
+	f.ApplyControls(params)
+}
+
+func (f *ResonantFilter) SetHighpass(highpass bool) {
+	f.suspended = false
+	f.highpass = highpass
+	f.recalculate(false)
+}
+
+func (f *ResonantFilter) Suspend() {
+	f.enabled = false
+	f.suspended = true
+}
+
+func (f *ResonantFilter) ApplyControls(params ITResonantFilterParams) {
+	f.suspended = false
 	f.extendedFilterRange = params.ExtendedFilterRange
 	if params.Resonance&0x80 != 0 {
 		f.resonance.Set(params.Resonance & 0x7f)
@@ -105,7 +123,7 @@ func (f *ResonantFilter) process(state *itResonantFilterChannelData, sample volu
 
 	wet := sample*f.a0 + min(max(state.ynz1, -2), 2)*f.b0 + min(max(state.ynz2, -2), 2)*f.b1
 	state.ynz2, state.ynz1 = state.ynz1, wet
-	if f.highpass {
+	if f.subtractInput {
 		state.ynz1 -= sample
 	}
 
@@ -113,6 +131,10 @@ func (f *ResonantFilter) process(state *itResonantFilterChannelData, sample volu
 }
 
 func (f *ResonantFilter) recalculate(trigger bool) {
+	if f.suspended {
+		return
+	}
+
 	cutoff, set := f.cutoff.Get()
 	if !set {
 		cutoff = 127
@@ -137,40 +159,39 @@ func (f *ResonantFilter) recalculate(trigger bool) {
 		f.enabled = true
 	}
 
-	filterRange := 24.0
+	filterRange := float32(24)
 	if f.extendedFilterRange {
 		filterRange = 20
 	}
 
-	const dampingFactorDivisor = ((24.0 / 128.0) / 20.0)
-	dampingFactor := math.Pow(10.0, -float64(resonance)*dampingFactorDivisor)
+	const dampingFactorDivisor float32 = (24.0 / 128.0) / 20.0
+	dampingFactor := float32(math.Pow(10, float64(-float32(resonance)*dampingFactorDivisor)))
+	rate := float32(f.playbackRate)
+	exponent := 0.25 + float32(scaled)/(512*filterRange)
+	freq := 110 * float32(math.Exp2(float64(exponent)))
+	fc := float32(2*math.Pi) * min(max(freq, 120), 20000, rate/2)
 
-	rate := float64(f.playbackRate)
-	freq := 110 * math.Exp2(0.25+float64(scaled)/(512*filterRange))
-	fc := 2 * math.Pi * min(max(freq, 120), 20000, rate/2)
-
-	var d, e float64
+	var loss, energy float32
 	if f.extendedFilterRange {
-		r := fc / rate
-		d = (2*dampingFactor - min((1-2*dampingFactor)*r, 2)) / r
-		e = 1 / (r * r)
+		ratio := fc / rate
+		loss = (2*dampingFactor - min((1-2*dampingFactor)*ratio, 2)) / ratio
+		energy = 1 / (ratio * ratio)
 	} else {
-		r := rate / fc
-
-		d = dampingFactor*r + dampingFactor - 1.0
-		e = r * r
+		ratio := rate / fc
+		loss = dampingFactor*ratio + dampingFactor - 1
+		energy = ratio * ratio
 	}
 
-	a := 1.0 / (1.0 + d + e)
-	b := (d + e + e) * a
-	c := -e * a
-	if f.highpass {
-		a = 1.0 - a
+	denominator := 1 + loss + energy
+	feed := 1 / denominator
+	f.subtractInput = f.highpass
+	if f.subtractInput {
+		feed = 1 - feed
 	}
 
-	f.a0 = volume.Volume(a)
-	f.b0 = volume.Volume(b)
-	f.b1 = volume.Volume(c)
+	f.a0 = volume.Volume(feed)
+	f.b0 = volume.Volume((loss + energy + energy) / denominator)
+	f.b1 = volume.Volume(-energy / denominator)
 }
 
 // UpdateEnv updates the filter with the value from the filter envelope
@@ -179,6 +200,10 @@ func (f *ResonantFilter) UpdateEnv(value uint8) {
 }
 
 func (f *ResonantFilter) SetEnvelopeModifier(modifier int, trigger bool) {
+	if trigger {
+		f.suspended = false
+	}
+
 	f.modifier = min(max(modifier, -256), 256)
 	f.recalculate(trigger)
 }

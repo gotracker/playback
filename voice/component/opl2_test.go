@@ -15,6 +15,71 @@ import (
 
 type testFM = OPL2[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
 
+type oplWrites map[uint32]uint8
+
+func (writes oplWrites) WriteReg(reg uint32, value uint8) { writes[reg] = value }
+
+func TestOPL3Ownership(t *testing.T) {
+	writes := make(oplWrites)
+	slots := &OPL3Slots{Chip: writes}
+	var voices [20]testFM
+	for idx := range voices {
+		current := &voices[idx]
+		patch := OPL2Registers{RegC0: 0x0d, Mod: OPL2Operator{Reg20: 0x21}, Car: OPL2Operator{Reg20: 0x22}}
+		current.Setup(nil, 0, patch, s3mPeriod.S3MAmigaConverter, 8363, 64)
+		current.BindOPL3(slots)
+		current.DeferredAttack()
+		current.Advance(1, 856)
+		if idx >= 18 {
+			if current.channel != -1 || current.keyOn {
+				t.Fatalf("voice %d stole a held slot",
+					idx)
+			}
+
+			continue
+		}
+
+		bank := uint32(idx/9) << 8
+		reg := bank + uint32(idx%9)
+		operator := bank + uint32((idx%9)/3*8+idx%3)
+		if current.channel != idx || writes[0x20+operator] != 0x21 || writes[0x23+operator] != 0x22 || writes[0xa0+reg] == 0 || writes[0xb0+reg]&32 == 0 || writes[0xc0+reg] != 0x3d {
+			t.Fatalf("slot %d: %x",
+				idx,
+				writes)
+		}
+	}
+
+	for _, test := range []struct {
+		pan  int
+		want uint8
+	}{
+		{84, 0x1d},
+		{85, 0x3d},
+		{170, 0x3d},
+		{171, 0x2d},
+	} {
+		voices[17].SetOPLPan(test.pan)
+		if writes[0x1c8] != test.want || writes[0xc8] != 0x3d {
+			t.Fatalf("pan %d: %x",
+				test.pan,
+				writes)
+		}
+	}
+
+	voices[9].DeferredRelease()
+	voices[17].Cut()
+	voices[18].DeferredAttack()
+	voices[19].DeferredAttack()
+	voices[19].Advance(1, 856)
+	voices[9].Cut()
+	if voices[18].channel != 17 || voices[19].channel != 9 || writes[0x1b0]&32 == 0 || writes[0x1b8]&32 != 0 || writes[0xb8]&32 == 0 {
+		t.Fatalf("free/released reuse %d, %d: %x",
+			voices[18].channel,
+			voices[19].channel,
+			writes)
+	}
+}
+
 func TestOPL2Ownership(t *testing.T) {
 	chip := opl2.NewChip(49716, false)
 	var slots OPL2Slots

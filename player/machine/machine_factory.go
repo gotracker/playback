@@ -52,6 +52,10 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	}
 
 	factoryRegistry[tl] = func(songData song.Data, us settings.UserSettings) (MachineTicker, error) {
+		if source, ok := songData.(interface{ PlaybackCopy() song.Data }); ok {
+			songData = source.PlaybackCopy()
+		}
+
 		var m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 		// we have to use the songData's machine settings
 		sms := songData.GetMachineSettings()
@@ -96,20 +100,25 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		if err := m.SetBPM(bpm); err != nil {
 			return nil, err
 		}
+
 		if err := m.SetTempo(tempo); err != nil {
 			return nil, err
 		}
+
 		gv, err := song.GetGlobalVolume[TGlobalVolume](songData)
 		if err != nil {
 			return nil, err
 		}
+
 		if err := m.SetGlobalVolume(gv); err != nil {
 			return nil, err
 		}
+
 		mv, err := song.GetMixingVolume[TMixingVolume](songData)
 		if err != nil {
 			return nil, err
 		}
+
 		if err := m.SetMixingVolume(mv.ToVolume()); err != nil {
 			return nil, err
 		}
@@ -118,6 +127,12 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 
 		m.channels = make([]channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], channels)
 		m.actualOutputs = make([]render.Channel[TPeriod], channels)
+		if us.SongReverb {
+			m.echoes.enablePlate(us.SongReverbDepth)
+			for idx := range m.channels {
+				m.channels[idx].reverb = true
+			}
+		}
 
 		m.opl2Enabled = songData.IsOPL2Enabled()
 

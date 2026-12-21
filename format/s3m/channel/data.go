@@ -29,6 +29,7 @@ type Data struct {
 	Volume     s3mVolume.Volume
 	Command    uint8
 	Info       DataEffect
+	MODEffect  uint16
 }
 
 // HasNote returns true if there exists a note on the channel
@@ -110,6 +111,11 @@ func (d Data) String() string {
 
 	if d.HasInstrument() {
 		pieces[1] = fmt.Sprintf("%02d", d.Instrument)
+	}
+
+	if d.MODEffect != 0 {
+		pieces[3] = fmt.Sprintf("%03X", d.MODEffect)
+		return strings.Join(pieces, " ")
 	}
 
 	if d.HasVolume() {

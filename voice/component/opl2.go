@@ -42,6 +42,44 @@ type oplKey struct {
 
 type OPL2Slots [9]*oplKey
 
+type OPLRegisters interface {
+	WriteReg(uint32, uint8)
+}
+
+type OPL3Slots struct {
+	Chip   OPLRegisters
+	owners [18]*oplKey
+}
+
+func (slots *OPL3Slots) claim(key *oplKey) bool {
+	if key.channel >= 0 && slots.owners[key.channel] == key {
+		return true
+	}
+
+	selected := -1
+	for slot, owner := range slots.owners {
+		if owner == nil {
+			selected = slot
+			break
+		}
+
+		if !owner.keyOn {
+			selected = slot
+		}
+	}
+
+	if selected < 0 {
+		return false
+	}
+
+	if old := slots.owners[selected]; old != nil {
+		old.channel = -1
+	}
+
+	slots.owners[selected], key.channel = key, selected
+	return true
+}
+
 func (slots *OPL2Slots) claim(key *oplKey, preferred int) bool {
 	if slots == nil {
 		if preferred < 0 || preferred >= 9 {
@@ -87,8 +125,10 @@ func (slots *OPL2Slots) claim(key *oplKey, preferred int) bool {
 
 // OPL2 is an OPL2 component
 type OPL2[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
-	chip      *opl2.Chip
+	chip      OPLRegisters
 	slots     *OPL2Slots
+	opl3      *OPL3Slots
+	stereo    uint8
 	preferred int
 	oplKey
 	reg             OPL2Registers
@@ -99,7 +139,11 @@ type OPL2[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 
 // Setup sets up the OPL2 component
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Setup(chip *opl2.Chip, channel int, reg OPL2Registers, pc period.PeriodConverter[TPeriod], baseFreq frequency.Frequency, defaultVolume TVolume) {
-	o.chip = chip
+	o.chip, o.opl3, o.stereo = nil, nil, 0x30
+	if chip != nil {
+		o.chip = chip
+	}
+
 	o.preferred = channel
 	o.channel = -1
 	o.reg = reg
@@ -110,11 +154,28 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Setup(chip *opl2.Chip, channel i
 }
 
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Bind(chip *opl2.Chip, slots *OPL2Slots) {
-	if chip == o.chip && slots == o.slots {
+	var device OPLRegisters
+	if chip != nil {
+		device = chip
+	}
+
+	if device == o.chip && slots == o.slots && o.opl3 == nil {
 		return
 	}
 
-	o.chip, o.slots = chip, slots
+	o.chip, o.slots, o.opl3 = device, slots, nil
+	o.channel = -1
+	if o.keyOn {
+		o.DeferredAttack()
+	}
+}
+
+func (o *OPL2[TPeriod, TMixingVolume, TVolume]) BindOPL3(slots *OPL3Slots) {
+	if slots == nil || slots == o.opl3 {
+		return
+	}
+
+	o.chip, o.slots, o.opl3 = slots.Chip, nil, slots
 	o.channel = -1
 	if o.keyOn {
 		o.DeferredAttack()
@@ -140,7 +201,7 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) DeferredAttack() {
 		return
 	}
 
-	if !o.slots.claim(&o.oplKey, o.preferred) {
+	if o.opl3 != nil && !o.opl3.claim(&o.oplKey) || o.opl3 == nil && !o.slots.claim(&o.oplKey, o.preferred) {
 		o.keyOn = false
 		return
 	}
@@ -155,9 +216,39 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) SetPatch(reg OPL2Registers, rate
 	}
 }
 
+func (o *OPL2[TPeriod, TMixingVolume, TVolume]) SetOPLPan(pan int) {
+	if o.opl3 == nil {
+		return
+	}
+
+	var stereo uint8
+	if pan <= 170 {
+		stereo |= 0x10
+	}
+
+	if pan >= 85 {
+		stereo |= 0x20
+	}
+
+	if o.stereo != stereo {
+		o.stereo = stereo
+		if o.channel >= 0 {
+			o.writeC0()
+		}
+	}
+}
+
+func (o *OPL2[TPeriod, TMixingVolume, TVolume]) writeC0() {
+	value := o.reg.RegC0
+	if o.opl3 != nil {
+		value = value&^0x30 | o.stereo
+	}
+
+	o.chip.WriteReg(0xC0|o.channelRegister(), value)
+}
+
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) writePatch() {
 	// calculate the register addressing information
-	index := uint32(o.channel)
 	mod := o.getChannelIndex(o.channel)
 	car := mod + 0x03
 	ch := o.chip
@@ -175,14 +266,14 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) writePatch() {
 	ch.WriteReg(0x80|car, o.reg.Car.Reg80)
 	ch.WriteReg(0xE0|car, o.reg.Car.RegE0)
 
-	ch.WriteReg(0xC0|index, o.reg.RegC0)
+	o.writeC0()
 }
 
 // DeferredRelease deactivates the key-on bit
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) DeferredRelease() {
 	o.keyOn = false
 	if o.chip != nil && o.channel >= 0 {
-		o.chip.WriteReg(0xB0|uint32(o.channel), o.regB0)
+		o.chip.WriteReg(0xB0|o.channelRegister(), o.regB0)
 	}
 }
 
@@ -192,10 +283,12 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Cut() {
 		return
 	}
 
-	mod := twoOperatorMelodic[o.channel]
+	mod := o.getChannelIndex(o.channel)
 	o.chip.WriteReg(0x40|mod, o.reg.Mod.Reg40|63)
 	o.chip.WriteReg(0x40|(mod+3), o.reg.Car.Reg40|63)
-	if o.slots != nil {
+	if o.opl3 != nil {
+		o.opl3.owners[o.channel] = nil
+	} else if o.slots != nil {
 		o.slots[o.channel] = nil
 	}
 
@@ -209,7 +302,7 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Advance(carVol volume.Volume, pe
 	}
 
 	// calculate the register addressing information
-	index := uint32(o.channel)
+	index := o.channelRegister()
 	mod := o.getChannelIndex(o.channel)
 	car := mod + 0x03
 	ch := o.chip
@@ -249,8 +342,12 @@ var twoOperatorMelodic = [...]uint32{
 	0x00, 0x01, 0x02, 0x08, 0x09, 0x0A, 0x10, 0x11, 0x12,
 }
 
+func (o *OPL2[TPeriod, TMixingVolume, TVolume]) channelRegister() uint32 {
+	return uint32(o.channel%9) | uint32(o.channel/9)<<8
+}
+
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) getChannelIndex(channelIdx int) uint32 {
-	return twoOperatorMelodic[channelIdx]
+	return twoOperatorMelodic[channelIdx%9] | uint32(channelIdx/9)<<8
 }
 
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) levels(gain volume.Volume) (uint8, uint8) {

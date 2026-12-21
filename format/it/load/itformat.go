@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 	itblock "github.com/gotracker/goaudiofile/music/tracked/it/block"
@@ -327,7 +328,8 @@ func decodeFilter(slot *itblock.FX, version uint32) (filter.Info, error) {
 		echo.RightDelay = min(max((echo.RightDelay*2000-1)/1999, 0), 1)
 	}
 
-	return filter.Info{Name: "echo", Params: echo.EchoFilterSettings}, nil
+	mix := filter.SlotMix{Flags: slot.RoutingFlags, Mode: slot.MixMode, Gain: uint8(slot.GainFactor), Output: slot.OutputRouting}
+	return filter.Info{Name: "echo", Params: echo.EchoFilterSettings, Slot: mix}, nil
 }
 
 type noteRemap struct {
@@ -366,25 +368,108 @@ func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
 
 	var metadata bytes.Buffer
 	start := prefix.Len() + int(head.OrderCount) + 4*(int(head.InstrumentCount)+int(head.SampleCount)+int(head.PatternCount))
-	if head.Flags.IsReqEmbedMidi() || head.SpecialFlags.IsEmbedMidi() {
-		if _, err := io.CopyN(&prefix, r, int64(start-prefix.Len())); err != nil {
-			return nil, err
-		}
-
-		limit := int64((9 + 16 + 128) * 32)
-		if head.SpecialFlags.IsHistoryIncluded() {
-			limit += 2 + 65535*8
-		}
-
-		r = io.MultiReader(io.TeeReader(io.LimitReader(r, limit), &metadata), r)
+	pointerStart := prefix.Len() + int(head.OrderCount)
+	if _, err := io.CopyN(&prefix, r, int64(start-prefix.Len())); err != nil {
+		return nil, err
 	}
+
+	end := start + 8<<20
+	for offset := pointerStart; offset < start; offset += 4 {
+		if ptr := int(binary.LittleEndian.Uint32(prefix.Bytes()[offset:])); ptr >= start {
+			end = min(end, ptr)
+		}
+	}
+
+	if head.SpecialFlags.IsMessageAttached() && head.MessageLength != 0 && head.MessageOffset.Offset() >= start {
+		end = min(end, head.MessageOffset.Offset())
+	}
+
+	r = io.MultiReader(io.TeeReader(io.LimitReader(r, int64(end-start)), &metadata), r)
 
 	file, err := itfile.Read(io.MultiReader(&prefix, r))
 	if err != nil {
 		return nil, err
 	}
 
-	return convertItFileToSong(file, features, embeddedMacros(file, start, metadata.Bytes()))
+	var macros *channel.MacroTable
+	if head.Flags.IsReqEmbedMidi() || head.SpecialFlags.IsEmbedMidi() {
+		macros = embeddedMacros(file, start, metadata.Bytes())
+	}
+
+	data, err := convertItFileToSong(file, features, macros)
+	if err != nil {
+		return nil, err
+	}
+
+	if provider, ok := data.(interface {
+		GetFilterPlugins() (map[int]filter.Info, []uint32)
+	}); ok {
+		plugins, _ := provider.GetFilterPlugins()
+		if len(plugins) != 0 {
+			readSlotMix(file, metadata.Bytes(), macros != nil, plugins)
+		}
+	}
+
+	return data, nil
+}
+
+func readSlotMix(file *itfile.File, data []byte, midi bool, plugins map[int]filter.Info) {
+	if file.Head.SpecialFlags.IsHistoryIncluded() && len(data) >= 2 {
+		if size := 2 + int(binary.LittleEndian.Uint16(data))*8; size <= len(data) {
+			data = data[size:]
+		}
+	}
+
+	if midi {
+		data = data[(9+16+128)*32:]
+	}
+
+	for _, entry := range file.Blocks {
+		size := entry.Length()
+		if size < 8 || size > len(data) {
+			break
+		}
+
+		payload := data[8:size]
+		data = data[size:]
+		fx, ok := entry.(*itblock.FX)
+		if !ok || len(payload) < 136+len(fx.Data) {
+			continue
+		}
+
+		slot, valid := pluginSlot(fx.Identifier)
+		info, found := plugins[slot]
+		if valid && found {
+			info.Slot.DryRatio = slotDryRatio(payload[132+len(fx.Data):])
+			plugins[slot] = info
+		}
+	}
+}
+
+func slotDryRatio(data []byte) float32 {
+	if len(data) < 4 || uint64(binary.LittleEndian.Uint32(data)) > uint64(len(data)-4) {
+		return 0
+	}
+	data = data[4 : 4+int(binary.LittleEndian.Uint32(data))]
+	for len(data) >= 8 {
+		switch string(data[:4]) {
+		case "DWRT":
+			value := math.Float32frombits(binary.LittleEndian.Uint32(data[4:]))
+			if value > 0 {
+				return min(value, 1)
+			}
+			return 0
+		case "PROG":
+			data = data[8:]
+		default:
+			size := binary.LittleEndian.Uint32(data[4:])
+			if uint64(size) > uint64(len(data)-8) {
+				return 0
+			}
+			data = data[8+int(size):]
+		}
+	}
+	return 0
 }
 
 func embeddedMacros(file *itfile.File, start int, data []byte) *channel.MacroTable {

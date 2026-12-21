@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/gotracker/playback/format/mod"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/song"
 )
@@ -38,7 +39,7 @@ func TestFormatProbeOrder(t *testing.T) {
 	t.Cleanup(func() { supportedFormats = original })
 	var calls []string
 	entry := func(name string, suffixes ...string) formatEntry {
-		return formatEntry{suffixes, &testProbe{name: name, calls: &calls}}
+		return formatEntry{suffixes: suffixes, loader: &testProbe{name: name, calls: &calls}}
 	}
 
 	supportedFormats = []formatEntry{
@@ -155,6 +156,84 @@ func TestFormatProbeMOD(t *testing.T) {
 	if _, _, err := LoadFromReader("", failedRewind{bytes.NewReader(raw)}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("rewind error: %v",
 			err)
+	}
+}
+
+func TestFormatProbeDamaged(t *testing.T) {
+	for _, test := range []struct {
+		format, signature string
+		offset, size      int
+	}{
+		{"xm", "Extended Module: ", 0, 19},
+		{"it", "IMPM", 0, 17},
+		{"s3m", "SCRM", 44, 48},
+		{"mod", "M.K.", 1080, 1084},
+		{"mod", "32CH", 1080, 1084},
+	} {
+		t.Run(test.signature, func(t *testing.T) {
+			raw := make([]byte, test.size)
+			copy(raw[test.offset:], test.signature)
+			_, _, want := LoadFromReader(test.format, bytes.NewReader(raw))
+			if want == nil || errors.Is(want, errUnsupported) {
+				t.Fatalf("no explicit decoder error: %v",
+					want)
+			}
+
+			reader := bytes.NewReader(append([]byte("prefix"), raw...))
+			for _, hint := range []string{"", test.format} {
+				if _, err := reader.Seek(6, io.SeekStart); err != nil {
+					t.Fatal(err)
+				}
+
+				if data, loader, err := LoadFromReader(hint, reader); data != nil || loader != nil || !errors.Is(err, want) || reader.Len() != len(raw) {
+					t.Fatalf("hint %q: got %v and %d bytes left, want %v and %d",
+						hint,
+						err,
+						reader.Len(),
+						want,
+						len(raw))
+				}
+			}
+
+			path := filepath.Join(t.TempDir(), "misleading.xm")
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, _, err := Load(path); !errors.Is(err, want) {
+				t.Fatalf("got %v for path, want %v",
+					err,
+					want)
+			}
+		})
+	}
+}
+
+func TestFormatProbeSignatureIsNotFinal(t *testing.T) {
+	raw := make([]byte, 1084+1024)
+	copy(raw, "Extended Module: ")
+	raw[950] = 1
+	copy(raw[1080:], "M.K.")
+	if _, _, err := LoadFromReader("xm", bytes.NewReader(raw)); err == nil {
+		t.Fatal("expected misleading XM signature to fail decoding")
+	}
+
+	if _, loader, err := LoadFromReader("", bytes.NewReader(raw)); err != nil || loader != mod.MOD {
+		t.Fatalf("expected valid MOD after failed XM: %T %v",
+			loader,
+			err)
+	}
+
+	for _, signature := range []string{"5CHN", "33CH", "1xCH", "EXO4", "????"} {
+		clear(raw)
+		copy(raw[1080:], signature)
+		reader := bytes.NewReader(raw)
+		if _, _, err := LoadFromReader("", reader); !errors.Is(err, errUnsupported) || reader.Len() != len(raw) {
+			t.Fatalf("unrecognized %q: %v and %d bytes left",
+				signature,
+				err,
+				reader.Len())
+		}
 	}
 }
 

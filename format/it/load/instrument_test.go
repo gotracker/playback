@@ -12,6 +12,7 @@ import (
 	itblock "github.com/gotracker/goaudiofile/music/tracked/it/block"
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/format/common"
+	itChannel "github.com/gotracker/playback/format/it/channel"
 	itPanning "github.com/gotracker/playback/format/it/panning"
 	itPeriod "github.com/gotracker/playback/format/it/period"
 	itSettings "github.com/gotracker/playback/format/it/settings"
@@ -198,6 +199,137 @@ func TestITPanningSlide(t *testing.T) {
 				got,
 				want,
 				err)
+		}
+	}
+}
+
+func TestITFilterPolicy(t *testing.T) {
+	render := func(mode, cutoff, resonance byte) []mixing.StereoFrame {
+		t.Helper()
+		var file itfile.File
+		file.Head.Flags, file.Head.ChannelVol[1] = itfile.IMPMFlagUseInstruments|itfile.IMPMFlagStereo, 64
+		file.Head.ChannelPan[1] = 64
+		file.Samples = []itfile.FullSample{itConstantSample(64)}
+		inst := &itfile.IMPIInstrument{GlobalVolume: 128, InitialFilterCutoff: cutoff, InitialFilterResonance: resonance}
+		inst.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+		file.Instruments = []itfile.IMPIIntf{inst}
+		player := itPitchPlayer(t, &file, 3, []byte{
+			0x81, 11, 60, 1, 26, 24, 0x82, 11, 60, 1, 26, 80, 0,
+			0x81, 8, 19, mode, 0,
+			0x81, 3, 60, 1, 0x82, 3, 60, 1, 0,
+		})
+		out := sampler.NewSampler(48000, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		for range 7 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return out.Stereo.Frames
+	}
+
+	global, local := render(0x9c, 0, 0), render(0x9d, 0, 0)
+	if global[0][0] >= global[0][1] || local[0][0] <= global[0][0] || local[0][1] <= global[0][1] {
+		t.Fatalf("expected distinct carried cutoffs and local bypass: %v vs %v",
+			global[0],
+			local[0])
+	}
+
+	for _, pair := range [][2]byte{{0xa0, 0}, {0, 0xb0}, {0xc0, 0x90}} {
+		preset := render(0x9d, pair[0], pair[1])
+		if !slices.Equal(preset, render(0x9c, pair[0], pair[1])) || slices.Equal(preset, local) || slices.Equal(preset, global) {
+			t.Fatalf("incorrect instrument override %x",
+				pair)
+		}
+	}
+}
+
+func TestITFilterMacroOnRetrigger(t *testing.T) {
+	render := func(initial, next byte) []mixing.StereoFrame {
+		t.Helper()
+		var file itfile.File
+		file.Samples = []itfile.FullSample{itConstantSample(64)}
+		player := itPitchPlayer(t, &file, 2, []byte{
+			0x81, 11, 60, 1, 26, initial, 0,
+			0x81, 11, 60, 1, 26, next, 0,
+		})
+		out := sampler.NewSampler(48000, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		for range 4 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return out.Stereo.Frames
+	}
+
+	dry := render(127, 127)
+	filtered := render(24, 24)
+	opened := render(24, 127)
+	if dry[0] == filtered[0] || !slices.Equal(opened, dry) {
+		t.Fatalf("same-note Z7F: dry %v, filtered %v, opened %v",
+			dry[0],
+			filtered[0],
+			opened[0])
+	}
+}
+
+func TestITMacroFilterMode(t *testing.T) {
+	const controls = "F0F00024F0F00130"
+	render := func(command string) []mixing.StereoFrame {
+		t.Helper()
+		var file itfile.File
+		file.Head.OrderCount, file.Head.SampleCount, file.Head.PatternCount = 1, 1, 1
+		file.Head.InitialSpeed, file.Head.InitialTempo = 1, 125
+		file.Head.Flags, file.Head.TrackerCompatVersion = 1, 0x214
+		file.Head.GlobalVolume, file.Head.MixingVolume = 128, 64
+		file.Head.ChannelVol[0], file.Head.ChannelVol[1], file.Head.ChannelPan[1] = 64, 64, 64
+		file.OrderList = []byte{0}
+		file.Samples = []itfile.FullSample{itConstantSample(64)}
+		pattern := []byte{0x81, 11, 60, 1, 26, 0x80, 0x82, 11, 60, 1, 26, 0x81, 0}
+		file.Patterns = []itfile.PackedPattern{{Length: uint16(len(pattern)), Rows: 1, Data: pattern}}
+		var macros itChannel.MacroTable
+		copy(macros.Fixed[0][:], command)
+		copy(macros.Fixed[1][:], controls)
+		data, err := convertItFileToSong(&file, nil, &macros)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := sampler.NewSampler(48000, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		return out.Stereo.Frames
+	}
+
+	low := render(controls)
+	high := render(controls + "F0F00210")
+	if !slices.Equal(high, render("F0F00210"+controls)) || !slices.Equal(low, render(controls+"F0F00210F0F00200")) || !slices.Equal(low, render(controls+"F0F00220")) {
+		t.Fatal("mode, cutoff or resonance was not preserved")
+	}
+
+	if high[0][0] <= low[0][0] || low[0][1] == 0 {
+		t.Fatalf("expected distinct high/low-pass responses: %v, %v",
+			high[0],
+			low[0])
+	}
+
+	for frame := range low {
+		if math.Abs(float64(high[frame][1]-low[frame][1])) > 1e-7 {
+			t.Fatalf("mode changed right channel at frame %d: %g vs %g",
+				frame,
+				high[frame][1],
+				low[frame][1])
 		}
 	}
 }
@@ -954,6 +1086,38 @@ func TestITSampleGainAndRate(t *testing.T) {
 			}
 
 			mono = pos
+		}
+	}
+}
+
+func TestITEchoSlotMetadata(t *testing.T) {
+	for _, size := range []uint32{16, 17} {
+		header := itfile.ModuleHeader{IMPM: [4]byte{'I', 'M', 'P', 'M'}, TrackerVersion: 0x5131, SpecialFlags: 2}
+		var raw bytes.Buffer
+		for _, part := range []any{header, uint16(0), []byte("FX04"), uint32(176), []byte("OMXD"), uint32(0xef3e932c), [4]byte{2, 3, 18, 0}, uint32(0x86), [112]byte{}, uint32(24), [6]float32{0, 0.3, 0.6, 0.25, 0.75, 1}, size, []byte("PROG"), uint32(0), []byte("DWRT"), float32(0.375)} {
+			if err := binary.Write(&raw, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		data, err := readIT(&raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		plugins, _ := data.(interface {
+			GetFilterPlugins() (map[int]filter.Info, []uint32)
+		}).GetFilterPlugins()
+		want := filter.SlotMix{Flags: 2, Mode: 3, Gain: 18, Output: 0x86}
+		if size == 16 {
+			want.DryRatio = 0.375
+		}
+
+		if plugins[4].Slot != want {
+			t.Fatalf("size %d: got %+v want %+v",
+				size,
+				plugins[4].Slot,
+				want)
 		}
 	}
 }

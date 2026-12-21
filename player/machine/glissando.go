@@ -17,6 +17,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	})
 }
 
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) glissandoTick(clock ticker) bool {
+	if clock.mode != LoopMOD || clock.current.Tick != 0 {
+		return true
+	}
+
+	profile, ok := c.memory.(interface{ IsProTracker() bool })
+	return !ok || !profile.IsProTracker()
+}
+
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) restorePortaBase() error {
 	if base, set := c.target.PortaBase.Get(); set {
 		c.target.PortaBase.Reset()

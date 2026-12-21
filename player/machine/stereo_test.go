@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gotracker/opl2"
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
@@ -44,6 +45,154 @@ func premixFixture(silent int) *machine[stubPeriod, stubGV, stubGV, stubGV, stub
 
 	engine.actualOutputs[0].StartVoice(&stereoTestVoice{}, nil)
 	return engine
+}
+
+func TestEchoMixModes(t *testing.T) {
+	input := mixing.StereoFrame{0.75, -0.5}
+	effect := mixing.StereoFrame{0.25, 0.5}
+	for _, test := range []struct {
+		mode, flags uint8
+		want        mixing.StereoFrame
+	}{
+		{0, 0, mixing.StereoFrame{0.75, 0.5}},
+		{1, 0, mixing.StereoFrame{0.375, -1.25}},
+		{2, 0, mixing.StereoFrame{-0.125, 0.75}},
+		{3, 0, mixing.StereoFrame{0.875, -1.25}},
+		{4, 0, mixing.StereoFrame{0.875, 0}},
+		{5, 0, mixing.StereoFrame{-1.25, -1.75}},
+		{6, 0, mixing.StereoFrame{1.875, -0.25}},
+		{0, 4, mixing.StereoFrame{1.5, 0}},
+		{6, 4, mixing.StereoFrame{1.875, -0.25}},
+		{0, 8, mixing.StereoFrame{-0.5, 1}},
+		{5, 8, mixing.StereoFrame{0.25, -0.25}},
+	} {
+		slot := filter.SlotMix{Flags: test.flags, Mode: test.mode, DryRatio: 0.25, Gain: 20}
+		if got := mixEchoFrame(slot, input, effect); got != test.want {
+			t.Errorf("mode %d flags %d: %v, want %v",
+				test.mode,
+				test.flags,
+				got,
+				test.want)
+		}
+	}
+}
+
+func TestReverbRackDrain(t *testing.T) {
+	var rack echoSlots
+	rack.enablePlate(8)
+	path := rack.slots[0].path(mixing.SourceRoute{})
+	path.begin(64, 8000, 1, nil)
+	path.bus.Frames[0][0] = 0.5
+	rack.mix(nil, 64, 8000, nil)
+	rack.mix(nil, 32, 8000, nil)
+	if got := rack.pending(); got != 40000-32 {
+		t.Fatalf("drain renewed the send: %d frames left",
+			got)
+	}
+
+	path.begin(64, 8000, 1, nil)
+	rack.mix(nil, 64, 8000, nil)
+	if got := rack.pending(); got != 40000 {
+		t.Fatalf("silent send left %d frames",
+			got)
+	}
+
+	rack.mix(nil, 40000, 8000, nil)
+	if rack.pending() != 0 || len(rack.mix(nil, 64, 8000, nil)) != 0 {
+		t.Fatal("rack continued rendering after the tail ended")
+	}
+}
+
+func TestEchoMiddleSubtract(t *testing.T) {
+	var source, destination echoPath
+	source.begin(1, 8000, 1, nil)
+	destination.begin(1, 8000, 1, nil)
+	source.bus.Frames[0] = mixing.StereoFrame{0.25, 0.5}
+	destination.bus.Frames[0] = mixing.StereoFrame{0.75, -0.125}
+	source.mix(nil, 1, 8000, filter.SlotMix{Mode: 4}, &destination)
+	if got := destination.bus.Frames[0]; got != (mixing.StereoFrame{-0.125, -0.5}) {
+		t.Fatalf("middle subtraction into existing slot: %v",
+			got)
+	}
+
+	var rack echoSlots
+	rack.slots = []*echoSlot{nil, {mix: filter.SlotMix{Mode: 4}, paths: []*echoPath{&source}}}
+	source.begin(1, 8000, 1, nil)
+	source.bus.Frames[0] = mixing.StereoFrame{0.25, 0.5}
+	flushed := 0
+	prior := mixing.ChannelData{{Volume: 1, SamplesLen: 1, PanMatrix: volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}, Data: mixing.MixBuffer{{Channels: 2, StaticMatrix: volume.StaticMatrix{0.75, -0.125}}}, Flush: func() { flushed++ }}}
+	var mixed mixing.MixBuffer
+	mixed.Flatten(1, []mixing.ChannelData{rack.mix(nil, 1, 8000, prior)})
+	if mixed[0].StaticMatrix != (volume.StaticMatrix{-0.125, -0.5}) || flushed != 1 {
+		t.Fatalf("middle subtraction into premix %v, flush count %d",
+			mixed,
+			flushed)
+	}
+}
+
+func TestOpalResampling(t *testing.T) {
+	for _, rate := range []int{8000, 44100, 48000} {
+		stream := newOpalOutput(rate)
+		reference := opl2.NewOpal(49716)
+		for _, chip := range []*opl2.Opal{stream.chip, reference} {
+			for _, bank := range []uint32{0, 256} {
+				chip.WriteReg(bank+0x20, 0x21)
+				chip.WriteReg(bank+0x23, 0x21)
+				chip.WriteReg(bank+0x60, 0xf0)
+				chip.WriteReg(bank+0x63, 0xd4)
+				chip.WriteReg(bank+0x83, 0x49)
+				chip.WriteReg(bank+0xc0, 0x10+uint8(bank>>4))
+				chip.WriteReg(bank+0xa0, uint8(0x80+bank/4))
+				chip.WriteReg(bank+0xb0, 0x3e)
+			}
+		}
+
+		const total = 4117
+		frames := make(mixing.MixBuffer, total)
+		start := 0
+		for _, end := range []int{1, 38, 509, 1102, 2048, 2049, 3890, total} {
+			if start == 2048 {
+				stream.chip.WriteReg(0xb0, 0x1e)
+			}
+
+			stream.render(frames[start:end])
+			start = end
+		}
+
+		raw := make([][2]int16, 2+total*49716/rate)
+		for sample := 2; sample < len(raw); sample++ {
+			if sample == 2+2047*49716/rate {
+				reference.WriteReg(0xb0, 0x1e)
+			}
+
+			raw[sample][0], raw[sample][1] = reference.Output()
+		}
+
+		var energy [2]float64
+		for frame, pair := range frames {
+			pos, remainder := frame*49716/rate, frame*49716%rate
+			fraction := int64(float64(remainder)*65536/float64(rate) + 0.5)
+			for side, prev := range raw[pos] {
+				want := int64(prev) + (int64(raw[pos+1][side])-int64(prev))*fraction/65536
+				if pair.StaticMatrix[side] != volume.Volume(want)*(6169.0/(1<<27)) {
+					t.Fatalf("%d Hz frame %d side %d: got %g want %d",
+						rate,
+						frame,
+						side,
+						pair.StaticMatrix[side],
+						want)
+				}
+
+				energy[side] += float64(want * want)
+			}
+		}
+
+		if energy[0] == 0 || energy[1] == 0 {
+			t.Fatalf("silent register stream at %d Hz: %v",
+				rate,
+				energy)
+		}
+	}
 }
 
 func TestMasterGainWithOPL(t *testing.T) {

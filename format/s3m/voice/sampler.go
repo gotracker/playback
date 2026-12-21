@@ -52,6 +52,10 @@ func modLoop(sample *modPCM) *loop.Normal {
 		active = sample.Loop
 	}
 
+	if legacy, ok := active.(*loop.Legacy); ok {
+		return &loop.Normal{Settings: legacy.Settings}
+	}
+
 	normal, _ := active.(*loop.Normal)
 	return normal
 }
@@ -71,8 +75,14 @@ func (v *s3mVoice) QueueMODSample(inst *modInstrument) {
 	pos, _ := v.GetPos()
 	change := &modSampleSwap{inst: inst, boundary: old.Sample.Length()}
 	if active := modLoop(old); active != nil && active.Length() > 0 {
-		physical, _ := active.CalcPos(pos.Pos, change.boundary)
-		change.boundary = pos.Pos + active.End - physical
+		if legacy, ok := old.SustainLoop.(*loop.Legacy); ok {
+			if physical, wrapped := legacy.CalcPos(pos.Pos, change.boundary); wrapped {
+				change.boundary = pos.Pos + active.End - physical
+			}
+		} else {
+			physical, _ := active.CalcPos(pos.Pos, change.boundary)
+			change.boundary = pos.Pos + active.End - physical
+		}
 	}
 
 	incoming := modLoop(next)

@@ -35,6 +35,7 @@ type pastNote struct {
 	playing    noteIdentity
 	slot       int
 	pluginSlot uint32
+	reverb     bool
 	owner      *pastNoteList
 	prev, next *pastNote
 	onStop     func()

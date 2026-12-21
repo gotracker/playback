@@ -68,6 +68,31 @@ func (e Glissando[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Row
 	return nil
 }
 
+type ReverbSend[TPeriod period.Period, TGlobalVolume, TMixingVolume, TVolume song.Volume, TPanning song.Panning] struct {
+	Command byte
+	Enabled bool
+}
+
+func (send ReverbSend[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) String() string {
+	if send.Enabled {
+		return fmt.Sprintf("%c99", send.Command)
+	}
+	return fmt.Sprintf("%c98", send.Command)
+}
+
+func (send ReverbSend[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) TraceData() string {
+	return send.String()
+}
+
+func (send ReverbSend[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowStart(ch index.Channel, m machine.Machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	if control, ok := m.(interface {
+		SetChannelReverb(index.Channel, bool) error
+	}); ok {
+		return control.SetChannelReverb(ch, send.Enabled)
+	}
+	return nil
+}
+
 // CombinedEffect specifies multiple simultaneous effects into one
 type CombinedEffect[TPeriod period.Period, TGlobalVolume, TMixingVolume, TVolume song.Volume, TPanning song.Panning] struct {
 	Effects []Effect

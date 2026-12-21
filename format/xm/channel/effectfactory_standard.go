@@ -94,7 +94,12 @@ func extraFinePortaEffectFactory[TPeriod period.Period](mem *Memory, ce Command,
 		return ExtraFinePortaUp[TPeriod](cp)
 	case 0x2: // Extra fine porta down
 		return ExtraFinePortaDown[TPeriod](cp)
+	case 0x9:
+		if mem.Shared != nil && mem.Shared.ModPlugExtensions && (cp == 0x98 || cp == 0x99) {
+			return playback.ReverbSend[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{Command: 'X', Enabled: cp == 0x99}
+		}
 	}
+
 	return UnhandledCommand[TPeriod]{Command: ce, Info: cp}
 }
 
