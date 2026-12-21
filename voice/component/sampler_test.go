@@ -491,8 +491,14 @@ func TestPingPongPadding(t *testing.T) {
 		bounce := &loop.PingPong{Settings: loop.Settings{Begin: 2, End: 6}, IT: it}
 		ordinary := &loop.Normal{Settings: loop.Settings{Begin: 3, End: 8}}
 		high := []int{4, 5, 5, 4}
+		lowFrame := 9
+		beforeLow := []int{4, 3, 2, 2}
+		atLow := []int{3, 2, 2, 3}
 		if it {
 			high = []int{4, 5, 4, 3}
+			lowFrame = 8
+			beforeLow = []int{4, 3, 2, 3}
+			atLow = []int{3, 2, 3, 4}
 		}
 
 		for _, sample := range []pcm.Sample{resident, stream} {
@@ -506,6 +512,8 @@ func TestPingPongPadding(t *testing.T) {
 			}{
 				{2, []int{2, 2, 3, 4}, false},
 				{5, high, false},
+				{lowFrame - 1, beforeLow, false},
+				{lowFrame, atLow, false},
 				{5, []int{4, 5, 6, 7}, true},
 				{7, []int{6, 7, 3, 4}, true},
 			} {

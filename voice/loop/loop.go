@@ -25,29 +25,16 @@ func Tap(active Loop, frame, delta, length int) int {
 	}
 
 	if bounce, ok := active.(*PingPong); ok && bounce.End > bounce.Begin {
-		center, _ := bounce.CalcPos(frame, length)
 		if frame >= bounce.End {
-			next, _ := bounce.CalcPos(frame+1, length)
-			if next < center || next == center && center == bounce.Begin {
-				delta = -delta
-			}
+			return bounce.reflect(frame+delta, true)
 		}
 
+		center := max(0, frame)
 		if !bounce.needsPadding(center, delta) {
 			return min(max(0, center+delta), length-1)
 		}
 
-		cycle := 2 * bounce.Length()
-		if bounce.IT {
-			cycle--
-		}
-
-		phase := (center - bounce.Begin + delta) % cycle
-		if phase < 0 {
-			phase += cycle
-		}
-
-		return bounce.Begin + min(phase, cycle-1-phase)
+		return bounce.reflect(center+delta, false)
 	}
 
 	if normal, ok := active.(*Normal); ok && normal.End > normal.Begin {

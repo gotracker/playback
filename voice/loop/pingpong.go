@@ -36,27 +36,25 @@ func (l *PingPong) CalcPos(pos int, length int) (int, bool) {
 		return l.Begin, true
 	}
 
+	return l.reflect(pos, true), true
+}
+
+func (l *PingPong) reflect(pos int, wrapped bool) int {
+	span := l.Length()
+	last := 2*span - 1
 	if l.IT {
-		span := loopLen - 1
-		cycle := 2 * span
-		if loopLen < 4 {
-			cycle++
-		}
-
-		phase := (pos - l.Begin) % cycle
-		if phase > span {
-			phase = max(0, 2*span-phase)
-		}
-
-		return l.Begin + phase, true
+		last--
 	}
 
-	dist := pos - l.End
-	loopedPos := dist % loopLen
-	if times := int(dist / loopLen); (times & 1) == 0 {
-		// even loops are reversed
-		return l.End - loopedPos - 1, true
+	cycle := last + 1
+	if wrapped && l.IT && span >= 4 {
+		cycle--
 	}
-	// odd loops are forward... or normal loop
-	return l.Begin + loopedPos, true
+
+	phase := (pos - l.Begin) % cycle
+	if phase < 0 {
+		phase += cycle
+	}
+
+	return l.Begin + min(phase, last-phase)
 }
