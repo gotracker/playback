@@ -75,6 +75,36 @@ func TestXMVoiceSetupAndSample(t *testing.T) {
 	}
 }
 
+func TestXMPanbrelloAfterEnvelope(t *testing.T) {
+	inst := makeXMInstrument()
+	payload := inst.Inst.(*instrument.PCM[xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning])
+	payload.PanEnv = envelope.Envelope[xmPanning.Panning]{
+		Enabled: true,
+		Length:  6,
+		Values: []envelope.Point[xmPanning.Panning]{
+			{Length: 6, Y: 192},
+			{Pos: 6, Y: 192},
+		},
+	}
+
+	current := makeXMVoice().(*xmVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	base := xmPanning.PanningToXm(current.GetFinalPan())
+	if err := current.SetPanDelta(32); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := xmPanning.PanningToXm(current.GetFinalPan()); base == 128 || got != base+32 {
+		t.Fatalf("envelope pan %d, modulated pan %d",
+			base,
+			got)
+	}
+}
+
 func TestXMPanSustain(t *testing.T) {
 	for _, test := range []struct {
 		release, loopEnd int

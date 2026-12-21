@@ -16,6 +16,16 @@ type EchoFilterSettings struct {
 	PanDelay   float32
 }
 
+func (settings *EchoFilterSettings) SetParameter(index int, value float32) bool {
+	params := [...]*float32{&settings.WetDryMix, &settings.Feedback, &settings.LeftDelay, &settings.RightDelay, &settings.PanDelay}
+	if index < 0 || index >= len(params) {
+		return false
+	}
+
+	*params[index] = echoParameter(value)
+	return true
+}
+
 type EchoFilterFactory struct {
 	Reserved00 [4]byte
 	EchoFilterSettings
@@ -61,6 +71,15 @@ func (e *EchoFilter) SetPlaybackRate(playback frequency.Frequency) {
 
 	e.playbackRate = playback
 	e.writePos, e.pending = 0, 0
+	for side := range e.delay {
+		e.delay[side].buf = make([]volume.Volume, max(1, int(float32(playback)*2)))
+	}
+
+	e.ApplySettings(e.EchoFilterSettings)
+}
+
+func (e *EchoFilter) ApplySettings(settings EchoFilterSettings) {
+	e.EchoFilterSettings = settings
 	e.WetDryMix = echoParameter(e.WetDryMix)
 	e.Feedback = echoParameter(e.Feedback)
 	e.LeftDelay = echoParameter(e.LeftDelay)
@@ -68,12 +87,11 @@ func (e *EchoFilter) SetPlaybackRate(playback frequency.Frequency) {
 	e.PanDelay = float32(math.Round(float64(echoParameter(e.PanDelay))))
 	e.initialFeedback = volume.Volume(math.Sqrt(float64(1.0 - (e.Feedback * e.Feedback))))
 
-	playbackRate := float32(playback)
-	bufferSize := max(1, int(playbackRate*2))
+	playbackRate := float32(e.playbackRate)
+	bufferSize := len(e.delay[0].buf)
 
 	for c, delayMs := range [2]float32{e.LeftDelay, e.RightDelay} {
 		e.delay[c].delay = max(1, int((1+1999*delayMs)/1000*playbackRate))
-		e.delay[c].buf = make([]volume.Volume, bufferSize)
 	}
 
 	if e.PanDelay == 1 && e.delay[0].delay == bufferSize {

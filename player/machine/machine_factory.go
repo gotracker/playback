@@ -7,6 +7,8 @@ import (
 	"github.com/gotracker/opl2"
 
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/player/machine/settings"
@@ -71,8 +73,24 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		}
 
 		m.songData = songData
+		if provider, ok := songData.(interface{ GetMixProfile() panning.MixProfile }); ok && us.MixProfile == panning.Default {
+			us.MixProfile = provider.GetMixProfile()
+		}
+
+		us.MixProfile = us.MixProfile.Resolve(us.SoftPanning)
 		m.us = us
-		m.echoes.setup(songData)
+		var resampler *sampling.Resampler
+		if provider, ok := songData.(interface{ GetResampler() *sampling.Resampler }); ok {
+			resampler = provider.GetResampler()
+		}
+
+		if resampler == nil {
+			resampler = us.Resampler
+			if source, ok := songData.(interface{ IsAmiga() bool }); ok && source.IsAmiga() && us.Paula != sampling.PaulaOff && us.Paula <= sampling.PaulaAuto {
+				m.paula = &sampling.PaulaSettings{Model: us.Paula}
+			}
+		}
+
 		if source, ok := songData.(interface{ UsesSoundBlasterFilter() bool }); ok && us.SoundBlasterFilter && source.UsesSoundBlasterFilter() {
 			m.soundBlaster = new(soundBlasterMix)
 		}
@@ -202,6 +220,8 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 				InitialPan:         initialPan,
 				Vol0Optimization:   cs.GetVol0OptimizationSettings(),
 				CubicInterpolation: us.CubicInterpolation,
+				Resampler:          resampler,
+				Paula:              m.paula,
 			})
 			c.memory = cs.GetMemory()
 			rc.StartVoice(c.cv, func() {}) // can't remove this channel, as it's hard-wired into actual
@@ -257,6 +277,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			restart = sequence.GetRestartOrder()
 		}
 
+		m.echoes.setup(songData, us.MissingPlugin, us.VST2Host)
 		if err := initTick(&m.ticker, &m, tickerSettings{
 			InitialOrder:          order,
 			InitialRow:            row,
@@ -265,6 +286,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			PlayUntilOrder:        us.PlayUntil.Order,
 			PlayUntilRow:          us.PlayUntil.Row,
 		}); err != nil {
+			m.Close()
 			return nil, err
 		}
 

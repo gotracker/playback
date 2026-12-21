@@ -15,6 +15,7 @@ import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
@@ -563,6 +564,26 @@ func TestXMLoopAndFadeRelease(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+		}
+	}
+}
+
+func TestXMMixProfiles(t *testing.T) {
+	for writer, want := range map[string]panning.MixProfile{
+		"FastTracker v2.00":    panning.CompatibleFT2,
+		"Fasttracker II clone": panning.CompatibleFT2,
+		"OpenMPT 1.22.07.18":   panning.Compatible,
+		"OpenMPT 1.22.07.19":   panning.CompatibleFT2,
+		"ModPlug Tracker":      panning.Original,
+		"MilkyTracker":         panning.Compatible,
+		"MilkyTracker 0.90.87": panning.CompatibleFT2,
+		"MadTracker 2.0":       panning.Compatible,
+	} {
+		var file xmfile.File
+		copy(file.Head.TrackerName[:], writer)
+		data, err := convertXmFileToTypedSong[period.Amiga](&file, nil, false)
+		if err != nil || data.GetMixProfile() != want {
+			t.Fatal(writer, want, err)
 		}
 	}
 }

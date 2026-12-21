@@ -2,9 +2,17 @@ package machine
 
 import (
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/voice"
 )
+
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) releasePlugin(rack *echoSlots) {
+	if c.pluginOff[0] != 0 {
+		rack.slots[c.pluginSlot].SendMIDI(c.pluginOff)
+		c.pluginOff = [3]byte{}
+	}
+}
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNoteAction(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 	c.filterAttack = false
@@ -41,6 +49,11 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	}
 
 	switch na.Action {
+	case note.ActionCut, note.ActionRelease, note.ActionFadeout, note.ActionRetrigger:
+		c.releasePlugin(&m.echoes)
+	}
+
+	switch na.Action {
 	case note.ActionCut:
 		m.actualOutputs[ch].CancelSampleEnd()
 		c.cv.Stop()
@@ -54,6 +67,24 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 
 	case note.ActionRetrigger:
 		c.cv.Release()
+		if inst := c.target.Inst; inst != nil {
+			if payload, plugin := inst.GetData().(instrument.Plugin); plugin {
+				c.cv.Stop()
+				c.pluginSlot = m.echoes.route(int(ch), inst.Static.PluginSlot)
+				if c.pluginSlot != 0 {
+					midi := byte(ch) & 15
+					if payload.MIDIChannel >= 1 && payload.MIDIChannel <= 16 {
+						midi = payload.MIDIChannel - 1
+					}
+
+					key := min(byte(c.prev.Semitone), 127)
+					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, 127})
+					c.pluginOff = [3]byte{0x80 | midi, key, 0}
+				}
+
+				return nil
+			}
+		}
 
 		if err := c.doSetupInstrument(ch, m); err != nil {
 			return err

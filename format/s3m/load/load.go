@@ -3,7 +3,6 @@ package load
 import (
 	"io"
 
-	modfile "github.com/gotracker/goaudiofile/music/tracked/mod"
 	"github.com/gotracker/playback/format/common"
 	"github.com/gotracker/playback/format/s3m/channel"
 	"github.com/gotracker/playback/format/s3m/layout"
@@ -18,7 +17,7 @@ import (
 )
 
 func readMOD(r io.Reader, features []feature.Feature) (song.Data, error) {
-	source, err := modfile.Read(r)
+	source, err := modconv.ReadSource(r)
 	if err != nil {
 		return nil, err
 	}
@@ -33,6 +32,22 @@ func readMOD(r io.Reader, features []feature.Feature) (song.Data, error) {
 	}, features, true)
 	if err != nil {
 		return nil, err
+	}
+
+	count := len(source.Patterns[0][0])
+	if options.WidePatterns != nil {
+		data.Patterns = options.WidePatterns
+	}
+
+	for ch := len(data.ChannelSettings); ch < count; ch++ {
+		data.ChannelSettings = append(data.ChannelSettings, data.ChannelSettings[ch%8])
+	}
+
+	data.NumChannels = count
+	data.ChannelSettings = data.ChannelSettings[:count]
+	data.ChannelOrders = make([]index.Channel, count)
+	for ch := range data.ChannelOrders {
+		data.ChannelOrders[ch] = index.Channel(ch)
 	}
 
 	for pat := range source.Patterns {
@@ -60,6 +75,7 @@ func readMOD(r io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	data.RestartOrder = index.Order(restart)
+	data.Amiga = options.Amiga
 	if options.InvertLoop {
 		data.MODLoops = make([][]byte, len(f.Instruments))
 		for slot, sample := range f.Instruments {

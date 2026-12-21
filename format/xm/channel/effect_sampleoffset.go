@@ -25,7 +25,7 @@ func (e SampleOffset[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPer
 	}
 
 	xx := mem.SampleOffset(DataEffect(e))
-	return m.SetChannelPos(ch, sampling.Pos{Pos: int(xx) * 0x100})
+	return m.SetChannelPos(ch, sampling.Pos{Pos: mem.highOffset + int(xx)*0x100})
 }
 
 func (e SampleOffset[TPeriod]) TraceData() string {

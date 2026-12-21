@@ -13,6 +13,7 @@ import (
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice"
@@ -62,6 +63,7 @@ type itVoice[TPeriod Period] struct {
 	voiceFilter        filter.Filter
 	localFilters       bool
 	cubicInterpolation bool
+	resampler          *sampling.Resampler
 
 	// finals
 	finalVol    volume.Volume
@@ -87,6 +89,7 @@ var (
 func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) voice.RenderVoice[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
 	v := &itVoice[TPeriod]{
 		cubicInterpolation:      config.CubicInterpolation,
+		resampler:               config.Resampler,
 		pitchAndFilterEnvShared: true,
 		panEnabled:              config.PanEnabled,
 		random:                  *rand.NewPCG(rand.Uint64(), rand.Uint64()),
@@ -248,18 +251,21 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 
 		var s component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume]
 		s.Setup(component.SamplerSettings[TPeriod, itVolume.FineVolume, itVolume.Volume]{
-			Sample:             d.Sample,
-			CubicInterpolation: v.cubicInterpolation,
-			DefaultVolume:      inst.GetDefaultVolume(),
-			MixVolume:          itVolume.MaxItFineVolume,
-			WholeLoop:          d.Loop,
-			SustainLoop:        d.SustainLoop,
+			Sample:              d.Sample,
+			CubicInterpolation:  v.cubicInterpolation,
+			Resampler:           v.resampler,
+			InstrumentResampler: inst.Static.Resampler,
+			DefaultVolume:       inst.GetDefaultVolume(),
+			MixVolume:           itVolume.MaxItFineVolume,
+			WholeLoop:           d.Loop,
+			SustainLoop:         d.SustainLoop,
 		})
 		v.voicer = &s
 
 	default:
 		return fmt.Errorf("unhandled instrument type: %T", d)
 	}
+
 	if inst == nil {
 		return errors.New("instrument is nil")
 	}
@@ -388,6 +394,7 @@ func (v *itVoice[TPeriod]) RowEnd() error {
 func (v *itVoice[TPeriod]) Clone(background bool) voice.Voice {
 	vv := itVoice[TPeriod]{
 		cubicInterpolation:      v.cubicInterpolation,
+		resampler:               v.resampler,
 		inst:                    v.inst,
 		background:              background,
 		pitchAndFilterEnvShared: v.pitchAndFilterEnvShared,

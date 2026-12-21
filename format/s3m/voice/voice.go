@@ -13,6 +13,8 @@ import (
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice"
@@ -45,6 +47,8 @@ type s3mVoice struct {
 	vol0Opt            component.Vol0Optimization
 	voiceFilter        filter.Filter
 	cubicInterpolation bool
+	resampler          *sampling.Resampler
+	paula              *sampling.PaulaSettings
 }
 
 var (
@@ -58,6 +62,8 @@ func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.Fine
 	v := &s3mVoice{
 		channelGain:        64,
 		cubicInterpolation: config.CubicInterpolation,
+		resampler:          config.Resampler,
+		paula:              config.Paula,
 		pc:                 config.PC,
 		opl2Chip:           config.OPLChip,
 		opl2Channel:        config.OPLChannel,
@@ -220,12 +226,15 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 
 		var s component.Sampler[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
 		s.Setup(component.SamplerSettings[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]{
-			Sample:             d.Sample,
-			CubicInterpolation: v.cubicInterpolation,
-			DefaultVolume:      inst.GetDefaultVolume(),
-			MixVolume:          s3mVolume.MaxFineVolume,
-			WholeLoop:          d.Loop,
-			SustainLoop:        d.SustainLoop,
+			Sample:              d.Sample,
+			CubicInterpolation:  v.cubicInterpolation,
+			Resampler:           v.resampler,
+			InstrumentResampler: inst.Static.Resampler,
+			Paula:               v.paula,
+			DefaultVolume:       inst.GetDefaultVolume(),
+			MixVolume:           s3mVolume.MaxFineVolume,
+			WholeLoop:           d.Loop,
+			SustainLoop:         d.SustainLoop,
 		})
 		v.voicer = &s
 
@@ -268,9 +277,40 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 		return fmt.Errorf("filter factory(%q) error: %w", info.Name, err)
 	}
 
-	v.voiceFilter = f
+	if _, macro := v.voiceFilter.(*filter.ResonantFilter); !macro || f != nil {
+		v.voiceFilter = f
+	}
 
 	return v.Reset()
+}
+
+func (v *s3mVoice) PrepareFilterAttack(local bool) {
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.ResetHistory()
+		if local {
+			stage.Suspend()
+		}
+	}
+}
+
+func (v *s3mVoice) SetITFilterMode(highpass, extended bool) {
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.SetHighpass(highpass)
+	} else {
+		v.voiceFilter = filter.NewITResonantFilter(0, 0, extended, highpass)
+	}
+}
+
+func (v *s3mVoice) SetITFilter(cutoff, resonance uint8, extended, trigger bool) {
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.ApplyControls(filter.ITResonantFilterParams{Cutoff: cutoff, Resonance: resonance, ExtendedFilterRange: extended})
+	} else {
+		v.voiceFilter = filter.NewITResonantFilter(cutoff, resonance, extended, false)
+	}
+
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.SetEnvelopeModifier(256, trigger)
+	}
 }
 
 func (v *s3mVoice) Reset() error {
@@ -335,6 +375,14 @@ func (v *s3mVoice) SetOPL2VolumeGated(gated bool) {
 	v.opl2VolumeGated = gated
 }
 
+func (v *s3mVoice) GetFinalPan() panning.Position {
+	if delta := v.GetPanDelta(); delta != 0 {
+		return v.GetPan().Fine().AddDelta(delta).ToPosition()
+	}
+
+	return v.PanModulator.GetFinalPan()
+}
+
 func (v *s3mVoice) Tick() error {
 	// has to be after the mod/env updates
 	v.KeyModulator.DeferredUpdate()
@@ -351,7 +399,11 @@ func (v *s3mVoice) Tick() error {
 		}
 
 		if v.opl3Slots != nil {
-			pan := v.GetPan().AddDelta(v.GetPanDelta())
+			pan := v.GetPan()
+			if delta := v.GetPanDelta(); delta != 0 {
+				pan = pan.Fine().AddDelta(delta)
+			}
+
 			switch {
 			case pan == s3mPanning.Surround:
 				o.SetOPLPan(128)
@@ -379,6 +431,8 @@ func (v *s3mVoice) Clone(bool) voice.Voice {
 		pc:                 v.pc,
 		sampleRate:         v.sampleRate,
 		cubicInterpolation: v.cubicInterpolation,
+		resampler:          v.resampler,
+		paula:              v.paula,
 		inst:               v.inst,
 		opl2Chip:           v.opl2Chip,
 		opl2Slots:          v.opl2Slots,

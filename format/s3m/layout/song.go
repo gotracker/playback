@@ -27,7 +27,10 @@ type Song struct {
 	FMVolume        s3mVolume.FineVolume
 	RhythmPatches   map[int]*instrument.OPL2
 	MODLoops        [][]byte
+	Amiga           bool
 }
+
+func (s *Song) IsAmiga() bool { return s.Amiga }
 
 func (s *Song) OPL2RhythmCopy() (song.Data, bool) {
 	if len(s.RhythmPatches) == 0 {

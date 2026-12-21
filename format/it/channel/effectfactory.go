@@ -153,6 +153,8 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 		return Panbrello[TPeriod](data.EffectParameter)
 	case 'Z': // MIDI Macro
 		return MIDIMacro[TPeriod](data.EffectParameter)
+	case '@' + 28:
+		return SmoothMIDI[TPeriod](data.EffectParameter)
 	default:
 	}
 	return UnhandledCommand[TPeriod]{Command: data.Effect, Info: data.EffectParameter}

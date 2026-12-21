@@ -62,6 +62,19 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderFixed(pos sampling.Pos,
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos, step sampling.Increment, lanes ...[]volume.Volume) sampling.Pos {
+	if mode := s.settings.Resampler.Mode(); s.paula != nil || mode == sampling.Nearest || mode >= sampling.SINC8LP {
+		for frame := range lanes[0] {
+			sample := s.GetSample(pos.WithIncrement(step))
+			for channel, dst := range lanes {
+				dst[frame] = sample.Get(channel)
+			}
+
+			pos.Advance(step)
+		}
+
+		return pos
+	}
+
 	view, _ := pcm.ViewInterleaved(s.settings.Sample, len(lanes))
 	active := s.activeLoop()
 

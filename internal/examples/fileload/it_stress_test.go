@@ -28,6 +28,7 @@ import (
 	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
 	"github.com/gotracker/playback/voice/envelope"
 	"github.com/gotracker/playback/voice/fadeout"
@@ -150,6 +151,60 @@ func (work itWorkload) player(tb testing.TB) machine.MachineTicker {
 	}
 
 	return player
+}
+
+func TestITBackgroundResampling(t *testing.T) {
+	render := func(background, overrides bool, global sampling.Mode) []mixing.StereoFrame {
+		data := (itWorkload{channels: 1, speed: 2, noteRows: 1}).song()
+		data.Instruments[0].Static.NewNoteAction = note.ActionContinue
+		if overrides {
+			data.Resampler = sampling.NewResampler(sampling.Cubic)
+			data.Instruments[0].Static.Resampler = sampling.NewResampler(sampling.Nearest)
+			data.Instruments[1].Static.Resampler = sampling.NewResampler(sampling.SINC8)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true, Resampler: sampling.NewResampler(global)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.Stereo.Route = func(slot int, matrix mixing.StereoMatrix) mixing.StereoMatrix {
+			if (slot != 0) == background {
+				return matrix
+			}
+
+			return mixing.StereoMatrix{}
+		}
+
+		var frames []mixing.StereoFrame
+		for tick := range 4 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if tick >= 2 {
+				frames = append(frames, out.Stereo.Frames...)
+			}
+		}
+
+		return frames
+	}
+
+	for _, background := range []bool{false, true} {
+		mode := sampling.SINC8
+		if background {
+			mode = sampling.Nearest
+		}
+
+		want := render(background, false, mode)
+		got := render(background, true, sampling.Linear)
+		if slices.Equal(want, render(background, false, sampling.Linear)) || !slices.Equal(got, want) {
+			t.Fatalf("background=%t: voice did not retain mode %d across instrument switch",
+				background,
+				mode)
+		}
+	}
 }
 
 func TestITOutgoingNoteAction(t *testing.T) {
@@ -1064,6 +1119,178 @@ func TestITEchoSlotMix(t *testing.T) {
 	if chain[0][0] != 0 || chain[2][1] != 0 || chain[3][1] != 0 || chain[5][0] != full[2][1]*feedbackGain {
 		t.Fatalf("incorrect chain %v",
 			chain)
+	}
+}
+
+func TestITSharedModulatedDelay(t *testing.T) {
+	for _, modern := range []bool{true, false} {
+		data := echoSong(false)
+		saved := &filter.SavedPlugin{PluginID: filter.PluginID{Type: [4]byte{'O', 'M', 'X', 'D'}, Unique: [4]byte{0x92, 0x3d, 0xca, 0xef}}, Data: make([]byte, 32)}
+		if !modern {
+			saved.Version = 0x01290000
+		}
+
+		data.FilterPlugins[0] = filter.Info{Saved: saved}
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		control := player.(machine.PluginControl)
+		if !control.SetPluginParameter(1, 0, 1) || !control.SetPluginParameter(1, 5, 0.5) {
+			t.Fatal("missing Flanger slot")
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		frame := out.Stereo.Frames[2]
+		if frame[0] <= 0 || (math.Abs(float64(frame[1])) < 1e-6) != modern {
+			t.Fatalf("modern=%t: zero-delay return %v",
+				modern,
+				frame)
+		}
+	}
+}
+
+type hostedInstrument struct {
+	events         [][3]byte
+	opened, closed int
+	level          float32
+}
+
+func (host *hostedInstrument) ResolveVST2(identity plugin.VST2Identity) (func() (plugin.VST2Instance, error), bool) {
+	return func() (plugin.VST2Instance, error) {
+		host.opened++
+		return host, nil
+	}, identity.Shell == 17
+}
+
+func (host *hostedInstrument) Info() plugin.VST2Info {
+	return plugin.VST2Info{Outputs: 1, Instrument: true}
+}
+
+func (host *hostedInstrument) SetChunk([]byte, bool) error     { return nil }
+func (host *hostedInstrument) SetProgram(int) error            { return nil }
+func (host *hostedInstrument) SetParameter(int, float32) error { return nil }
+
+func (host *hostedInstrument) Close() error {
+	host.closed++
+	return nil
+}
+
+func (host *hostedInstrument) Events(messages [][3]byte) error {
+	host.events = append(host.events, messages...)
+	for _, event := range messages {
+		switch event[0] & 0xf0 {
+		case 0x90:
+			host.level = 0.5
+		case 0x80:
+			host.level = 0
+		}
+	}
+
+	return nil
+}
+
+func (host *hostedInstrument) Process(inputs, outputs [][]float32, frames, rate int, send func([3]byte)) error {
+	for frame := range frames {
+		outputs[0][frame] = host.level
+	}
+
+	return nil
+}
+
+func TestITHostedInstrument(t *testing.T) {
+	data := echoSong(false)
+	saved := &filter.SavedPlugin{Shell: 17}
+	copy(saved.Type[:], "PtsV")
+	data.FilterPlugins = map[int]filter.Info{0: {Saved: saved}}
+	data.Instruments[0].Inst = instrument.Plugin{MIDIChannel: 3}
+	data.Instruments[0].Static.PluginSlot = 1
+	data.Patterns[0][0].(layout.Row[period.Linear])[1] = channel.Data[period.Linear]{}
+	data.Patterns[0][1].(layout.Row[period.Linear])[0].Note = 255
+	host := &hostedInstrument{}
+	player, err := machine.NewMachine(data, settings.UserSettings{VST2Host: host})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(8000)
+	for tick := range 2 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if (out.Stereo.Frames[0][0] > 0) != (tick == 0) {
+			t.Fatalf("tick %d: %v events %v",
+				tick,
+				out.Stereo.Frames[0],
+				host.events)
+		}
+	}
+
+	closer := player.(interface{ Close() error })
+	closer.Close()
+	closer.Close()
+	if host.opened != 1 || host.closed != 1 || len(host.events) != 2 || host.events[0][0] != 0x92 || host.events[1][0] != 0x82 || host.events[0][1] != host.events[1][1] {
+		t.Fatalf("host %+v",
+			host)
+	}
+}
+
+func TestITMissingPluginRouting(t *testing.T) {
+	for _, pluginOnly := range []bool{false, true} {
+		data := echoSong(false)
+		later := data.FilterPlugins[0]
+		later.Slot.Output = 0x80 + 125
+		identity := filter.PluginID{Type: [4]byte{'P', 't', 's', 'V'}, Unique: [4]byte{4, 3, 2, 1}}
+		missing := filter.Info{Name: "unavailable", Saved: &filter.SavedPlugin{PluginID: identity}}
+		data.FilterPlugins = map[int]filter.Info{0: missing, 100: later, 125: missing}
+		data.ChannelPlugins = []uint32{1, 101}
+		if pluginOnly {
+			data.Instruments[0].Inst = instrument.Plugin{MIDIChannel: 1}
+			data.Instruments[0].Static.PluginSlot = 1
+		}
+
+		var reports []filter.PluginID
+		player, err := machine.NewMachine(data, settings.UserSettings{MissingPlugin: func(id filter.PluginID) { reports = append(reports, id) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(reports) != 1 || reports[0] != identity {
+			t.Fatalf("missing ID reports: %v",
+				reports)
+		}
+
+		control := player.(machine.PluginControl)
+		if control.SetPluginParameter(1, 0, 0) || control.SetPluginParameter(2, 0, 0) || !control.SetPluginParameter(101, 0, 1) {
+			t.Fatal("incorrect automation slot numbering")
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		for tick := range 3 {
+			if tick == 1 && !control.SetPluginParameter(101, 4, 0) {
+				t.Fatal("live automation failed")
+			}
+
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			frame := out.Stereo.Frames[0]
+			if tick == 0 && (frame[0] > 1e-6) == pluginOnly || tick == 2 && (frame[0] <= 1e-6 || math.Abs(float64(frame[1])) > 1e-6) {
+				t.Fatalf("sampleless %t tick %d dry or delayed return %v",
+					pluginOnly,
+					tick,
+					frame)
+			}
+		}
 	}
 }
 

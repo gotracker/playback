@@ -127,8 +127,8 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		}
 
 		return SampleOffset(d.Info)
-	case 'P': // unused
-		return nil
+	case 'P': // Pan Slide
+		return PanSlide(mem.panSlide.Coalesce(d.Info))
 	case 'Q': // Retrig + Volume Slide
 		return RetrigVolumeSlide(d.Info)
 	case 'R': // Tremolo
@@ -149,6 +149,11 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		}
 
 		return nil
+	case 'Z', '@' + 28:
+		return MIDIMacro(d.Info)
+	case 'Y':
+		speed, depth := mem.panbrello.CoalesceNibbles(d.Info)
+		return playback.Panbrello[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{Command: 'Y', Param: byte(d.Info), Speed: byte(speed), Depth: byte(depth)}
 	default:
 	}
 
@@ -167,8 +172,8 @@ func specialEffect(mem *Memory, data Data) playback.Effect {
 		return SetVibratoWaveform(data.Info)
 	case 0x4: // Set Tremolo Waveform
 		return SetTremoloWaveform(data.Info)
-	case 0x5: // unused
-		return nil
+	case 0x5: // Panbrello
+		return playback.Panbrello[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{Command: 'S', Param: byte(data.Info)}
 	case 0x6: // Fine Pattern Delay
 		return FinePatternDelay(data.Info)
 	case 0x7: // unused
@@ -192,6 +197,7 @@ func specialEffect(mem *Memory, data Data) playback.Effect {
 			return invertLoop(data.Info & 15)
 		}
 
+		return SetActiveMacro(data.Info)
 	default:
 	}
 	return UnhandledCommand{Command: data.Command, Info: data.Info}

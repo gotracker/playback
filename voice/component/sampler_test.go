@@ -843,6 +843,109 @@ func TestCubicBeforeStart(t *testing.T) {
 	}
 }
 
+func TestPaulaVoiceHistory(t *testing.T) {
+	var source [128]byte
+	for index := range source {
+		source[index] = 64
+	}
+
+	settings := SamplerSettings[types.Period, testVolume, testVolume]{
+		Sample:    pcm.NewSample(source[:], len(source), 1, pcm.SampleDataFormat8BitSigned),
+		MixVolume: 1,
+		Paula: &sampling.PaulaSettings{
+			Rate:  44100,
+			Model: sampling.PaulaA500,
+		},
+	}
+
+	var first, second Sampler[types.Period, testVolume, testVolume]
+	first.Setup(settings)
+	second.Setup(settings)
+	var pos sampling.Pos
+	onset := first.GetSample(pos.WithIncrement(1 << 32))
+	for index := range 40 {
+		step := sampling.NewIncrement(0.6 + float64(index)/50)
+		pos.Advance(step)
+		first.SetPos(pos)
+		value := first.GetSample(pos.WithIncrement(step))
+		if index >= 30 && value.Get(0) != 0.5 {
+			t.Fatalf("pitch slide restarted the step response at %d: %v",
+				index,
+				value)
+		}
+	}
+
+	clone := first.Clone().(*Sampler[types.Period, testVolume, testVolume])
+	first.Attack()
+	start := sampling.Pos{}.WithIncrement(1 << 32)
+	if onset.Get(0) == 0.5 || first.GetSample(start) != onset || second.GetSample(start) != onset || clone.GetSample(pos).Get(0) != 0.5 {
+		t.Fatal("retrigger, second voice or clone shared Paula history")
+	}
+}
+
+func TestInstrumentResampler(t *testing.T) {
+	var current Sampler[types.Period, testVolume, testVolume]
+	settings := SamplerSettings[types.Period, testVolume, testVolume]{
+		Sample:             pcm.NewSample([]byte{64, 0, 0, 0}, 4, 1, pcm.SampleDataFormat8BitSigned),
+		MixVolume:          1,
+		CubicInterpolation: true,
+		Resampler:          sampling.NewResampler(sampling.Linear),
+		Paula: &sampling.PaulaSettings{
+			Model: sampling.PaulaA500,
+			Rate:  48000,
+		},
+		InstrumentResampler: sampling.NewResampler(sampling.Nearest),
+	}
+
+	var pos sampling.Pos
+	pos.SetPhase(1 << 31)
+	current.Setup(settings)
+	background := current.Clone().(*Sampler[types.Period, testVolume, testVolume])
+	settings.InstrumentResampler = nil
+	current.Setup(settings)
+	if current.paula == nil || background.paula != nil {
+		t.Fatal("instrument override must supersede Paula only for the original note")
+	}
+
+	settings.Paula = nil
+	current.Setup(settings)
+	if current.GetSample(pos).Get(0) != 0.25 || background.GetSample(pos).Get(0) != 0.5 {
+		t.Fatal("new note did not inherit linear or changed the background note")
+	}
+}
+
+func TestResamplerModes(t *testing.T) {
+	var source [32]byte
+	source[10] = 64
+	for mode := sampling.Nearest; mode <= sampling.SINC8; mode++ {
+		var current Sampler[types.Period, testVolume, testVolume]
+		current.Setup(SamplerSettings[types.Period, testVolume, testVolume]{Sample: pcm.NewSample(source[:], len(source), 1, pcm.SampleDataFormat8BitSigned), MixVolume: 1, CubicInterpolation: true, Resampler: sampling.NewResampler(mode)})
+		clone := current.Clone().(*Sampler[types.Period, testVolume, testVolume])
+		for _, phase := range []uint32{0, 1 << 31, 0xffffffff} {
+			pos := sampling.Pos{Pos: 10}
+			pos.SetPhase(phase)
+			var block [4][]volume.Volume
+			block[0] = make([]volume.Volume, 3)
+			for _, step := range []sampling.Increment{1 << 32, 2 << 32, 1 << 32} {
+				clone.RenderFixed(pos, step, block)
+				got := current.GetSample(pos.WithIncrement(step)).Get(0)
+				if got != block[0][0] {
+					t.Fatal(mode, phase, step, got, block[0])
+				}
+
+				if phase == 0 && step == 2<<32 {
+					want := [...]volume.Volume{0.5, 0.5, 0.5, 6963.0 / 32768, 15898.0 / 32768}
+					if got != want[mode] {
+						t.Fatalf("mode %d integer response %v",
+							mode,
+							float32(got))
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestCubicInterpolation(t *testing.T) {
 	var wave [16]volume.Matrix
 	for idx := range wave {

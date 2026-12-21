@@ -79,6 +79,14 @@ func (p Panning) FMA(multiplier, add float32) Panning {
 	return Panning(min(max(math.FMA(float64(p), float64(multiplier), float64(add)), 0), 0x0F))
 }
 
+func (p Panning) Fine() Panning {
+	if p < fineLeft {
+		return fineLeft + (p*256+7)/15
+	}
+
+	return p
+}
+
 func (p Panning) AddDelta(d types.PanDelta) Panning {
 	if p == Surround {
 		return p

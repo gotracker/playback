@@ -149,6 +149,7 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	hardwareSynths []hardwareSynth
 	buffers        renderBuffers
 	echoes         echoSlots
+	paula          *sampling.PaulaSettings
 	soundBlaster   *soundBlasterMix
 	voiceSteals    uint64
 	pool           voicePool

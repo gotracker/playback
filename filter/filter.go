@@ -9,6 +9,20 @@ type Info struct {
 	Slot   SlotMix
 	Name   string
 	Params any
+	Saved  *SavedPlugin
+}
+
+type PluginID struct {
+	Type, Unique [4]byte
+}
+
+type SavedPlugin struct {
+	PluginID
+	Shell, Version uint32
+	Library        [64]byte
+	Name           [32]byte
+	Data           []byte
+	Program        int32
 }
 
 type SlotMix struct {

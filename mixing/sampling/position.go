@@ -14,8 +14,10 @@ func (step Increment) Ratio() float64 {
 
 // Pos stores the integer and fractional portions of a position within a sample
 type Pos struct {
-	Pos       int
-	Frac      float32
+	Pos  int
+	Frac float32
+
+	increment Increment
 	low       uint8
 	turnStart int
 	turnEnd   int
@@ -23,6 +25,16 @@ type Pos struct {
 	reverse   bool
 	wrapped   bool
 	lowHold   uint32
+}
+
+func (p Pos) WithIncrement(step Increment) Pos {
+	p.increment = step
+	return p
+}
+
+func (p *Pos) SetReverse(reverse bool) {
+	p.reverse = reverse
+	p.lowHold = 0
 }
 
 func (p *Pos) SetPingPong(begin, end int, it bool) {

@@ -6,14 +6,16 @@ import (
 )
 
 // PanMixerMono is a mixer that's specialized for mixing monaural audio content
-var PanMixerMono PanMixer = &panMixerMono{}
+var PanMixerMono PanMixer = &panMixerMono{gain: 1}
 
-type panMixerMono struct{}
+type panMixerMono struct {
+	gain volume.Volume
+}
 
 func (p panMixerMono) GetMixingMatrix(pan panning.Position, stereoSeparation float32) panning.PanMixer {
 	// distance and angle are ignored on mono
 	return volume.Matrix{
-		StaticMatrix: volume.StaticMatrix{1.0},
+		StaticMatrix: volume.StaticMatrix{p.gain},
 		Channels:     1,
 	}
 }

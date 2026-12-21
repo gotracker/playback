@@ -224,7 +224,7 @@ func TestFormatProbeSignatureIsNotFinal(t *testing.T) {
 			err)
 	}
 
-	for _, signature := range []string{"5CHN", "33CH", "1xCH", "EXO4", "????"} {
+	for _, signature := range []string{"0CHN", "00CN", "1xCH", "EXO5", "TDZ0", "????"} {
 		clear(raw)
 		copy(raw[1080:], signature)
 		reader := bytes.NewReader(raw)

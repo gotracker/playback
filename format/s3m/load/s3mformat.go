@@ -18,6 +18,7 @@ import (
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/feature"
@@ -365,6 +366,7 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 	s := layout.Song{
 		BaseSong: common.BaseSong[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{
 			System:       s3mSystem.S3MSystem,
+			MixProfile:   panning.Compatible,
 			MS:           settings.GetMachineSettings(amigaLimits),
 			Name:         h.Name,
 			InitialBPM:   h.InitialTempo,

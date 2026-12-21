@@ -49,6 +49,9 @@ For optional worker threads with deterministic stereo, bus and premix output, se
 
 Set these fields on `player/machine/settings.UserSettings` before calling `machine.NewMachine`:
 
+* `Resampler` sets the player's fallback PCM interpolation. Leave it nil for linear interpolation or the existing `CubicInterpolation` switch. Set it to `sampling.OpenMPTResampler()` for anti-aliased `SINC8LP`. `sampling.NewResampler` takes `Nearest` (0), `Linear` (1), `Cubic` (2), `SINC8LP` (3) or fixed `SINC8` (4) from `mixing/sampling`. The explicit choice takes precedence over `CubicInterpolation`.
+* `Paula` defaults to `sampling.PaulaOff`. Eligible MODs can use `PaulaA500`, `PaulaA1200` or `PaulaUnfiltered`. `PaulaAuto` and `PaulaDesktop` select A1200. Generic numeric multichannel signatures, notes outside the Amiga range or seven or more LED transitions make a MOD ineligible. Ineligible songs keep the ordinary resampler.
+* `MixProfile` defaults to the loaded song's profile. MOD, S3M and IT use linear `panning.Compatible`. XM selects by writer: for example, FastTracker II and OpenMPT from 1.22.07.19 use `panning.CompatibleFT2`. Its square-root gains leave 1/16 of the signal on the left at maximum right pan. `panning.SoftBalance` caps both gains at half level. `SoftPanning` only affects the legacy `panning.Original` profile. Use `panning.EqualPower` for the previous sine/cosine curve. These constants are in `mixing/panning`.
 * `RawMODPeriods` plays original MOD periods, including slide starting pitches and tone-portamento targets. By default, the player uses the nearest table note: period 414 becomes 404. With this setting it stays 414. Native S3M pitch is unchanged.
 * `SoundBlasterFilter` honors S3M flag `0x0020` for songs detected as Scream Tracker 3 Sound Blaster playback. It applies a 3,200 Hz two-pole Butterworth low-pass to the summed PCM once, before AdLib. The target is the [DOSBox Staging 0.82.0 Sound Blaster Pro 2 DAC filter](https://github.com/dosbox-staging/dosbox-staging/blob/v0.82.0/src/hardware/sblaster.cpp), evaluated at the output rate, not a simulation of the DAC resampler. GUS, MOD LED filtering and explicit host source-bus sends are separate. The flag has no effect by default.
 * `OPL2Rhythm` enables S3M AdLib types 3 through 7: bass drum, snare, tom, cymbal and hi-hat. By default these patches are silent. If the song contains any of them, enabling this option selects native mono OPL2 even when `OpenMPTOPL3` is set. Six melodic voices remain available. The bass drum uses channel 6, the snare and hi-hat share channel 7, and the tom and cymbal share channel 8. Each pair shares pitch but has separate triggers and levels.
@@ -57,7 +60,27 @@ Set these fields on `player/machine/settings.UserSettings` before calling `machi
 
 The GM Plate runs for five seconds after the last active send, even if that send contained silence. It uses OpenMPT's SSE2 rounding on x86 and scalar rounding elsewhere. Both paths are implemented in Go.
 
-IT files can route DMO Echo from instruments, channels, or the master mix. A master slot takes the current mix, including the song reverb return, and combines it with any explicit sends to that slot. Saved gain, dry ratio, mix mode, bypass, and forward routing apply separately from Echo's own wet/dry setting. `Z7F` with zero resonance bypasses the IT resonant filter on a new note; mid-note it preserves the current response.
+Each PCM voice uses the first available setting: instrument `R...` (stored as `...R`), song `RSMP`, enabled Paula emulation for an eligible song, then the player fallback. The IT and XM loaders recognize these optional OpenMPT extensions, including 16-bit and 32-bit instrument values. Missing properties, mode 5 and invalid values inherit the next setting. Mode 0 explicitly selects nearest. When a new note changes instruments, continuing background notes keep their own interpolation.
+
+`sampling.NewSINC8(0.97, sampling.Kaiser4T)` reproduces the fixed eight-tap default. Custom cutoff and window choices are local to the resampler. The other windows are `Hann`, `Hamming`, `BlackmanExact`, `Blackman3T61`, `Blackman3T67`, `Blackman4T92` and `Blackman4T74`. Only `SINC8LP` changes the low-pass response with playback speed.
+
+Paula reconstructs sample changes at 3,546,895 Hz. With A500 or A1200, `E00` enables the 3,275 Hz LED stage inside the step response and `E01` disables it. The unfiltered model still reconstructs steps but ignores the LED. With Paula off, the existing output-rate LED filter remains available.
+
+### Tracker formats
+
+MOD supports `1CHN` through `9CHN`, `TDZ1` through `TDZ9`, two-digit `CH` and `CN` counts up to 99, and Startrekker `FLT4`, `FLT8`, `EXO4` and `EXO8`. XM accepts up to 192 channels, stores up to 4000 patterns and loads up to 255 instruments. XM order entries are still bytes.
+
+S3M and XM support `Yxy` panbrello. S3M also supports `Pxy` slides, `S5x` waveform selection and internal MIDI filter macros (`SFx`, `Zxx` and command 28). XM restricts extended `X` commands by default outside ModPlug/OpenMPT files. `X1x` and `X2x` remain available in either mode.
+
+IT `Z7F` with zero resonance bypasses the resonant filter on a new note; mid-note it preserves the current response.
+
+### IT plugins
+
+IT instruments, channels and the master mix can feed saved slots. The pure-Go processors include DMO Echo, Chorus, Compressor, Distortion, modern and legacy Flanger, Gargle, I3DL2Reverb, ParamEq and WavesReverb, plus DigiBooster Pro Echo, SymMOD Echo and the OpenMPT LFO. Slot gain, dry ratio, mix mode, bypass and forward routing are separate from each effect's own controls. The new processors share state across sources in the same slot. DMO Echo retains separate histories for explicitly isolated host routes.
+
+IT retains unavailable plugin records and their original one-based assignments. `UserSettings.MissingPlugin` receives each unavailable ID pair once per machine. Missing inserts pass dry PCM through; instruments with only an unavailable plugin stay silent. `machine.PluginControl.SetPluginParameter` uses a one-based slot and zero-based parameter index between render calls.
+
+For VST2, supply a `plugin.VST2Host` in `UserSettings.VST2Host`. `ResolveVST2` receives the plugin ID pair, shell child and decoded library name. The host must explicitly approve the identity and return an instance factory. Playback never loads a binary from a song string. It restores the saved state, delivers events before processing and bypasses an instance on failure. When finished, call `Close()` on the player through `io.Closer` to release hosted instances. Closing twice is safe.
 
 ## Bugs
 
@@ -65,14 +88,7 @@ IT files can route DMO Echo from instruments, channels, or the master mix. A mas
 
 | Tags | Notes |
 |------|-------|
-| `mod` `loader` | Not every MOD signature is recognized. `4CHN` and `6CHN` work, but apparently `5CHN` was asking too much. Startrekker's `FLT4` and `FLT8` are recognized; `EXO4` and `EXO8` aren't. |
-| `mod` | `E00` and `E01` switch the 3275 Hz LED filter on and off. It runs at the output rate, not inside a clocked Amiga Paula resampler. |
-| `s3m` | `Pxy` panning slides are ignored. `Yxy` panbrello and `Zxx` MIDI macros are unhandled. |
-| `xm` `loader` | The loader rejects XMs with more than 32 channels, 256 patterns or 128 instruments. |
-| `xm` | `X98` and `X99` control reverb in recognized ModPlug/OpenMPT files, but `Yxy` panbrello and `X5x` waveform selection are unhandled. |
-| `it` | Of the plugins saved in an IT file, only DMO Echo runs. If a VST instrument supplies the bass, you're getting the bass-free mix. |
-| `mixing` | PCM playback uses linear interpolation by default or four-point cubic interpolation with `UserSettings.CubicInterpolation`. Neither is OpenMPT's anti-aliased sinc resampler, so pitching samples up can introduce aliasing. |
-| `mixing` | Stereo panning uses a sine/cosine curve. The same pan setting can give different left and right levels than in FastTracker II or OpenMPT. |
+| `it` | VST2 needs an approved host adapter. Plugin MIDI support covers short three-byte events, not SysEx. Other unsupported plugins use the missing-slot behavior above. |
 
 ### Unknown bugs
 

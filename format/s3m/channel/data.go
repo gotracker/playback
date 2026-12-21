@@ -29,8 +29,9 @@ type Data struct {
 	Volume     s3mVolume.Volume
 	Command    uint8
 	Info       DataEffect
-	MODEffect  uint16
+	MODChannel uint8
 	MODPeriod  uint16
+	MODEffect  uint16
 }
 
 func (d Data) OriginalPeriod() period.Amiga {
@@ -82,6 +83,10 @@ func (d Data) HasCommand() bool {
 
 // Channel returns the channel ID for the channel
 func (d Data) Channel() uint8 {
+	if d.MODChannel >= 32 {
+		return d.MODChannel
+	}
+
 	return d.What.Channel()
 }
 

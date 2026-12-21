@@ -9,6 +9,7 @@ import (
 	"github.com/gotracker/playback/format/it"
 	"github.com/gotracker/playback/format/mod"
 	"github.com/gotracker/playback/format/s3m"
+	"github.com/gotracker/playback/format/s3m/load/modconv"
 	"github.com/gotracker/playback/format/xm"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/player/machine/settings"
@@ -42,13 +43,7 @@ func recognizesMOD(header []byte) bool {
 		return false
 	}
 
-	sig := string(header[1080:1084])
-	switch sig {
-	case "M.K.", "M!K!", "FLT4", "FLT8", "2CHN", "4CHN", "6CHN", "8CHN":
-		return true
-	}
-
-	return sig[2:] == "CH" && sig[1] >= '0' && sig[1] <= '9' && sig >= "10CH" && sig <= "32CH"
+	return modconv.Channels(string(header[1080:1084])) != 0
 }
 
 func (entry formatEntry) matches(hint string) bool {

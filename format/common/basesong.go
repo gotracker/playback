@@ -6,6 +6,8 @@ import (
 
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/player/machine/settings"
@@ -24,12 +26,22 @@ type BaseSong[TPeriod types.Period, TGlobalVolume, TMixingVolume, TVolume types.
 	InitialTempo int
 	GlobalVolume TGlobalVolume
 	MixingVolume TMixingVolume
+	MixProfile   panning.MixProfile
+	Resampler    *sampling.Resampler
 	InitialOrder index.Order
 	RestartOrder index.Order
 
 	Instruments []*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
 	Patterns    []song.Pattern
 	OrderList   []index.Pattern
+}
+
+func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetResampler() *sampling.Resampler {
+	return s.Resampler
+}
+
+func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetMixProfile() panning.MixProfile {
+	return s.MixProfile
 }
 
 func (BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetPeriodType() reflect.Type {

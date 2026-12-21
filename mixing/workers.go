@@ -174,6 +174,7 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 			size := len(stereo.Frames)
 			worker.frames = pool.frames[first*size : end*size : end*size]
 			worker.stereo.center = stereo.center
+			worker.stereo.profile = stereo.profile
 			worker.stereo.Telemetry = local
 		} else {
 			worker.frames = nil

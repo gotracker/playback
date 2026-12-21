@@ -21,6 +21,9 @@ type Memory struct {
 	tempo        memory.Value[DataEffect]
 	lastNonZero  memory.Value[DataEffect]
 	channelSlide memory.Value[DataEffect]
+	panSlide     memory.Value[DataEffect]
+	panbrello    memory.Value[DataEffect]
+	activeMacro  byte
 	globalSlide  memory.Value[DataEffect]
 	retrigCount  uint8
 	invertSpeed  uint8
@@ -187,6 +190,9 @@ func (m *Memory) StartOrder0() {
 		m.tempo.Reset()
 		m.lastNonZero.Reset()
 		m.channelSlide.Reset()
+		m.panSlide.Reset()
+		m.panbrello.Reset()
+		m.activeMacro = 0
 		m.globalSlide.Reset()
 		m.retrigCount = 0
 	}

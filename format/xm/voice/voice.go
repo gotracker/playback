@@ -11,6 +11,7 @@ import (
 	xmVolume "github.com/gotracker/playback/format/xm/volume"
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/autovibrato"
@@ -41,7 +42,9 @@ type xmVoice[TPeriod Period] struct {
 	panEnv             component.PanEnvelope[xmPanning.Panning]
 	vol0Opt            component.Vol0Optimization
 	voiceFilter        filter.Filter
+	surround           bool
 	cubicInterpolation bool
+	resampler          *sampling.Resampler
 }
 
 var (
@@ -55,7 +58,10 @@ var (
 )
 
 func New[TPeriod Period](config voice.VoiceConfig[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) voice.RenderVoice[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning] {
-	v := &xmVoice[TPeriod]{cubicInterpolation: config.CubicInterpolation}
+	v := &xmVoice[TPeriod]{
+		cubicInterpolation: config.CubicInterpolation,
+		resampler:          config.Resampler,
+	}
 
 	v.KeyModulator.Setup(component.KeyModulatorSettings{
 		Attack:          v.doAttack,
@@ -168,12 +174,14 @@ func (v *xmVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, xmVolume.X
 
 		var s component.Sampler[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume]
 		s.Setup(component.SamplerSettings[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume]{
-			Sample:             d.Sample,
-			CubicInterpolation: v.cubicInterpolation,
-			DefaultVolume:      inst.GetDefaultVolume(),
-			MixVolume:          xmVolume.DefaultXmMixingVolume,
-			WholeLoop:          d.Loop,
-			SustainLoop:        d.SustainLoop,
+			Sample:              d.Sample,
+			CubicInterpolation:  v.cubicInterpolation,
+			Resampler:           v.resampler,
+			InstrumentResampler: inst.Static.Resampler,
+			DefaultVolume:       inst.GetDefaultVolume(),
+			MixVolume:           xmVolume.DefaultXmMixingVolume,
+			WholeLoop:           d.Loop,
+			SustainLoop:         d.SustainLoop,
 		})
 		v.voicer = &s
 
@@ -283,6 +291,7 @@ func (v *xmVoice[TPeriod]) Clone(bool) voice.Voice {
 	vv := xmVoice[TPeriod]{
 		sampleRate:         v.sampleRate,
 		cubicInterpolation: v.cubicInterpolation,
+		resampler:          v.resampler,
 		inst:               v.inst,
 		fadeoutMode:        v.fadeoutMode,
 		stopped:            v.stopped,
@@ -290,6 +299,7 @@ func (v *xmVoice[TPeriod]) Clone(bool) voice.Voice {
 		freq:               v.freq.Clone(),
 		autoVibrato:        v.autoVibrato.Clone(),
 		pan:                v.pan.Clone(),
+		surround:           v.surround,
 		panEnv:             v.panEnv.Clone(nil),
 		vol0Opt:            v.vol0Opt.Clone(),
 	}

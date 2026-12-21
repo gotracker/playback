@@ -93,8 +93,15 @@ func (v *s3mVoice) QueueMODSample(inst *modInstrument) {
 	}
 
 	change.sampler.Setup(component.SamplerSettings[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]{
-		Sample: next.Sample, DefaultVolume: inst.GetDefaultVolume(), MixVolume: s3mVolume.MaxFineVolume,
-		WholeLoop: next.Loop, SustainLoop: next.SustainLoop, CubicInterpolation: v.cubicInterpolation,
+		Sample:              next.Sample,
+		DefaultVolume:       inst.GetDefaultVolume(),
+		MixVolume:           s3mVolume.MaxFineVolume,
+		WholeLoop:           next.Loop,
+		SustainLoop:         next.SustainLoop,
+		CubicInterpolation:  v.cubicInterpolation,
+		Resampler:           v.resampler,
+		InstrumentResampler: inst.Static.Resampler,
+		Paula:               v.paula,
 	})
 	change.sampler.Attack()
 	change.crossing.Pos = change.boundary

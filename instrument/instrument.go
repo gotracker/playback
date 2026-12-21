@@ -60,7 +60,14 @@ type StaticValues[TPeriod types.Period, TMixingVolume, TVolume types.Volume, TPa
 	VoiceFilter        filter.Info
 	PluginFilter       filter.Info
 	PluginSlot         uint32
+	Resampler          *sampling.Resampler
 }
+
+type Plugin struct {
+	MIDIChannel uint8
+}
+
+func (Plugin) GetLength() sampling.Pos { return sampling.Pos{} }
 
 // Instrument is the mildly-decoded instrument/sample header
 type Instrument[TPeriod types.Period, TMixingVolume, TVolume types.Volume, TPanning types.Panning] struct {

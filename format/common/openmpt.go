@@ -1,0 +1,92 @@
+package common
+
+import (
+	"encoding/binary"
+	"io"
+
+	"github.com/gotracker/playback/mixing/sampling"
+)
+
+type OpenMPTProperties struct {
+	PluginSlots          []uint32
+	InstrumentResamplers []*sampling.Resampler
+	SongResampler        *sampling.Resampler
+}
+
+func (props *OpenMPTProperties) Read(reader io.Reader, instruments int) {
+	var tag [4]byte
+	if _, err := io.ReadFull(reader, tag[:]); err != nil {
+		return
+	}
+
+	if string(tag[:]) == "XTPM" {
+		for {
+			if _, err := io.ReadFull(reader, tag[:]); err != nil {
+				return
+			}
+
+			if string(tag[:]) == "STPM" {
+				break
+			}
+
+			if !props.readProperty(reader, string(tag[:]), instruments, false) {
+				return
+			}
+		}
+	}
+
+	if string(tag[:]) != "STPM" {
+		return
+	}
+
+	for {
+		if _, err := io.ReadFull(reader, tag[:]); err != nil || !props.readProperty(reader, string(tag[:]), 1, true) {
+			return
+		}
+	}
+}
+
+func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count int, song bool) bool {
+	var size [2]byte
+	if _, err := io.ReadFull(reader, size[:]); err != nil {
+		return false
+	}
+
+	width := int(binary.LittleEndian.Uint16(size[:]))
+	wanted := song && tag == "RSMP" || !song && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
+	if !wanted || (width != 1 && width != 2 && width != 4) {
+		_, err := io.CopyN(io.Discard, reader, int64(width)*int64(count))
+		return err == nil
+	}
+
+	data := make([]byte, width*count)
+	if _, err := io.ReadFull(reader, data); err != nil {
+		return false
+	}
+
+	if tag == "...R" && props.InstrumentResamplers == nil {
+		props.InstrumentResamplers = make([]*sampling.Resampler, count)
+	}
+
+	for index := range count {
+		var raw [4]byte
+		copy(raw[:], data[index*width:(index+1)*width])
+		value := binary.LittleEndian.Uint32(raw[:])
+		if tag == ".PiM" {
+			if value > 250 {
+				value = 0
+			}
+
+			props.PluginSlots[index] = value
+		} else if value <= uint32(sampling.SINC8) {
+			resampler := sampling.NewResampler(sampling.Mode(value))
+			if song {
+				props.SongResampler = resampler
+			} else {
+				props.InstrumentResamplers[index] = resampler
+			}
+		}
+	}
+
+	return true
+}

@@ -11,13 +11,16 @@ import (
 	"github.com/gotracker/playback/format/s3m/channel"
 	"github.com/gotracker/playback/format/s3m/layout"
 	s3mVolume "github.com/gotracker/playback/format/s3m/volume"
+	"github.com/gotracker/playback/song"
 )
 
 type modPlayback struct {
-	proTracker bool
-	pan7Bit    bool
-	ignorePan  bool
-	invertLoop bool
+	amiga       bool
+	startrekker bool
+	proTracker  bool
+	pan7Bit     bool
+	ignorePan   bool
+	invertLoop  bool
 }
 
 func detectPlayback(file *modfile.File) modPlayback {
@@ -30,14 +33,17 @@ func detectPlayback(file *modfile.File) modPlayback {
 	}
 
 	var left, extended, invertLoop bool
+	startrekker := signature[:3] == "FLT" || signature[:3] == "EXO"
+	amiga := signature[0] < '1' || signature[0] > '9'
+	led, transitions := false, 0
 	var maxPan byte
 	for _, pattern := range file.Patterns {
 		for _, row := range pattern {
 			for _, cell := range row {
-				if value := cell.Period(); proTracker && value != 0 && value != 0xfff {
+				if value := cell.Period(); (proTracker || amiga) && value != 0 && value != 0xfff {
 					note := modPeriodToNote(value * 4)
 					if note < 0x30 || note > 0x5b {
-						proTracker = false
+						proTracker, amiga = false, false
 					}
 				}
 
@@ -48,6 +54,11 @@ func detectPlayback(file *modfile.File) modPlayback {
 					left = left || param < 0x80
 					extended = extended || param > 0x8f && param != 0xa4
 				case 14:
+					if !startrekker && param < 0x10 && led != (param&1 == 0) {
+						led = !led
+						transitions++
+					}
+
 					invertLoop = invertLoop || param > 0xf0
 					if param>>4 == 8 {
 						maxPan = max(maxPan, param<<4)
@@ -58,17 +69,19 @@ func detectPlayback(file *modfile.File) modPlayback {
 	}
 
 	return modPlayback{
-		proTracker: proTracker,
-		pan7Bit:    left && !extended && maxPan >= 0x30,
-		ignorePan:  proTracker && maxPan < 0x30,
-		invertLoop: invertLoop,
+		amiga:       amiga && transitions < 7,
+		startrekker: startrekker,
+		proTracker:  proTracker,
+		pan7Bit:     left && !extended && maxPan >= 0x30,
+		ignorePan:   proTracker && maxPan < 0x30,
+		invertLoop:  invertLoop,
 	}
 }
 
-func convertMODPatternToS3M(mp *modfile.Pattern, mode modPlayback) (*s3mfile.PackedPattern, error) {
+func convertMODPatternToS3M(mp *modfile.Pattern, mode modPlayback, wide song.Pattern) (*s3mfile.PackedPattern, error) {
 	w := &bytes.Buffer{}
 
-	for _, row := range mp {
+	for rowNum, row := range mp {
 		worthwhileChannels := 0
 		unpackedChannels := make(layout.Row, len(row))
 		for c, chn := range row {
@@ -96,7 +109,10 @@ func convertMODPatternToS3M(mp *modfile.Pattern, mode modPlayback) (*s3mfile.Pac
 				switch effect {
 				case 0xF: // Set Speed / Tempo
 					u.What |= s3mfile.PatternFlagCommand
-					if u.Info < 0x20 {
+					if mode.startrekker {
+						u.Command = 'A' - '@'
+						u.Info = min(u.Info, 31)
+					} else if u.Info < 0x20 {
 						u.Command = 'A' - '@' // Set Speed
 					} else if mode.proTracker {
 						u.Command = channel.MODDeferredTempoCommand
@@ -158,7 +174,7 @@ func convertMODPatternToS3M(mp *modfile.Pattern, mode modPlayback) (*s3mfile.Pac
 					}
 				}
 
-				if effect == 0xE {
+				if effect == 0xE && !mode.startrekker {
 					// special
 					switch effectParameter >> 4 {
 					case 0x1, 0x2, 0xA, 0xB: // Fine Vol/Porta slides
@@ -229,8 +245,16 @@ func convertMODPatternToS3M(mp *modfile.Pattern, mode modPlayback) (*s3mfile.Pac
 			}
 		}
 
+		if wide != nil {
+			for ch := 32; ch < worthwhileChannels; ch++ {
+				unpackedChannels[ch].MODChannel = uint8(ch)
+			}
+
+			wide[rowNum] = unpackedChannels[:worthwhileChannels]
+		}
+
 		for c, u := range unpackedChannels {
-			if c >= worthwhileChannels {
+			if c >= min(32, worthwhileChannels) {
 				break
 			}
 
@@ -385,13 +409,15 @@ func ReadWithPlayback(r io.Reader) (*s3mfile.File, uint8, bool, error) {
 }
 
 type PlaybackOptions struct {
-	ProTracker bool
-	OneShot    bool
-	InvertLoop bool
+	Amiga        bool
+	ProTracker   bool
+	OneShot      bool
+	InvertLoop   bool
+	WidePatterns []song.Pattern
 }
 
 func ReadWithOptions(r io.Reader) (*s3mfile.File, uint8, PlaybackOptions, error) {
-	mf, err := modfile.Read(r)
+	mf, err := ReadSource(r)
 	if err != nil {
 		return nil, 0, PlaybackOptions{}, err
 	}
@@ -445,9 +471,20 @@ func Convert(mf *modfile.File) (*s3mfile.File, uint8, PlaybackOptions, error) {
 	}
 
 	mode := detectPlayback(mf)
+	var wide []song.Pattern
+	if numCh > len(f.ChannelSettings) {
+		wide = make([]song.Pattern, len(mf.Patterns))
+	}
+
 	f.Patterns = make([]s3mfile.PackedPattern, f.Head.PatternCount)
 	for i, p := range mf.Patterns {
-		pattern, err := convertMODPatternToS3M(&p, mode)
+		var rows song.Pattern
+		if wide != nil {
+			rows = make(song.Pattern, len(p))
+			wide[i] = rows
+		}
+
+		pattern, err := convertMODPatternToS3M(&p, mode, rows)
 		if err != nil {
 			return nil, 0, PlaybackOptions{}, err
 		}
@@ -479,9 +516,11 @@ func Convert(mf *modfile.File) (*s3mfile.File, uint8, PlaybackOptions, error) {
 	}
 
 	opt := PlaybackOptions{
-		ProTracker: mode.proTracker,
-		OneShot:    mode.ignorePan && mf.Head.RestartPos != 0x7f,
-		InvertLoop: mode.invertLoop,
+		Amiga:        mode.amiga,
+		WidePatterns: wide,
+		ProTracker:   mode.proTracker,
+		OneShot:      mode.ignorePan && mf.Head.RestartPos != 0x7f,
+		InvertLoop:   mode.invertLoop,
 	}
 
 	return &f, restart, opt, nil

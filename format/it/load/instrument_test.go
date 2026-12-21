@@ -3,6 +3,7 @@ package load
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"math"
 	"slices"
 	"testing"
@@ -1158,6 +1159,170 @@ func TestITEchoSavedVersion(t *testing.T) {
 				effect,
 				want)
 		}
+	}
+}
+
+func TestITResamplingProperties(t *testing.T) {
+	for _, count := range []uint16{0, 2} {
+		var raw bytes.Buffer
+		head := itfile.ModuleHeader{InstrumentCount: count, Flags: 8, TrackerVersion: 0x214, TrackerCompatVersion: 0x214}
+		copy(head.IMPM[:], "IMPM")
+		if count != 0 {
+			head.Flags |= 4
+		}
+
+		write := func(value any) {
+			t.Helper()
+			if err := binary.Write(&raw, binary.LittleEndian, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		write(head)
+		var inst itfile.IMPIInstrument
+		copy(inst.IMPI[:], "IMPI")
+		for key := range inst.NoteSampleKeyboard {
+			inst.NoteSampleKeyboard[key].Note = itfile.Note(key)
+		}
+
+		for index := range int(count) {
+			write(uint32(binary.Size(head) + 4*int(count) + index*binary.Size(inst)))
+		}
+
+		for range count {
+			write(inst)
+		}
+
+		if count != 0 {
+			raw.WriteString("XTPM...R\x04\x00")
+			write([2]uint32{0, 4})
+			raw.WriteString(".PiM\x01\x00\x01\x02")
+		}
+
+		raw.WriteString("STPMRSMP\x04\x00")
+		write(uint32(3))
+		positioned := bytes.NewReader(append([]byte("prefix"), raw.Bytes()...))
+		if _, err := positioned.Seek(6, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, reader := range []io.Reader{&raw, positioned} {
+			loaded, err := readIT(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := loaded.(interface{ GetResampler() *sampling.Resampler }).GetResampler(); got.Mode() != sampling.SINC8LP {
+				t.Fatalf("%d instruments: song mode %v",
+					count,
+					got)
+			}
+
+			for index := range int(count) {
+				mapped, _ := loaded.GetInstrument(index+1, 60)
+				converted := mapped.(*instrument.Instrument[period.Linear, itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+				if converted.Static.Resampler.Mode() != sampling.Mode(index*4) || converted.Static.PluginSlot != uint32(index+1) {
+					t.Fatalf("instrument %d lost its resampling or plugin property",
+						index+1)
+				}
+			}
+		}
+
+		if positioned.Len() != 0 {
+			t.Fatalf("positioned reader: %d bytes remaining",
+				positioned.Len())
+		}
+	}
+}
+
+func TestITPluginAssignments(t *testing.T) {
+	for _, test := range []struct {
+		modular, extended int
+		want              uint32
+	}{
+		{-1, -1, 2},
+		{120, -1, 120},
+		{0, -1, 0},
+		{120, 250, 250},
+		{120, 0, 0},
+		{120, 251, 0},
+	} {
+		var raw bytes.Buffer
+		head := itfile.ModuleHeader{InstrumentCount: 1, Flags: 12, TrackerVersion: 0x214, TrackerCompatVersion: 0x214}
+		copy(head.IMPM[:], "IMPM")
+		inst := itfile.IMPIInstrument{MidiChannel: 130}
+		copy(inst.IMPI[:], "IMPI")
+		for key := range inst.NoteSampleKeyboard {
+			inst.NoteSampleKeyboard[key].Note = itfile.Note(key)
+		}
+
+		for _, value := range []any{head, uint32(binary.Size(head) + 4), inst} {
+			if err := binary.Write(&raw, binary.LittleEndian, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if test.modular >= 0 {
+			raw.WriteString("MSNI\x05\x00\x00\x00GULP")
+			raw.WriteByte(byte(test.modular))
+		}
+
+		if test.extended >= 0 {
+			raw.WriteString("XTPM..RV\x02\x00\x01\x00.PiM\x01\x00")
+			raw.WriteByte(byte(test.extended))
+		}
+
+		data, err := readIT(&raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mapped, key := data.GetInstrument(1, 60)
+		if test.want == 0 {
+			if mapped != nil {
+				t.Fatalf("%+v: assignment not cleared",
+					test)
+			}
+			continue
+		}
+
+		converted, ok := mapped.(*instrument.Instrument[period.Linear, itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+		if !ok || key != 60 || converted.Static.PluginSlot != test.want || converted.GetLength().Pos != 0 {
+			t.Fatalf("%+v: mapped %v note %d",
+				test,
+				mapped,
+				key)
+		}
+	}
+}
+
+func TestITUnavailableSlots(t *testing.T) {
+	file := &itfile.File{Blocks: []itblock.Block{&itblock.ChannelFX{Slots: []uint32{1, 0, 250}}}}
+	for _, id := range []string{"FX00", "FX02", "F249"} {
+		fx := &itblock.FX{PluginType: itblock.PluginTypeVST, UniqueID: [4]byte{1, 2, 3, 4}, Data: []byte{11, 12, 13}, OutputRouting: 0x80 + 249}
+		copy(fx.Identifier[:], id)
+		if id == "F249" {
+			fx.PluginType, fx.Data = itblock.PluginTypeDMO, make([]byte, 24)
+			binary.LittleEndian.PutUint32(fx.UniqueID[:], 0xef3e932c)
+		}
+
+		file.Blocks = append(file.Blocks, fx)
+	}
+
+	data, err := convertItFileToTypedSong[period.Linear](file, nil, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file.Blocks[1].(*itblock.FX).Data[0] = 0
+	if len(data.FilterPlugins) != 3 || data.FilterPlugins[249].Name != "echo" || data.FilterPlugins[2].Slot.Output != 0x80+249 || !bytes.Equal(data.FilterPlugins[0].Saved.Data, []byte{11, 12, 13}) {
+		t.Fatalf("saved slots: %+v",
+			data.FilterPlugins)
+	}
+
+	if len(data.ChannelPlugins) != 3 || data.ChannelPlugins[1] != 0 || data.ChannelPlugins[2] != 250 {
+		t.Fatalf("CHFX: %v",
+			data.ChannelPlugins)
 	}
 }
 

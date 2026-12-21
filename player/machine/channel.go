@@ -48,6 +48,7 @@ type channel[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	volumeGated  bool
 	filter       filter.Filter
 	pluginSlot   uint32
+	pluginOff    [3]byte
 	reverb       bool
 	filterAttack bool
 	nna          note.Action

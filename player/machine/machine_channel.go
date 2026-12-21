@@ -238,8 +238,8 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if panMod, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 			orig := panMod.GetPan()
 			traceChannelValueChangeWithComment(m, ch, "pan", orig, pan, "SetChannelPan")
-			if m.ticker.mode == LoopIT {
-				if c.surround {
+			if m.ticker.mode == LoopIT || m.ticker.mode == LoopFT2 {
+				if c.surround && !m.surroundPan {
 					if err := m.SetChannelSurround(ch, false); err != nil {
 						return err
 					}
@@ -314,6 +314,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ChannelStopOrRelease(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		traceChannel(m, ch, "ChannelStopOrRelease")
+		c.releasePlugin(&m.echoes)
 		var n note.StopOrReleaseNote
 		if c.target.Inst != nil && c.target.Inst.IsReleaseNote(n) {
 			c.cv.Release()
@@ -328,6 +329,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Chan
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ChannelStop(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		traceChannel(m, ch, "ChannelStop")
+		c.releasePlugin(&m.echoes)
 		c.cv.Stop()
 		return nil
 	})
@@ -336,6 +338,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Chan
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ChannelRelease(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		traceChannel(m, ch, "ChannelRelease")
+		c.releasePlugin(&m.echoes)
 		c.cv.Release()
 		return nil
 	})
@@ -344,6 +347,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Chan
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ChannelFadeout(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		traceChannel(m, ch, "ChannelFadeout")
+		c.releasePlugin(&m.echoes)
 		c.cv.Fadeout()
 		return nil
 	})
@@ -806,6 +810,59 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Slid
 		}
 		return nil
 	})
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelHighOffset(ch index.Channel, offset int) error {
+	current, err := m.getChannel(ch)
+	if err != nil {
+		return err
+	}
+
+	inst, set := current.newNote.Inst.Get()
+	if !set {
+		inst = current.target.Inst
+	}
+
+	if inst != nil {
+		if sample, ok := inst.GetData().(*instrument.PCM[TMixingVolume, TVolume, TPanning]); ok {
+			if _, end, _ := sample.PlaybackBounds(); offset < end {
+				return m.SetChannelPos(ch, sampling.Pos{Pos: offset})
+			}
+		}
+	}
+
+	return nil
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelReverse(ch index.Channel, reverse, hasNote bool) error {
+	current, err := m.getChannel(ch)
+	if err != nil || current.target.Inst == nil {
+		return err
+	}
+
+	source, ok := current.cv.(voice.Sampler)
+	if !ok {
+		return nil
+	}
+
+	sample, ok := current.target.Inst.GetData().(*instrument.PCM[TMixingVolume, TVolume, TPanning])
+	if !ok {
+		return nil
+	}
+
+	pos, err := source.GetPos()
+	if err != nil {
+		return err
+	}
+
+	_, end, looping := sample.PlaybackBounds()
+	if reverse && pos.Pos == 0 && pos.Phase() == 0 && end > 0 && (hasNote || !looping) {
+		pos.Pos = end - 1
+		pos.SetPhase(^uint32(0))
+	}
+
+	pos.SetReverse(reverse)
+	return source.SetPos(pos)
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelPos(ch index.Channel, pos sampling.Pos) error {

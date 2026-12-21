@@ -11,6 +11,7 @@ type Memory struct {
 	portaToNote         memory.Value[uint16]
 	vibrato             memory.Value[DataEffect]
 	sampleOffset        memory.Value[DataEffect]
+	highOffset          int
 	retrigLevel         memory.Value[DataEffect]
 	retrigSpeed         memory.Value[DataEffect]
 	retrigCount         uint8
@@ -26,6 +27,7 @@ type Memory struct {
 	tremor              memory.Value[DataEffect]
 	volumeSlide         memory.Value[DataEffect]
 	panSlide            memory.Value[DataEffect]
+	panbrello           memory.Value[DataEffect]
 	globalVolumeSlide   memory.Value[DataEffect]
 	finePortaUp         memory.Value[DataEffect]
 	finePortaDown       memory.Value[DataEffect]
@@ -158,6 +160,7 @@ func (m *Memory) StartOrder0() {
 		m.portaToNote.Reset()
 		m.vibrato.Reset()
 		m.sampleOffset.Reset()
+		m.highOffset = 0
 		m.retrigLevel.Reset()
 		m.retrigSpeed.Reset()
 		m.retrigCount = 0
@@ -170,6 +173,7 @@ func (m *Memory) StartOrder0() {
 		m.tremorMem.Reset()
 		m.volumeSlide.Reset()
 		m.panSlide.Reset()
+		m.panbrello.Reset()
 		m.globalVolumeSlide.Reset()
 		m.finePortaUp.Reset()
 		m.finePortaDown.Reset()

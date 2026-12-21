@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
@@ -14,6 +16,7 @@ import (
 	s3mfile "github.com/gotracker/goaudiofile/music/tracked/s3m"
 	xmfile "github.com/gotracker/goaudiofile/music/tracked/xm"
 	"github.com/gotracker/playback/filter"
+	"github.com/gotracker/playback/format"
 	itChannel "github.com/gotracker/playback/format/it/channel"
 	itLayout "github.com/gotracker/playback/format/it/layout"
 	itPan "github.com/gotracker/playback/format/it/panning"
@@ -230,9 +233,9 @@ func TestUnhandledCommands(t *testing.T) {
 		{"it", 0xff, 0xab, 0, "IT order 1 row 1 channel 1: unhandled effect 0xFF 0xAB"},
 		{"it", 'M' - '@', 32, 0x7d, "IT order 1 row 1 channel 1: unhandled volume command 0x7D"},
 		{"xm", 0xfe, 0x03, 0, "XM order 1 row 1 channel 1: unhandled effect 0xFE 0x03"},
-		{"xm", 0x21, 0x50, 0, "XM order 1 row 1 channel 1: unhandled effect 0x21 0x50"},
-		{"s3m", 'Y' - '@', 0x48, 0, "S3M order 1 row 1 channel 1: unhandled effect 0x19 0x48"},
-		{"s3m", 'P' - '@', 0x10, 0, ""},
+		{"xm", 0x21, 0x30, 0, "XM order 1 row 1 channel 1: unhandled effect 0x21 0x30"},
+		{"s3m", 0x1f, 0x48, 0, "S3M order 1 row 1 channel 1: unhandled effect 0x1F 0x48"},
+		{"s3m", 'X' - '@', 0x81, 0, ""},
 		{"xm", 0x21, 0x00, 0, ""},
 	} {
 		t.Run(fmt.Sprintf("%s-%02X-%02X", test.format, test.cmd, test.param), func(t *testing.T) {
@@ -1314,19 +1317,25 @@ type oscRead struct {
 
 type modulationProbe[Pitch period.Period, Global, Mix, Level song.Volume, Pan song.Panning] struct {
 	machine.Machine[Pitch, Global, Mix, Level, Pan]
-	waves  waveformReader
-	pan    []types.PanDelta
-	memory song.ChannelMemory
-	tick   int
-	reads  []oscRead
-	phase  [machine.NumOscillators]int
-	pitch  []period.Delta
-	volume []types.VolumeDelta
-	level  Level
+	waves   waveformReader
+	pan     []types.PanDelta
+	filters [][2]byte
+	memory  song.ChannelMemory
+	tick    int
+	reads   []oscRead
+	phase   [machine.NumOscillators]int
+	pitch   []period.Delta
+	volume  []types.VolumeDelta
+	level   Level
 }
 
 func (probe *modulationProbe[Pitch, Global, Mix, Level, Pan]) GetChannelMemory(index.Channel) (song.ChannelMemory, error) {
 	return probe.memory, nil
+}
+
+func (probe *modulationProbe[Pitch, Global, Mix, Level, Pan]) SetChannelITFilter(_ index.Channel, cutoff, resonance byte, extended bool) error {
+	probe.filters = append(probe.filters, [2]byte{cutoff, resonance})
+	return nil
 }
 
 func (probe *modulationProbe[Pitch, Global, Mix, Level, Pan]) GetChannelVolume(index.Channel) (Level, error) {
@@ -1726,6 +1735,157 @@ func TestITWaveformSelection(t *testing.T) {
 				readWave(t, reader, which, 16)
 			} else if row == 0 {
 				readWave(t, reader, which, 4)
+			}
+		}
+	}
+}
+
+func TestS3MMIDIMacros(t *testing.T) {
+	for _, ticks := range []int{1, 3} {
+		for _, command := range []byte{26, 28} {
+			for _, value := range []byte{0x7f, 0x80} {
+				mem := &s3mChannel.Memory{Shared: &s3mChannel.SharedMemory{}}
+				probe := s3mModulationProbe{memory: mem}
+				cell := s3mChannel.Data{What: s3mfile.PatternFlagCommand, Command: command, Info: s3mChannel.DataEffect(value)}
+				effect := s3mChannel.EffectFactory(mem, cell)
+				itMem := &itChannel.Memory{Shared: &itChannel.SharedMemory{}}
+				itProbe := modulationProbe[period.Linear, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPan.Panning]{memory: itMem}
+				itData := trackerSequence("it", []sequenceCell{{command: command, param: value}}).(*itLayout.Song[period.Linear])
+				itEffect := itChannel.EffectFactory[period.Linear](itMem, itData.Patterns[0][0].(itLayout.Row[period.Linear])[0])
+				for tick := range ticks {
+					probe.tick, itProbe.tick = tick, tick
+					if err := probe.DoInstructionTick(0, effect); err != nil {
+						t.Fatal(err)
+					}
+
+					if err := itProbe.DoInstructionTick(0, itEffect); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				want := [2]byte{255, 0}
+				if value == 0x80 {
+					want = [2]byte{0, 128}
+				}
+
+				count := 1
+				if command == 28 {
+					count = ticks
+				}
+
+				if !slices.Equal(probe.filters, [][2]byte{want}) || !slices.Equal(itProbe.filters, slices.Repeat([][2]byte{want}, count)) {
+					t.Fatalf("command %d param %02x: S3M %v IT %v",
+						command,
+						value,
+						probe.filters,
+						itProbe.filters)
+				}
+			}
+		}
+	}
+
+	render := func(selector, command, param byte) []mixing.StereoFrame {
+		data := s3mSequence([]sequenceCell{{inst: 1, command: 19, param: selector}, {command: command, param: param}, {}}, false)
+		return renderSequence(t, data, 8)[7]
+	}
+
+	plain, filtered := render(0xf0, 0, 0), render(0xf0, 26, 20)
+	if slices.Equal(plain, filtered) || !slices.Equal(plain, render(0xf1, 26, 20)) || !slices.Equal(filtered, render(0xf0, 28, 20)) {
+		t.Fatal("selected filter macro or alternate S3M command did not reach the PCM voice")
+	}
+}
+
+func TestXMExtendedCommands(t *testing.T) {
+	for _, restricted := range []bool{false, true} {
+		data := xmSequence([]sequenceCell{{inst: 1, command: 0x21, param: 0x62}, {}})
+		data.InitialTempo = 1
+		data.ChannelSettings[0].Memory.Shared.RestrictXCommand = restricted
+		positions := []machine.Position{{}, {Tick: 1}, {Tick: 2}, {Row: 1}}
+		if restricted {
+			positions = []machine.Position{{}, {Row: 1}}
+		}
+
+		checkOrders(t, data, settings.UserSettings{}, positions...)
+	}
+
+	render := func(param byte) [][]mixing.StereoFrame {
+		data := xmSequence([]sequenceCell{{inst: 1}, {command: 0x21, param: param}, {command: 0x21, param: 0x90}, {}})
+		data.InitialTempo = 1
+		payload := data.Instruments[0].Inst.(*instrument.PCM[xmVolume.XmVolume, xmVolume.XmVolume, xmPan.Panning])
+		payload.PanEnv = envelope.Envelope[xmPan.Panning]{Enabled: true, Length: 8, Values: []envelope.Point[xmPan.Panning]{{Length: 8, Y: 192}, {Pos: 8, Y: 192}}}
+		return renderSequence(t, data, 3)
+	}
+
+	plain := render(0)
+	for _, param := range []byte{0x79, 0x91, 0x9f} {
+		got := render(param)
+		if slices.Equal(got[1], plain[1]) || param == 0x91 && !slices.Equal(got[2], plain[2]) {
+			t.Fatalf("X%02x did not affect envelope, surround or direction as expected",
+				param)
+		}
+	}
+
+	data := xmSequence([]sequenceCell{{inst: 1, command: 0x21, param: 0xa1}, {inst: 1, command: 9, param: 1}, {inst: 1, command: 9}, {}})
+	data.InitialTempo = 1
+	payload := data.Instruments[0].Inst.(*instrument.PCM[xmVolume.XmVolume, xmVolume.XmVolume, xmPan.Panning])
+	raw := make([]byte, 67000)
+	for frame := 65536; frame < len(raw); frame++ {
+		raw[frame] = 32
+		if frame >= 65792 {
+			raw[frame] = 64
+		}
+	}
+
+	payload.Sample, payload.Loop = pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned), nil
+	frames := renderSequence(t, data, 3)
+	if fmEnergy(frames[0]) == 0 || fmEnergy(frames[1]) <= fmEnergy(frames[0]) || !slices.Equal(frames[1], frames[2]) {
+		t.Fatal("XA1, 901 and 900 failed to retain the high and low sample offsets")
+	}
+}
+
+func TestNonITPanbrello(t *testing.T) {
+	for _, tracker := range []string{"s3m", "xm"} {
+		waveform, panbrello := byte(19), byte(25)
+		if tracker == "xm" {
+			waveform, panbrello = 0x21, 0x22
+		}
+
+		for _, selector := range []byte{0x50, 0x52, 0x5a} {
+			for _, base := range []byte{128, 240} {
+				rows := []sequenceCell{{inst: 1, command: waveform, param: selector}, {command: panbrello, param: 0x47}, {command: panbrello, param: 3}, {command: panbrello}, {}, {}}
+				render := func(rows []sequenceCell, pan byte) [][]mixing.StereoFrame {
+					if tracker == "xm" {
+						data := xmSequence(rows)
+						data.InitialTempo = 1
+						data.ChannelSettings[0].Memory.Shared.ModPlugExtensions = true
+						data.ChannelSettings[0].InitialPanning = xmPan.Panning(pan)
+						return renderSequence(t, data, 5)
+					}
+
+					data := s3mSequence(rows, false)
+					data.InitialTempo = 1
+					data.ChannelSettings[0].InitialPanning = s3mPan.FromMOD(pan)
+					return renderSequence(t, data, 5)
+				}
+
+				got := render(rows, base)
+				deltas := []int{0, 43, 22, 26, 0}
+				if selector&7 == 2 {
+					deltas = []int{0, 111, 47, 47, 0}
+				}
+
+				for tick, delta := range deltas {
+					pan := byte(min(255, int(base)+delta))
+					want := render([]sequenceCell{{inst: 1}, {}, {}, {}, {}, {}}, pan)
+					if !slices.Equal(got[tick], want[tick]) {
+						t.Fatalf("%s selector %02x base %d tick %d: expected pan %d",
+							tracker,
+							selector,
+							base,
+							tick,
+							pan)
+					}
+				}
 			}
 		}
 	}
@@ -3264,6 +3424,145 @@ func TestXMExtendedZeroSpeed(t *testing.T) {
 	}
 }
 
+func TestXMResamplingOverrides(t *testing.T) {
+	var module bytes.Buffer
+	header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: 1, NumPatterns: 1, NumInstruments: 4, DefaultSpeed: 1, DefaultTempo: 125, Reserved1A: 26}
+	copy(header.IDText[:], "Extended Module: ")
+	copy(header.TrackerName[:], "OpenMPT 1.32.00.11")
+	packed := []byte{0x83, 49, 1, 0x83, 49, 2, 0x83, 49, 3, 0x83, 49, 4, 0x83, 50, 1, 0x80}
+	pattern := xmfile.PatternHeader{PatternHeaderLength: 9, NumRows: 6, PackedPatternDataSize: uint16(len(packed))}
+	for _, part := range []any{header, pattern, packed} {
+		if err := binary.Write(&module, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for index := range 4 {
+		var inst [263]byte
+		binary.LittleEndian.PutUint32(inst[:], 263)
+		inst[27], inst[29] = 1, 40
+		if index == 0 {
+			inst[27], inst[33+49] = 2, 1
+		}
+
+		module.Write(inst[:])
+		for range inst[27] {
+			var sample [40]byte
+			binary.LittleEndian.PutUint32(sample[:], 256)
+			sample[12], sample[15] = 64, 128
+			module.Write(sample[:])
+		}
+
+		module.Write(bytes.Repeat([]byte{64, 128, 64, 0}, 64*int(inst[27])))
+	}
+
+	module.WriteString("text\x04\x00\x00\x00XTPMFX00\x04\x00\x00\x00STPM")
+	render := func(extra string, global sampling.Mode) [][]mixing.StereoFrame {
+		data, err := xmLoad.XM(io.MultiReader(bytes.NewReader(module.Bytes()), strings.NewReader(extra)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return renderSequenceWithSettings(t, data, 5, settings.UserSettings{Resampler: sampling.NewResampler(global)})
+	}
+
+	const instruments = "XTPM...R\x02\x00\x00\x00\x04\x00\x05\x00\x00\x01"
+	got := render(instruments+"STPMRSMP\x04\x00\x03\x00\x00\x00", sampling.Linear)
+	plain := render("", sampling.Linear)
+	for tick, mode := range []sampling.Mode{sampling.Nearest, sampling.SINC8, sampling.SINC8LP, sampling.SINC8LP, sampling.Nearest} {
+		want := render("", mode)[tick]
+		if slices.Equal(want, plain[tick]) || !slices.Equal(got[tick], want) {
+			t.Fatalf("XM row %d did not select mode %d",
+				tick,
+				mode)
+		}
+	}
+
+	for _, invalid := range []string{"", "STPMRSMP\x04\x00\x05\x00\x00\x00", "STPMRSMP\x04\x00\x04\x00\x01\x00"} {
+		fallback := render(instruments+invalid, sampling.Linear)
+		if !slices.Equal(fallback[2], plain[2]) || !slices.Equal(fallback[3], plain[3]) {
+			t.Fatal("missing, inherited or invalid song setting overrode the global mode")
+		}
+	}
+}
+
+func TestXMExtendedLimits(t *testing.T) {
+	for _, test := range []struct{ channels, patterns, instruments uint16 }{
+		{33, 1, 1},
+		{1, 1, 129},
+		{1, 256, 1},
+		{1, 257, 1},
+		{192, 4001, 256},
+		{193, 1, 1},
+	} {
+		header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: test.channels, NumPatterns: test.patterns, NumInstruments: test.instruments, DefaultSpeed: 6, DefaultTempo: 125, Reserved1A: 26}
+		copy(header.IDText[:], "Extended Module: ")
+		var raw bytes.Buffer
+		if err := binary.Write(&raw, binary.LittleEndian, header); err != nil {
+			t.Fatal(err)
+		}
+
+		last := byte(min(test.instruments, 255))
+		for idx := range test.patterns {
+			var packed []byte
+			if idx == 0 || idx == 256 || idx == 4000 {
+				packed = bytes.Repeat([]byte{0x80}, int(test.channels)-1)
+				note := byte(49)
+				if idx != 0 {
+					note = 61
+				}
+
+				packed = append(packed, 0x83, note, last)
+			}
+
+			if err := binary.Write(&raw, binary.LittleEndian, xmfile.PatternHeader{PatternHeaderLength: 9, NumRows: 1, PackedPatternDataSize: uint16(len(packed))}); err != nil {
+				t.Fatal(err)
+			}
+
+			raw.Write(packed)
+		}
+
+		for idx := range test.instruments {
+			if idx+1 != uint16(last) {
+				raw.Write(append([]byte{29}, make([]byte, 28)...))
+				continue
+			}
+
+			inst := make([]byte, 263+40+128)
+			binary.LittleEndian.PutUint32(inst, 263)
+			inst[27], inst[29] = 1, 40
+			inst[263], inst[275], inst[278], inst[303] = 128, 64, 128, 80
+			raw.Write(inst)
+		}
+
+		loaded, err := xmLoad.XM(&raw, nil)
+		if test.channels > 192 {
+			if err == nil {
+				t.Fatal("accepted 193 channels")
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Fatalf("%+v: %v",
+				test,
+				err)
+		}
+
+		data := loaded.(*xmLayout.Song[period.Amiga])
+		if len(data.Patterns) != min(int(test.patterns), 4000) || len(data.Instruments) != int(last) || len(data.ChannelSettings) != int(test.channels) || data.OrderList[0] != 0 {
+			t.Fatalf("%+v: incorrect dimensions or order",
+				test)
+		}
+
+		if data.Patterns[0][0].(xmLayout.Row[period.Amiga])[test.channels-1].Note != 49 || fmEnergy(renderSequence(t, data, 1)[0]) == 0 {
+			t.Fatalf("%+v: pattern zero overwritten or final instrument inaudible",
+				test)
+		}
+	}
+}
+
 func TestHeaderRestartOrders(t *testing.T) {
 	first, second, third := machine.Position{}, machine.Position{Order: 1}, machine.Position{Order: 2}
 	for _, restart := range []byte{1, 3, 0x78, 0x7f} {
@@ -4127,6 +4426,72 @@ func TestS3MMixSlides(t *testing.T) {
 	}
 }
 
+func TestS3MPanSlides(t *testing.T) {
+	for _, test := range []struct {
+		tracker              string
+		command, param, want byte
+	}{
+		{"it", 16, 0x12, 128},
+		{"xm", 0x19, 0x12, 129},
+		{"xm", 0x19, 0x02, 126},
+	} {
+		render := func(param, pan byte) []mixing.StereoFrame {
+			data := trackerSequence(test.tracker, []sequenceCell{{inst: 1}, {command: test.command, param: param}, {}})
+			switch source := data.(type) {
+			case *itLayout.Song[period.Linear]:
+				source.ChannelSettings[0].InitialPanning = itPan.Panning(pan)
+			case *xmLayout.Song[period.Linear]:
+				source.ChannelSettings[0].InitialPanning = xmPan.Panning(pan)
+			}
+
+			return renderSequence(t, data, 8)[7]
+		}
+
+		if !slices.Equal(render(test.param, 128), render(0, test.want)) {
+			t.Fatalf("%s P%02x expected pan %d",
+				test.tracker,
+				test.param,
+				test.want)
+		}
+	}
+
+	data := s3mSequence([]sequenceCell{
+		{inst: 1},
+		{command: 'P' - '@', param: 0x10},
+		{command: 'P' - '@'},
+		{command: 'P' - '@', param: 0x12},
+		{command: 'P' - '@', param: 0x1f},
+		{command: 'P' - '@', param: 0xf2},
+	}, false)
+	data.InitialTempo = 2
+	data.ChannelSettings[0].InitialPanning = s3mPan.FromColumn(160)
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for tick, want := range []byte{160, 160, 160, 159, 159, 158, 158, 160, 159, 159, 161, 161} {
+		if err := player.Advance(); err != nil {
+			t.Fatal(err)
+		}
+
+		pan, err := player.(interface {
+			GetChannelPan(index.Channel) (s3mPan.Panning, error)
+		}).GetChannelPan(0)
+		if err != nil || pan != s3mPan.FromColumn(want) {
+			t.Fatalf("tick %d: pan %d want %d (%v)",
+				tick,
+				pan,
+				s3mPan.FromColumn(want),
+				err)
+		}
+	}
+
+	if s3mPan.Panning(0).Fine().AddDelta(-4) != s3mPan.FromColumn(128) || s3mPan.MaxPanning.Fine().AddDelta(4) != s3mPan.FromColumn(192) {
+		t.Fatal("slide escaped stereo bounds")
+	}
+}
+
 func TestS3MStereoPan(t *testing.T) {
 	rows := []sequenceCell{
 		{inst: 1, command: 24},
@@ -4260,6 +4625,111 @@ func loadedMODWithTuning(t *testing.T, channels int, events []modfile.Channel, a
 	}
 
 	return data.(*s3mLayout.Song)
+}
+
+func TestMODChannelSignatures(t *testing.T) {
+	load := func(sig string, channels int, paired bool) *s3mLayout.Song {
+		t.Helper()
+		patterns := 1
+		if paired {
+			patterns = 2
+		}
+
+		raw := make([]byte, 1084+patterns*64*channels*4+128)
+		binary.BigEndian.PutUint16(raw[42:], 64)
+		raw[45], raw[950] = 64, 1
+		copy(raw[1080:], sig)
+		offset := 1084 + 4*(channels-1)
+		if paired {
+			raw[952] = 2
+			offset = 1084 + 3*1024 + 12
+		}
+
+		copy(raw[offset:], []byte{1, 0xac, 0x1f, 0x40})
+		for frame := range 128 {
+			raw[len(raw)-128+frame] = byte(frame + 1)
+		}
+
+		data, _, err := format.LoadFromReader("", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("%s: %v",
+				sig,
+				err)
+		}
+
+		loaded := data.(*s3mLayout.Song)
+		if loaded.NumChannels != channels || int(loaded.OrderList[0]) != patterns-1 {
+			t.Fatalf("%s: channels=%d orders=%v",
+				sig,
+				loaded.NumChannels,
+				loaded.OrderList)
+		}
+		row := loaded.Patterns[patterns-1][0].(s3mLayout.Row)
+		if len(row) != channels || int(row[channels-1].Channel()) != channels-1 || row[channels-1].MODPeriod != 428 || channels > 1 && row[0].HasNote() {
+			t.Fatalf("%s: final channel missing or aliased: %v",
+				sig,
+				row)
+		}
+
+		return loaded
+	}
+
+	var control float64
+	for _, channels := range []int{4, 5, 6, 1, 2, 3, 7, 8, 9, 10, 33, 99} {
+		signatures := []string{fmt.Sprintf("%dCHN", channels), fmt.Sprintf("TDZ%d", channels)}
+		if channels >= 10 {
+			signatures = []string{fmt.Sprintf("%dCH", channels), fmt.Sprintf("%dCN", channels)}
+		}
+
+		for _, sig := range signatures {
+			data := load(sig, channels, false)
+			energy := float64(fmEnergy(renderSequence(t, data, 1)[0]))
+			if energy == 0 || control != 0 && math.Abs(energy-control) > 1e-5 {
+				t.Fatalf("%s: energy %g, control %g",
+					sig,
+					energy,
+					control)
+			}
+
+			control = energy
+		}
+	}
+
+	for _, channels := range []int{4, 8} {
+		var reference []mixing.StereoFrame
+		for _, prefix := range []string{"FLT", "EXO"} {
+			sig := fmt.Sprintf("%s%d", prefix, channels)
+			data := load(sig, channels, channels == 8)
+			cell := data.Patterns[data.OrderList[0]][0].(s3mLayout.Row)[channels-1]
+			frames := renderSequence(t, data, 1)[0]
+			if cell.Command != 1 || cell.Info != 31 || len(frames) == 0 || fmEnergy(frames) == 0 || reference != nil && !slices.Equal(reference, frames) {
+				t.Fatalf("%s: VBlank or paired pattern mismatch: %+v",
+					sig,
+					cell)
+			}
+
+			player, err := machine.NewMachine(data, settings.UserSettings{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for tick := range 32 {
+				if err := player.Advance(); err != nil {
+					t.Fatal(err)
+				}
+
+				pos := player.(interface{ GetPosition() machine.Position }).GetPosition()
+				if pos.Row != index.Row(tick/31) || pos.Tick != tick%31 {
+					t.Fatalf("%s: VBlank tick %d at %+v",
+						sig,
+						tick,
+						pos)
+				}
+			}
+
+			reference = frames
+		}
+	}
 }
 
 func checkRowDisplayAudio(t *testing.T, data *s3mLayout.Song) {
@@ -4432,6 +4902,86 @@ func TestMODPanning(t *testing.T) {
 					frame,
 					expected,
 					err)
+			}
+		}
+	}
+}
+
+func TestMODAmigaEligibility(t *testing.T) {
+	events := []modfile.Channel{{1, 0xac, 0x10, 0}, {0, 0, 14, 1}}
+	for transition := range 7 {
+		command := modfile.Channel{0, 0, 14, byte(transition & 1)}
+		events = append(events, command, command)
+		data := loopMOD(t, 4, 0, 0, events...)
+		if data.IsAmiga() != (transition < 6) || !data.ChannelSettings[0].Memory.Shared.ProTracker {
+			t.Fatalf("transition %d: eligible %t, ProTracker %t",
+				transition+1,
+				data.IsAmiga(),
+				data.ChannelSettings[0].Memory.Shared.ProTracker)
+		}
+	}
+
+	if loopMOD(t, 8, 0, 0, events[0]).IsAmiga() || loopMOD(t, 4, 0, 0, modfile.Channel{0, 53, 0x10, 0}).IsAmiga() || s3mSequence([]sequenceCell{{inst: 1}}, false).IsAmiga() {
+		t.Fatal("generic, out-of-range, or S3M song eligible")
+	}
+}
+
+func TestMODResamplingPrecedence(t *testing.T) {
+	nearest, fixed := sampling.NewResampler(sampling.Nearest), sampling.NewResampler(sampling.SINC8)
+	linear := sampling.NewResampler(sampling.Linear)
+	render := func(instrumentMode, songMode, global *sampling.Resampler, model sampling.PaulaModel) []mixing.StereoFrame {
+		data := loadedMOD(t, 4, []modfile.Channel{{1, 0xac, 0x10, 0}}, 0)
+		data.Resampler = songMode
+		data.Instruments[0].Static.Resampler = instrumentMode
+		return renderSequenceWithSettings(t, data, 1, settings.UserSettings{Resampler: global, Paula: model})[0]
+	}
+
+	global := render(nil, nil, linear, sampling.PaulaOff)
+	paula := render(nil, nil, linear, sampling.PaulaA500)
+	songMode := render(nil, fixed, linear, sampling.PaulaA500)
+	instrumentMode := render(nearest, fixed, linear, sampling.PaulaA500)
+	if slices.Equal(global, paula) || slices.Equal(paula, songMode) || slices.Equal(songMode, instrumentMode) {
+		t.Fatal("precedence fixture did not distinguish adjacent resamplers")
+	}
+
+	if !slices.Equal(songMode, render(nil, nil, fixed, sampling.PaulaOff)) || !slices.Equal(instrumentMode, render(nil, nil, nearest, sampling.PaulaOff)) {
+		t.Fatal("saved mode did not supersede Paula and the player default")
+	}
+}
+
+func TestMODPaula(t *testing.T) {
+	for active := range 4 {
+		render := func(model sampling.PaulaModel, led bool, channels int) [][]mixing.StereoFrame {
+			events := []modfile.Channel{{1, 0xac, 0x10, 0}, {0, 0, 14, 1}, {0, 0, 14, 1}}
+			if led {
+				events[1][3] = 0
+			}
+
+			data := loadedMOD(t, channels, events, active)
+			return renderSequenceWithSettings(t, data, 18, settings.UserSettings{Paula: model, Resampler: sampling.OpenMPTResampler()})
+		}
+
+		plain := render(sampling.PaulaOff, false, 4)
+		modern := render(sampling.PaulaA1200, false, 4)
+		if !slices.Equal(modern[0], render(sampling.PaulaAuto, false, 4)[0]) || !slices.Equal(render(sampling.PaulaOff, false, 8)[0], render(sampling.PaulaA500, false, 8)[0]) {
+			t.Fatal("automatic or ineligible model")
+		}
+
+		for _, model := range []sampling.PaulaModel{sampling.PaulaA500, sampling.PaulaA1200, sampling.PaulaUnfiltered} {
+			dry, switched := render(model, false, 4), render(model, true, 4)
+			if slices.Equal(plain[0], dry[0]) || (model == sampling.PaulaA1200) != slices.Equal(modern[0], dry[0]) {
+				t.Fatal("model response", model)
+			}
+
+			for tick := range dry {
+				want := tick >= 6 && tick < 12 && model != sampling.PaulaUnfiltered
+				if changed := !slices.Equal(dry[tick], switched[tick]); changed != want {
+					t.Fatalf("channel %d model %d tick %d: LED changed %t",
+						active,
+						model,
+						tick,
+						changed)
+				}
 			}
 		}
 	}

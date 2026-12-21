@@ -37,6 +37,7 @@ type convInst[TPeriod period.Period] struct {
 }
 
 type convertITInstrumentSettings struct {
+	pluginSlot            optional.Value[uint32]
 	linearFrequencySlides bool
 	extendedFilterRange   bool
 	useHighPassFilter     bool
@@ -129,10 +130,38 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 		}
 	}
 
-	if inst.MidiChannel >= 0x81 {
-		if _, ok := pluginFilters[int(inst.MidiChannel)-0x81]; ok {
-			pluginSlot = uint32(inst.MidiChannel) - 0x80
+	if override, set := convSettings.pluginSlot.Get(); set {
+		pluginSlot = override
+	} else if inst.MidiChannel >= 0x80 {
+		pluginSlot = uint32(inst.MidiChannel) - 0x80
+	}
+
+	if pluginSlot != 0 && len(outInsts) == 0 {
+		channel := inst.MidiChannel
+		if channel >= 128 {
+			channel = 0
 		}
+
+		plugin := &convInst[TPeriod]{Inst: &instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
+			Inst: instrument.Plugin{MIDIChannel: channel}, SampleRate: 8363,
+			Static: instrument.StaticValues[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
+				PC:         pc,
+				PluginSlot: pluginSlot,
+				Volume:     64,
+				Name:       inst.GetName(),
+			},
+		}}
+		for key, mapping := range inst.NoteSampleKeyboard {
+			if mapping.Note < 120 {
+				plugin.NR = append(plugin.NR, noteRemap{
+					Orig:  note.Semitone(key),
+					Remap: note.Semitone(mapping.Note),
+				})
+			}
+		}
+
+		outInsts[0] = plugin
+		return outInsts, nil
 	}
 
 	for i, ci := range outInsts {
