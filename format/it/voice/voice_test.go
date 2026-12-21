@@ -10,10 +10,13 @@ import (
 	itPeriod "github.com/gotracker/playback/format/it/period"
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/render"
 	voiceCore "github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/autovibrato"
 	"github.com/gotracker/playback/voice/envelope"
@@ -632,6 +635,73 @@ func TestITEnvelopePrecision(t *testing.T) {
 
 			if err := current.Tick(); err != nil {
 				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestITInsertTailGain(t *testing.T) {
+	renderTail := func(gain volume.Volume, premix bool) mixing.StereoFrame {
+		t.Helper()
+		inst := makeTestInstrument()
+		payload := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+		payload.Sample = pcm.NewSample([]byte{64, 0, 0, 0}, 4, 1, pcm.SampleDataFormat8BitSigned)
+		current := makeVoice().(*itVoice[period.Linear])
+		if err := current.Setup(&inst); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := current.SetPeriod(itPeriod.LinearConverter.GetPeriod(note.Normal(60))); err != nil {
+			t.Fatal(err)
+		}
+
+		current.Attack()
+		current.voiceFilter = filter.WithTail(filter.NewAmigaLPF(8363), 1)
+		current.finalVol = gain
+		channel := render.Channel[period.Linear]{
+			GlobalVolume: 0.5,
+			PluginFilter: filter.NewAmigaLPF(8363),
+		}
+
+		channel.StartVoice(current, nil)
+		var bus mixing.StereoMixer
+		bus.Begin(1, 1)
+		details := mixer.Details{SampleRate: 8363, Samples: 1}
+		if err := channel.RenderStereoAndTick(itPeriod.LinearConverter, details, &bus, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		current.finalVol = 0
+		bus.Begin(1, 1)
+		if premix {
+			details.Mix = &mixing.Mixer{Channels: 2}
+			details.Panmixer = mixing.GetPanMixer(2)
+			details.StereoSeparation = 1
+			center := details.Panmixer.GetMixingMatrix(panning.CenterAhead, 1)
+			if err := bus.AddPremix(*channel.DrainPremix(center, details)); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			channel.DrainStereo(&bus, 0)
+		}
+
+		return bus.Frames[0]
+	}
+
+	full := renderTail(1, false)
+	if full == (mixing.StereoFrame{}) {
+		t.Fatal("expected a nonzero insert tail")
+	}
+
+	for _, gain := range []volume.Volume{0.25, 0} {
+		want := mixing.StereoFrame{full[0] * gain, full[1] * gain}
+		for _, premix := range []bool{false, true} {
+			if got := renderTail(gain, premix); got != want {
+				t.Errorf("premix=%t gain %v: drained %v, want %v",
+					premix,
+					gain,
+					got,
+					want)
 			}
 		}
 	}

@@ -21,6 +21,7 @@ type voiceTail struct {
 	instrument    int
 	pan           panning.Position
 	insert        filter.Filter
+	insertGain    volume.Volume
 	plugin        filter.Filter
 	gain          volume.Volume
 	output        filter.Filter
@@ -108,13 +109,18 @@ func (c *Channel[TPeriod]) prepareTail(samples int) {
 	}
 
 	c.tail = voiceTail{
-		remaining: remaining,
-		channels:  channels,
-		pan:       source.GetFinalPan(),
-		insert:    insert,
-		plugin:    c.PluginFilter,
-		gain:      c.GlobalVolume,
-		output:    c.OutputFilter,
+		remaining:  remaining,
+		channels:   channels,
+		pan:        source.GetFinalPan(),
+		insert:     insert,
+		insertGain: 1,
+		plugin:     c.PluginFilter,
+		gain:       c.GlobalVolume,
+		output:     c.OutputFilter,
+	}
+
+	if post, ok := source.(interface{ PostInsertGain() volume.Volume }); ok {
+		c.tail.insertGain = post.PostInsertGain()
 	}
 
 	if numbered, ok := c.v.(interface{ InstrumentNumber() int }); ok {
@@ -149,7 +155,7 @@ func (c *Channel[TPeriod]) SourceRoute(graph *mixing.BusGraph, slot int, drainin
 func (tail *voiceTail) GetSample(sampling.Pos) volume.Matrix {
 	silent := volume.Matrix{Channels: tail.channels}
 	if tail.remaining > 0 && tail.insert != nil {
-		return tail.insert.Filter(silent)
+		return tail.insert.Filter(silent).Apply(tail.insertGain)
 	}
 
 	return silent

@@ -22,6 +22,8 @@ func (v *itVoice[TPeriod]) InstrumentNumber() int { return v.inst.InstrumentNumb
 
 func (v *itVoice[TPeriod]) SampleEnd() int { return component.SampleEnd(v.voicer) }
 
+func (v *itVoice[TPeriod]) PostInsertGain() volume.Volume { return v.GetFinalVolume() }
+
 func (v *itVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
 	if _, ok := v.voicer.(voicerPos); !ok {
 		return 0, nil
@@ -75,7 +77,7 @@ func (v *itVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
 		samp = v.voiceFilter.Filter(samp)
 	}
 
-	return samp.Apply(v.GetFinalVolume())
+	return samp.Apply(v.PostInsertGain())
 }
 
 func (v itVoice[TPeriod]) GetSampleRate() frequency.Frequency {
@@ -88,7 +90,7 @@ func (v *itVoice[TPeriod]) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoSta
 		return nil, mixing.MonoStage{}, false
 	}
 
-	stage, ok := mixing.NewMonoStage(v.voiceFilter, v.GetFinalVolume(), nil)
+	stage, ok := mixing.NewMonoStage(v.voiceFilter, v.PostInsertGain(), nil)
 	return source, stage, ok
 }
 
@@ -98,6 +100,6 @@ func (v *itVoice[TPeriod]) PrepareBlockVoice() (mixing.BlockSource, mixing.Block
 		return nil, mixing.BlockStage{}, false
 	}
 
-	stage, ok := mixing.NewBlockStage(v.voiceFilter, v.GetFinalVolume(), nil)
+	stage, ok := mixing.NewBlockStage(v.voiceFilter, v.PostInsertGain(), nil)
 	return source, stage, ok
 }
