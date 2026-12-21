@@ -3004,7 +3004,6 @@ func TestPatternTransitions(t *testing.T) {
 
 func TestPatternLoopCountAcrossBreak(t *testing.T) {
 	for _, format := range []string{"it", "xm", "mod", "s3m"} {
-		data := transitionSong(format, []int{3, 2}, []index.Pattern{0, 1}, transitionEvent{0, 2, 0, 'S', 0xb1}, transitionEvent{0, 0, 0, 'C', 0}, transitionEvent{1, 0, 0, 'S', 0xb1})
 		var user settings.UserSettings
 		user.Reset()
 		user.Start.Row.Set(2)
@@ -3013,7 +3012,13 @@ func TestPatternLoopCountAcrossBreak(t *testing.T) {
 			want = append(want, machine.Position{Order: 1})
 		}
 
-		checkOrders(t, data, user, append(want, machine.Position{Order: 1, Row: 1})...)
+		for _, change := range []transitionEvent{{0, 0, 0, 'C', 0}, {0, 0, 0, 'B', 1}} {
+			t.Run(format+"/"+string(change.command), func(t *testing.T) {
+				data := transitionSong(format, []int{3, 2}, []index.Pattern{0, 1},
+					transitionEvent{0, 2, 0, 'S', 0xb1}, change, transitionEvent{1, 0, 0, 'S', 0xb1})
+				checkOrders(t, data, user, append(want, machine.Position{Order: 1, Row: 1})...)
+			})
+		}
 	}
 }
 

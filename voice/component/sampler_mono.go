@@ -80,21 +80,26 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos,
 
 func fillCubicLane(dst []volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
 	length int, active loop.Loop, gain volume.Volume, channel, stride int) sampling.Pos {
-	at := func(delta int) volume.Volume {
-		return src.At(loop.Tap(active, pos.Pos, delta, length)*stride + channel)
-	}
-
+	_, pingPong := active.(*loop.PingPong)
 	for idx := range dst {
-		frame := pos.Pos
+		frame, frac := pos.Pos, pos.Frac
+		if pingPong {
+			frame, frac = pos.InterpolationPosition()
+		}
+
 		if active == nil && (frame < 0 || frame >= length) {
 			dst[idx] = 0
 			pos.Advance(step)
 			continue
 		}
 
+		at := func(delta int) volume.Volume {
+			return src.At(loop.Tap(active, frame, delta, length)*stride + channel)
+		}
+
 		value := at(0)
-		if pos.Frac > 0 {
-			value = catmullRom(at(-1), value, at(1), at(2), pos.Frac)
+		if frac > 0 {
+			value = catmullRom(at(-1), value, at(1), at(2), frac)
 		}
 
 		dst[idx] = gain.ApplySingle(value)

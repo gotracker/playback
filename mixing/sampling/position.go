@@ -21,12 +21,14 @@ type Pos struct {
 	turnEnd   int
 	itTurn    bool
 	reverse   bool
+	wrapped   bool
 	lowHold   uint32
 }
 
 func (p *Pos) SetPingPong(begin, end int, it bool) {
 	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn {
 		p.turnStart, p.turnEnd, p.itTurn, p.reverse = begin, end, it, false
+		p.wrapped = false
 		p.lowHold = 0
 	}
 }
@@ -47,6 +49,39 @@ func (p *Pos) reflect(base int) {
 		p.Pos--
 		p.SetPhase(-phase)
 	}
+}
+
+func (p Pos) pingPongCycle() (returnFrame, cycle int) {
+	length := p.turnEnd - p.turnStart
+	returnFrame = 2*length - 1
+	if p.itTurn {
+		returnFrame--
+	}
+
+	cycle = returnFrame
+	if !p.itTurn || length < 4 {
+		cycle++
+	}
+
+	return returnFrame, cycle
+}
+
+func (p Pos) InterpolationPosition() (int, float32) {
+	if !p.wrapped {
+		return p.Pos, p.Frac
+	}
+
+	returnFrame, cycle := p.pingPongCycle()
+	if !p.reverse {
+		return p.Pos + cycle, p.Frac
+	}
+
+	p.reflect(2*p.turnStart + returnFrame)
+	if p.lowHold != 0 {
+		p.SetPhase(p.lowHold)
+	}
+
+	return p.Pos, p.Frac
 }
 
 // Add increments the internal position values by the specified amount
@@ -75,16 +110,8 @@ func (p *Pos) Advance(amt Increment) {
 		return
 	}
 
-	returnFrame := 2*length - 1
-	if p.itTurn {
-		returnFrame--
-	}
-
-	cycle := returnFrame
-	if !p.itTurn || length < 4 {
-		cycle++
-	}
-
+	p.wrapped = true
+	returnFrame, cycle := p.pingPongCycle()
 	if p.reverse {
 		p.reflect(2*p.turnStart + returnFrame)
 	}

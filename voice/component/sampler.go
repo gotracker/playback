@@ -180,6 +180,10 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 	}
 
 	active := s.activeLoop()
+	if _, ok := active.(*loop.PingPong); ok && s.settings.CubicInterpolation {
+		pos.Pos, pos.Frac = pos.InterpolationPosition()
+	}
+
 	read := func(delta int) volume.Matrix {
 		return s.getConvertedSample(loop.Tap(active, pos.Pos, delta, s.settings.Sample.Length()))
 	}
