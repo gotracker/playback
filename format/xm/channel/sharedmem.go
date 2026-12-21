@@ -1,6 +1,8 @@
 package channel
 
 type SharedMemory struct {
+	// ConventionalArpeggio is true if conventional arpeggio behavior is enabled (false = XM-style arpeggio)
+	ConventionalArpeggio bool
 	// LinearFreqSlides is true if linear frequency slides are enabled (false = amiga-style period-based slides)
 	LinearFreqSlides bool
 	// ResetMemoryAtStartOfOrder0 if true will reset the memory registers when the first tick of the first row of the first order pattern plays

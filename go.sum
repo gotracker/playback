@@ -1,7 +1,7 @@
-github.com/gotracker/goaudiofile v1.0.16 h1:+QlrDbZluWs01NZdg3JOuM+Zm98o1NNFVbtts2Fkw2M=
-github.com/gotracker/goaudiofile v1.0.16/go.mod h1:mX/CjpkoClUFrGQ8MU6x2hm4ma/ClQTh83wwHhLC7RY=
-github.com/gotracker/opl2 v1.0.2 h1:G1KaUAbl+3Khwq++1L+Bs55Iep1AimhCmGFs5hJOBOU=
-github.com/gotracker/opl2 v1.0.2/go.mod h1:lW1WbZlh7svEMpurp9LLYWSyf1WPAb750cQ7xGIhCnY=
+github.com/gotracker/goaudiofile v1.1.0 h1:F6/Uwi+dUuGoqNEGRvYUqwsz5ypi+iadd49US0BVfWA=
+github.com/gotracker/goaudiofile v1.1.0/go.mod h1:mX/CjpkoClUFrGQ8MU6x2hm4ma/ClQTh83wwHhLC7RY=
+github.com/gotracker/opl2 v1.1.0 h1:GvkpyOlq3jdjxUcgZOoaYNLnw4vxtrodHzCIfh7Q3NA=
+github.com/gotracker/opl2 v1.1.0/go.mod h1:lY9ILQkqJi1qzWf2blZ8WuGLr//7qyv69U9rJSOCvww=
 github.com/heucuva/comparison v1.0.0 h1:xxXNKS9GKHetQavOz35FitlAXWvmvM3U6M5IRIw7kN8=
 github.com/heucuva/comparison v1.0.0/go.mod h1:5l0Va1uxFyy7S4DgdflnayxV2HStFwWI2rzbrlNNNMk=
 github.com/heucuva/optional v0.0.1 h1:tLbVBMQBKzQVfe43bHQFSxjhTzYcRK8frnTBG6FLksM=
@@ -12,12 +12,10 @@ github.com/icza/mighty v0.0.0-20180919140131-cfd07d671de6 h1:8UsGZ2rr2ksmEru6lTo
 github.com/icza/mighty v0.0.0-20180919140131-cfd07d671de6/go.mod h1:xQig96I1VNBDIWGCdTt54nHt6EeI639SmHycLYL7FkA=
 github.com/mewkiz/flac v1.0.14 h1:hyRGAM8NCKznoPmIi9zz2jyO+nfmxY2ErqBnHZ+gxh4=
 github.com/mewkiz/flac v1.0.14/go.mod h1:HfPYDA+oxjyuqMu2V+cyKcxF51KM6incpw5eZXmfA6k=
-github.com/mewkiz/pkg v0.0.0-20250417130911-3f050ff8c56d h1:IL2tii4jXLdhCeQN69HNzYYW1kl0meSG0wt5+sLwszU=
-github.com/mewkiz/pkg v0.0.0-20250417130911-3f050ff8c56d/go.mod h1:SIpumAnUWSy0q9RzKD3pyH3g1t5vdawUAPcW5tQrUtI=
+github.com/mewkiz/pkg v0.0.0-20261125230257-7bcffafe131e h1:GmpX3eNZMwtwkGla3/hkNJnxSRslzhbdQLV5jdOxj4Y=
+github.com/mewkiz/pkg v0.0.0-20261125230257-7bcffafe131e/go.mod h1:wohiqwTwXA5twjDES74xIJLGjAxo3/0pHSbTXLbSDW8=
 github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985 h1:h8O1byDZ1uk6RUXMhj1QJU3VXFKXHDZxr4TXRPGeBa8=
 github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985/go.mod h1:uiPmbdUbdt1NkGApKl7htQjZ8S7XaGUAVulJUJ9v6q4=
-github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
-github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
 golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9 h1:M7FThQeYrYFhL8HklGRRHAxamyWjSOKidYFmgLNOEWw=
 golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9/go.mod h1:yQNWZSf4gBbOR5JnOhNe004XISHw2NlzKE9YD4krasM=
 gonum.org/v1/gonum v0.18.0 h1:orTSdp4P6z1ytfyfx7SDyaIyDYudkH/xe2RwhbFa1I4=

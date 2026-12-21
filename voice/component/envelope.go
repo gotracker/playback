@@ -26,18 +26,44 @@ type baseEnvelope[TIn, TOut any] struct {
 	updater  func(TIn, TIn, float64) TOut
 	unkeyed  struct{}
 	keyed    struct {
-		active bool
-		pos    int
-		done   bool
+		active     bool
+		pos        int
+		done       bool
+		applied    TOut
+		hasApplied bool
 	}
 	value TOut
 
 	slimKeyModulator
 }
 
+type EnvelopeMode uint8
+
+const (
+	EnvelopeDefault EnvelopeMode = iota
+	EnvelopeFT2Volume
+	EnvelopeFT2Pan
+)
+
 type EnvelopeSettings[TIn, TOut any] struct {
 	envelope.Envelope[TIn]
+	Mode       EnvelopeMode
 	OnFinished voice.Callback
+}
+
+type ScaledEnvelope[T ~uint8 | ~int8] struct {
+	baseEnvelope[T, int]
+}
+
+func (e *ScaledEnvelope[T]) Setup(data envelope.Envelope[T], scale int) {
+	e.baseEnvelope.Setup(EnvelopeSettings[T, int]{Envelope: data}, func(start, end T, fraction float64) int {
+		fixed := int(start)*1024 + int(fraction*float64((int(end)-int(start))*1024))
+		return (fixed*scale + 512) >> 10
+	})
+}
+
+func (e ScaledEnvelope[T]) Clone(onFinished voice.Callback) ScaledEnvelope[T] {
+	return ScaledEnvelope[T]{e.baseEnvelope.Clone(e.updater, onFinished)}
 }
 
 func (e *baseEnvelope[TIn, TOut]) Setup(settings EnvelopeSettings[TIn, TOut], update func(TIn, TIn, float64) TOut) {
@@ -65,15 +91,21 @@ func (e *baseEnvelope[TIn, TOut]) ensureDefaults() {
 	if e.settings.Envelope.Loop == nil {
 		e.settings.Envelope.Loop = &loop.Disabled{}
 	}
+
 	if e.settings.Envelope.Sustain == nil {
 		e.settings.Envelope.Sustain = &loop.Disabled{}
 	}
+
 	if e.settings.Envelope.Length < 0 {
 		e.settings.Envelope.Length = 0
 	}
 }
 
 func (e baseEnvelope[TIn, TOut]) loopPos(pos int, keyOn bool) (int, bool) {
+	if normal, ok := e.settings.Loop.(*loop.Normal); ok && !keyOn && pos >= normal.End {
+		return normal.Begin, true
+	}
+
 	return loop.CalcLoopPos(e.settings.Envelope.Loop, e.settings.Envelope.Sustain, pos, e.settings.Envelope.Length, keyOn)
 }
 
@@ -81,10 +113,14 @@ func (e baseEnvelope[TIn, TOut]) CanLoop() bool {
 	return e.settings.Loop != nil && e.settings.Loop.Enabled()
 }
 
+func (e baseEnvelope[TIn, TOut]) HasSustain() bool {
+	return e.settings.Sustain != nil && e.settings.Sustain.Enabled()
+}
+
 // SetEnabled sets the enabled flag for the envelope
 func (e *baseEnvelope[TIn, TOut]) SetEnabled(enabled bool) error {
 	e.keyed.active = enabled
-	return nil
+	return e.updateValue()
 }
 
 // IsEnabled returns the enabled flag for the envelope
@@ -101,8 +137,26 @@ func (e baseEnvelope[TIn, TOut]) GetCurrentValue() TOut {
 	return e.value
 }
 
+func (e baseEnvelope[TIn, TOut]) AppliedValue(neutral TOut) TOut {
+	if e.keyed.active && len(e.settings.Values) != 0 {
+		return e.value
+	}
+
+	if e.keyed.hasApplied {
+		return e.keyed.applied
+	}
+
+	return neutral
+}
+
 // SetEnvelopePosition sets the current position in the envelope
 func (e *baseEnvelope[TIn, TOut]) SetEnvelopePosition(pos int) (voice.Callback, error) {
+	if e.settings.Mode != EnvelopeDefault {
+		e.keyed.done = len(e.settings.Values) == 0
+		e.keyed.pos = max(0, min(pos, e.settings.Length))
+		return nil, e.updateValue()
+	}
+
 	prev := e.keyed.active
 	e.keyed.active = true
 	e.keyed.done = false
@@ -140,13 +194,9 @@ func (e baseEnvelope[TIn, TOut]) DumpState(ch index.Channel, t tracing.Tracer, c
 }
 
 func (e *baseEnvelope[TIn, TOut]) stateReset() error {
-	if !e.settings.Envelope.Enabled {
-		e.keyed.done = true
-		return nil
-	}
-
+	e.keyed.hasApplied = false
 	e.keyed.pos = 0
-	e.keyed.done = false
+	e.keyed.done = len(e.settings.Values) == 0
 	e.ensureDefaults()
 	return e.updateValue()
 }
@@ -162,9 +212,13 @@ func (e *baseEnvelope[TIn, TOut]) updateValue() error {
 		return nil
 	}
 
-	curTick, _ := e.loopPos(e.keyed.pos, e.prevKeyOn)
+	curTick := e.keyed.pos
 	vals := e.settings.Envelope.Values
-	curIdx := sort.Search(len(vals), func(i int) bool { return vals[i].Pos > curTick }) - 1
+	curIdx := sort.Search(len(vals), func(i int) bool { return vals[i].Pos >= curTick })
+	if curIdx == nPoints || vals[curIdx].Pos > curTick {
+		curIdx--
+	}
+
 	if curIdx < 0 {
 		curIdx = 0
 	} else if curIdx >= nPoints {
@@ -192,37 +246,42 @@ func (e *baseEnvelope[TIn, TOut]) updateValue() error {
 }
 
 func (e *baseEnvelope[TIn, TOut]) stateAdvance(keyOn bool) bool {
-	if e.keyed.done {
+	if !e.keyed.active || e.keyed.done {
 		return false
 	}
 
-	if e.settings.Envelope.Sustain.Enabled() && keyOn {
-		if e.settings.Envelope.Sustain.Length() == 0 {
-			return false
+	e.keyed.applied, e.keyed.hasApplied = e.value, true
+
+	e.prevKeyOn = keyOn
+	next := e.keyed.pos + 1
+	var pos int
+	var looped bool
+	if e.settings.Mode == EnvelopeDefault {
+		pos, looped = e.loopPos(next, keyOn)
+	} else {
+		pos = next
+		sustain, hasSustain := e.settings.Sustain.(*loop.Normal)
+		if normal, ok := e.settings.Loop.(*loop.Normal); ok && pos == normal.End {
+			escape := hasSustain && !keyOn && normal.End == sustain.Begin
+			if !escape {
+				pos, looped = normal.Begin, true
+			}
 		}
-	} else if e.settings.Envelope.Loop.Enabled() {
-		if e.settings.Envelope.Loop.Length() == 0 {
-			return false
+
+		if hasSustain && keyOn && pos == sustain.End {
+			pos, looped = sustain.Begin, true
+			if e.settings.Mode == EnvelopeFT2Pan {
+				e.keyed.done = true
+			}
 		}
 	}
 
-	nPoints := len(e.settings.Envelope.Values)
-
-	if nPoints == 0 {
+	if next > e.settings.Length && !looped {
 		e.keyed.done = true
 		return true
 	}
 
-	e.keyed.pos++
-	curTick, looped := e.loopPos(e.keyed.pos, keyOn)
-
-	vals := e.settings.Envelope.Values
-	idx := sort.Search(len(vals), func(i int) bool { return vals[i].Pos >= curTick })
-	if idx == len(vals) && !looped && !keyOn && curTick >= e.settings.Length {
-		e.keyed.done = true
-		return true
-	}
-
+	e.keyed.pos = pos
 	e.updateValue()
 	return false
 }

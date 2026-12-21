@@ -1,6 +1,7 @@
 package channel
 
 import (
+	itPanning "github.com/gotracker/playback/format/it/panning"
 	"github.com/gotracker/playback/period"
 )
 
@@ -21,7 +22,7 @@ func volPanEffectFactory[TPeriod period.Period](mem *Memory, v uint8) EffectIT {
 	case v >= 0x73 && v <= 0x7c: // portamento up
 		return volPortaUp[TPeriod](v - 0x73)
 	case v >= 0x80 && v <= 0xc0: // set panning
-		return SetPanPosition[TPeriod](v - 0x80)
+		return SetPanPosition[TPeriod](itPanning.FromPan64(v - 0x80))
 	case v >= 0xc1 && v <= 0xca: // portamento to note
 		return volPortaToNote[TPeriod](v - 0xc1)
 	case v >= 0xcb && v <= 0xd4: // vibrato
@@ -60,6 +61,7 @@ func volPortaToNote[TPeriod period.Period](v uint8) EffectIT {
 	case 9:
 		return PortaToNote[TPeriod](0xFF)
 	}
+
 	// impossible, but hey...
 	return UnhandledVolCommand[TPeriod]{Vol: v + 0xc1}
 }

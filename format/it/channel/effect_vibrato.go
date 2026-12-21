@@ -18,21 +18,26 @@ func (e Vibrato[TPeriod]) String() string {
 }
 
 func (e Vibrato[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
+	return vibratoTick(ch, m, tick, DataEffect(e), false)
+}
+
+func vibratoTick[TPeriod period.Period](ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int, param DataEffect, fine bool) error {
 	mem, err := machine.GetChannelMemory[*Memory](m, ch)
 	if err != nil {
 		return err
 	}
 
-	x, y := mem.Vibrato(DataEffect(e))
-
-	mul := float32(4)
-	if mem.Shared.OldEffectMode {
+	speed, depth := mem.vibratoParams(param, fine)
+	amount := float32(depth)
+	if mem.Shared != nil && mem.Shared.OldEffectMode {
 		if tick == 0 {
-			return nil
+			speed = 0
 		}
-		mul = 8
+
+		amount *= -2
 	}
-	return withOscillatorDo(ch, m, int(x), float32(y)*mul, machine.OscillatorVibrato, func(value float32) error {
+
+	return withOscillatorDo(ch, m, int(speed), amount, machine.OscillatorVibrato, func(value float32) error {
 		return m.SetChannelPeriodDelta(ch, period.Delta(value))
 	})
 }

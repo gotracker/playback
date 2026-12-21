@@ -57,7 +57,7 @@ func (d Data[TPeriod]) GetNote() note.Note {
 
 // HasInstrument returns true if there exists an instrument on the channel
 func (d Data[TPeriod]) HasInstrument() bool {
-	return d.What.HasInstrument()
+	return d.What.HasInstrument() && d.Instrument != 0
 }
 
 // GetInstrument returns the instrument for the channel
@@ -67,11 +67,7 @@ func (d Data[TPeriod]) GetInstrument() int {
 
 // HasVolume returns true if there exists a volume on the channel
 func (d Data[TPeriod]) HasVolume() bool {
-	if !d.What.HasVolume() {
-		return false
-	}
-
-	return d.Volume.IsVolume()
+	return d.What.HasVolume() && d.Volume != 0 && d.Volume.IsVolume()
 }
 
 // GetVolume returns the volume for the channel

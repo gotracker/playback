@@ -242,10 +242,12 @@ func TestTickRendersWhenSequencingContinues(t *testing.T) {
 	})
 
 	if err := m.Tick(s); err != nil {
-		t.Fatalf("unexpected error from Tick: %v", err)
+		t.Fatalf("unexpected error from Tick: %v",
+			err)
 	}
 	if called != 1 {
-		t.Fatalf("expected OnGenerate to be called once, got %d", called)
+		t.Fatalf("expected OnGenerate to be called once, got %d",
+			called)
 	}
 }
 
@@ -257,10 +259,20 @@ func TestTickRendersWithNilOnGenerate(t *testing.T) {
 		songData: playSongData{pat: pat},
 	}
 
+	if err := initTick(&m.ticker, &m, tickerSettings{}); err != nil {
+		t.Fatal(err)
+	}
+
 	s := sampler.NewSampler(10, 2, 1, nil)
 
 	if err := m.Tick(s); err != nil {
-		t.Fatalf("unexpected error from Tick with nil OnGenerate: %v", err)
+		t.Fatalf("unexpected error from Tick with nil OnGenerate: %v",
+			err)
+	}
+
+	if err := m.Tick(s); !errors.Is(err, song.ErrStopSong) {
+		t.Fatalf("expected stop after one playable tick, got %v",
+			err)
 	}
 }
 

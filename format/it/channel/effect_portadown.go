@@ -24,6 +24,9 @@ func (e PortaDown[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, it
 	}
 
 	xx := mem.PortaDown(DataEffect(e))
+	if tick == 0 {
+		return nil
+	}
 
 	return m.DoChannelPortaDown(ch, period.Delta(xx)*4)
 }

@@ -11,6 +11,10 @@ type BlockSource interface {
 	BlockChannels() int
 }
 
+type fixedSource interface {
+	RenderFixed(pos sampling.Pos, step sampling.Increment, dst [4][]volume.Volume) sampling.Pos
+}
+
 type StereoSource interface {
 	BlockSource
 	RenderStereo(left, right []volume.Volume, pos sampling.Pos, step float32) sampling.Pos
@@ -74,7 +78,7 @@ func recordBlockLayout(out SampleFilter, channels int) {
 
 type blockBuffer []monoBuffer
 
-func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos sampling.Pos, step float32, frames int,
+func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos sampling.Pos, step sampling.Increment, frames int,
 	stats *Telemetry, monoReason FallbackReason, write func(offset, size int, lanes blockBuffer)) (sampling.Pos, bool) {
 	voice, ok := src.(BlockVoice)
 	if !ok {
@@ -115,7 +119,7 @@ func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos
 	})
 }
 
-func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step float32, frames int,
+func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step sampling.Increment, frames int,
 	stats *Telemetry, write func(offset, size int, lanes blockBuffer)) (sampling.Pos, bool) {
 	channels := source.BlockChannels()
 	var stereo StereoSource
@@ -127,7 +131,8 @@ func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step fl
 		quad, _ = source.(QuadSource)
 	}
 
-	if stereo == nil && quad == nil {
+	fixed, _ := source.(fixedSource)
+	if stereo == nil && quad == nil || fixed == nil && float64(float32(step.Ratio())) != step.Ratio() {
 		stats.fallback(FallbackSource)
 		return pos, false
 	}
@@ -144,15 +149,18 @@ func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step fl
 	for offset := 0; offset < frames; {
 		start := stats.startBlock()
 		size := min(frames-offset, len(lanes[0]))
-		if stereo != nil {
-			pos = stereo.RenderStereo(lanes[0][:size:size], lanes[1][:size:size], pos, step)
-		} else {
-			var dst [4][]volume.Volume
-			for lane := range dst {
-				dst[lane] = lanes[lane][:size:size]
-			}
+		var dst [4][]volume.Volume
+		for lane := range lanes {
+			dst[lane] = lanes[lane][:size:size]
+		}
 
-			pos = quad.RenderQuad(dst, pos, step)
+		switch {
+		case fixed != nil:
+			pos = fixed.RenderFixed(pos, step, dst)
+		case stereo != nil:
+			pos = stereo.RenderStereo(dst[0], dst[1], pos, float32(step.Ratio()))
+		default:
+			pos = quad.RenderQuad(dst, pos, float32(step.Ratio()))
 		}
 
 		write(offset, size, lanes)
@@ -165,12 +173,17 @@ func (scratch *blockBuffer) render(source BlockSource, pos sampling.Pos, step fl
 
 func (m *Mixer) MixVoice(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
 	pos sampling.Pos, step float32) sampling.Pos {
-	next, mixed := m.MixBlocks(dst, pan, src, out, pos, step)
+	return m.MixVoiceFixed(dst, pan, src, out, pos, sampling.NewIncrement(float64(step)))
+}
+
+func (m *Mixer) MixVoiceFixed(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
+	pos sampling.Pos, step sampling.Increment) sampling.Pos {
+	next, mixed := m.mixBlocks(dst, pan, src, out, pos, step)
 	if !mixed {
 		for index := range dst {
 			sample := out.ApplyFilter(src.GetSample(next)).Apply(1)
 			dst[index].Accumulate(pan.ApplyToMatrix(sample))
-			next.Add(step)
+			next.Advance(step)
 		}
 	}
 
@@ -179,6 +192,11 @@ func (m *Mixer) MixVoice(dst MixBuffer, pan panning.PanMixer, src sampling.Sampl
 
 func (m *Mixer) MixBlocks(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
 	pos sampling.Pos, step float32) (sampling.Pos, bool) {
+	return m.mixBlocks(dst, pan, src, out, pos, sampling.NewIncrement(float64(step)))
+}
+
+func (m *Mixer) mixBlocks(dst MixBuffer, pan panning.PanMixer, src sampling.SampleStream, out SampleFilter,
+	pos sampling.Pos, step sampling.Increment) (sampling.Pos, bool) {
 	if m.DisableBlockVoices {
 		m.Telemetry.fallback(FallbackDisabled)
 		return pos, false
@@ -207,7 +225,7 @@ func (m *Mixer) MixBlocks(dst MixBuffer, pan panning.PanMixer, src sampling.Samp
 }
 
 func (m *StereoMixer) addBlock(offset, size int, lanes blockBuffer, route StereoMatrix) {
-	center, width := m.center, m.width
+	center := m.center
 	diagonal := route[0][1] == 0 && route[1][0] == 0
 	for idx := range size {
 		left, right := lanes[0][idx].ApplySingle(1), lanes[1][idx].ApplySingle(1)
@@ -216,7 +234,7 @@ func (m *StereoMixer) addBlock(offset, size int, lanes blockBuffer, route Stereo
 			right = (right + lanes[3][idx].ApplySingle(1)) / 2
 		}
 
-		left, right = width.apply(left.ApplySingle(center[0]), right.ApplySingle(center[1]))
+		left, right = left.ApplySingle(center[0]), right.ApplySingle(center[1])
 		frame := &m.Frames[offset+idx]
 		if diagonal {
 			frame[0] += left.ApplySingle(route[0][0])

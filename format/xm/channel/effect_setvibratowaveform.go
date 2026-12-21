@@ -19,7 +19,7 @@ func (e SetVibratoWaveform[TPeriod]) String() string {
 }
 
 func (e SetVibratoWaveform[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning], tick int) error {
-	return m.SetChannelOscillatorWaveform(ch, machine.OscillatorVibrato, oscillator.WaveTableSelect(e&0xf))
+	return m.SetChannelOscillatorWaveform(ch, machine.OscillatorVibrato, oscillator.WaveTableSelect(e&7))
 }
 
 func (e SetVibratoWaveform[TPeriod]) TraceData() string {

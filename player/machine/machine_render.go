@@ -27,7 +27,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Drai
 		return false, errors.New("premix drain requires a positive sample rate and OnGenerate")
 	}
 
-	remaining := 0
+	remaining := m.echoes.pending()
 	for slot := range m.VoiceSlots() {
 		remaining = max(remaining, m.voiceChannel(slot).TailFrames())
 	}
@@ -108,6 +108,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	}
 
 	m.normalizePremix(&frame)
+	for _, group := range frame.premix.Data {
+		for idx := range group {
+			group[idx].SetOutputSeparation(s.StereoSeparation)
+		}
+	}
+
 	if stats != nil {
 		stats.OutputBlocks.Record(time.Since(start))
 	}
@@ -178,7 +184,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 			Mix:              s.Mixer(),
 			Panmixer:         s.GetPanMixer(),
 			SampleRate:       frequency.Frequency(s.SampleRate),
-			StereoSeparation: s.StereoSeparation,
+			StereoSeparation: 1,
 			Samples:          samples,
 			Duration:         tickDuration,
 		},
@@ -211,12 +217,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 	} else {
 		row := frame.renderRow
 		frame.premix.Userdata = &row
-		frame.centerAheadPan = frame.details.Panmixer.GetMixingMatrix(panning.CenterAhead, s.StereoSeparation)
+		frame.centerAheadPan = frame.details.Panmixer.GetMixingMatrix(panning.CenterAhead, 1)
 		return frame, nil
 	}
 
 	frame.buffers = &m.buffers
-	frame.centerAheadPan = m.buffers.center.Set(frame.details.Panmixer, panning.CenterAhead, s.StereoSeparation)
+	frame.centerAheadPan = m.buffers.center.Set(frame.details.Panmixer, panning.CenterAhead, 1)
 	return frame, nil
 }
 
@@ -307,8 +313,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queu
 		return false, err
 	}
 
+	if voice.SampleEndFrame(source, pos, step, frame.details.Samples) != 0 {
+		job.RestoreInsert()
+		*job = mixing.VoiceJob{}
+		return false, nil
+	}
+
 	job.Slot, job.Source, job.Filter = slot, source, channel
-	job.Pos, job.Step, job.Pan = pos, step, source.GetFinalPan()
+	job.Pos, job.Increment, job.Pan = pos, step, source.GetFinalPan()
 	if frame.stereo == nil {
 		mixData[slot] = *frame.details.PrepareVoiceData(job.Pan)
 		job.Stem = mixData[slot].Data
@@ -364,7 +376,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 					stats.Voices.Draining++
 				}
 
-				if frame.stereo != nil {
+				if send := m.echoSend(slot, frame.stereo, true); send != nil {
+					send.begin(frame.details.Samples, frame.details.SampleRate, frame.details.StereoSeparation, frame.stereo)
+					rc.DrainStereo(&send.bus, slot)
+				} else if frame.stereo != nil {
 					rc.DrainStereo(frame.stereo, slot)
 				} else {
 					data = rc.DrainPremix(frame.centerAheadPan, frame.details)
@@ -378,12 +393,17 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 				countVoice(&stats.Voices, v, slot >= actual, virtual)
 			}
 
-			rc.GlobalVolume = m.gv.ToVolume()
+			rc.GlobalVolume = 1
+			if slot < len(m.channels) && m.channels[slot].volumeGated {
+				rc.GlobalVolume = 0
+			}
+
 			if slot < actual {
 				v.DumpState(index.Channel(slot), m.us.Tracer)
 			}
 
-			if len(batch.jobs) > 0 && !virtual {
+			send := m.echoSend(slot, frame.stereo, false)
+			if len(batch.jobs) > 0 && !virtual && send == nil {
 				queued, err := m.queueVoice(&batch, &frame, slot, mixData)
 				if err != nil {
 					return nil, err
@@ -402,6 +422,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 			switch {
 			case virtual:
 				err = voice.AdvanceAndTick(v, m.ms.PeriodConverter, frame.details)
+			case send != nil:
+				send.begin(frame.details.Samples, frame.details.SampleRate, frame.details.StereoSeparation, frame.stereo)
+				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, &send.bus, slot)
 			case frame.stereo != nil:
 				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, frame.stereo, slot)
 			default:
@@ -429,6 +452,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		return nil, err
 	}
 
+	if returns := m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate); len(returns) != 0 {
+		mixData = append(mixData, returns...)
+	}
+
+	if frame.stereo != nil {
+		remaining = max(remaining, m.echoes.pending())
+	}
+
 	if remaining > 0 {
 		frame.stereo.SetVoiceTails(m, remaining)
 	}
@@ -438,6 +469,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DrainVoiceTails(bus *mixing.StereoMixer) {
 	var counts mixing.VoiceCounts
+	remaining := 0
 	for slot := range m.VoiceSlots() {
 		output := m.voiceChannel(slot)
 		if output.TailFrames() == 0 {
@@ -446,7 +478,23 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Drai
 		}
 
 		counts.Draining++
-		output.DrainStereo(bus, slot)
+		if send := m.echoSend(slot, bus, true); send != nil {
+			send.begin(len(bus.Frames), m.echoes.rate, send.separation, bus)
+			output.DrainStereo(&send.bus, slot)
+		} else {
+			output.DrainStereo(bus, slot)
+		}
+
+		remaining = max(remaining, output.TailFrames())
+	}
+
+	if len(m.echoes.slots) != 0 {
+		m.echoes.mix(bus, len(bus.Frames), m.echoes.rate)
+		remaining = max(remaining, m.echoes.pending())
+	}
+
+	if remaining > 0 {
+		bus.SetVoiceTails(m, remaining)
 	}
 
 	if bus.Telemetry != nil {

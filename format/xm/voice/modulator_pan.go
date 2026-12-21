@@ -3,6 +3,7 @@ package voice
 import (
 	xmPanning "github.com/gotracker/playback/format/xm/panning"
 	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/voice/component"
 	"github.com/gotracker/playback/voice/types"
 )
 
@@ -29,6 +30,6 @@ func (v xmVoice[TPeriod]) GetFinalPan() panning.Position {
 		return v.pan.GetFinalPan()
 	}
 
-	envPan := v.panEnv.GetCurrentValue()
-	return envPan.ToPosition()
+	base := types.AddPanningDelta(v.pan.GetPan(), v.pan.GetPanDelta())
+	return component.RelativePan(base, v.panEnv.AppliedValue(xmPanning.DefaultPanning)).ToPosition()
 }

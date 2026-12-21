@@ -51,6 +51,22 @@ func EffectFactory[TPeriod period.Period](mem *Memory, data song.ChannelData[xmV
 	var eff VolEff[TPeriod]
 	if d.What.HasVolume() {
 		ve := volumeEffectFactory[TPeriod](mem, d.Volume)
+		if depth, ok := ve.(Vibrato[TPeriod]); ok && d.What.HasEffect() && (d.Effect == 4 || d.Effect == 6) {
+			mem.Vibrato(DataEffect(depth))
+			ve = nil
+		}
+
+		if speed, ok := ve.(PortaToNote[TPeriod]); ok && d.What.HasEffect() {
+			switch d.Effect {
+			case 3:
+				return speed * 2
+			case 0xe:
+				if d.EffectParameter>>4 == 0xd && d.EffectParameter&15 != 0 {
+					ve = delayedPorta[TPeriod](d.EffectParameter & 15)
+				}
+			}
+		}
+
 		if ve != nil {
 			eff.Effects = append(eff.Effects, ve)
 		}

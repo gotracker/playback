@@ -29,9 +29,10 @@ func (e PortaToNote[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, 
 
 	xx := mem.PortaToNote(DataEffect(e))
 
-	if !mem.Shared.OldEffectMode || tick != 0 {
+	if tick != 0 {
 		return m.DoChannelPortaToNote(ch, period.Delta(xx)*4)
 	}
+
 	return nil
 }
 

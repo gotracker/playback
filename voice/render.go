@@ -24,7 +24,7 @@ func AdvanceAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod]
 	return err
 }
 
-func PrepareSample[TPeriod Period](source RenderSampler[TPeriod], pc period.PeriodConverter[TPeriod], details mixer.Details) (sampling.Pos, float32, error) {
+func PrepareSample[TPeriod Period](source RenderSampler[TPeriod], pc period.PeriodConverter[TPeriod], details mixer.Details) (sampling.Pos, sampling.Increment, error) {
 	pos, err := source.GetPos()
 	if err != nil {
 		return pos, 0, err
@@ -39,8 +39,39 @@ func PrepareSample[TPeriod Period](source RenderSampler[TPeriod], pc period.Peri
 		return pos, 0, err
 	}
 
-	step := float32(pc.GetSamplerAdd(pitch, source.GetSampleRate(), details.SampleRate))
+	ratio := pc.GetSamplerAdd(pitch, source.GetSampleRate(), details.SampleRate)
+	if fine, ok := source.(interface{ SamplePitchRatio() float64 }); ok {
+		ratio *= fine.SamplePitchRatio()
+	}
+
+	step := sampling.NewIncrement(ratio)
+	if pending, ok := source.(interface {
+		PrepareSampleSwap(sampling.Pos, sampling.Increment, int)
+	}); ok {
+		pending.PrepareSampleSwap(pos, step, details.Samples)
+	}
+
 	return pos, step, nil
+}
+
+func SampleEndFrame(source any, pos sampling.Pos, step sampling.Increment, frames int) int {
+	sample, ok := source.(interface{ SampleEnd() int })
+	if !ok || step <= 0 {
+		return 0
+	}
+
+	end := sample.SampleEnd()
+	if end <= 0 || pos.Pos >= end || frames <= 0 {
+		return 0
+	}
+
+	distance := uint64(end-pos.Pos)<<32 - uint64(pos.Phase())
+	last := (distance - 1) / uint64(step)
+	if last < uint64(frames) {
+		return int(last) + 1
+	}
+
+	return 0
 }
 
 func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
@@ -75,20 +106,26 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 
 	if virtual {
 		for range details.Samples {
-			pos.Add(samplerAdd)
+			pos.Advance(samplerAdd)
 		}
 
 		return nil, rs.SetPos(pos)
 	}
 
 	pan := rs.GetFinalPan()
+	if end := SampleEndFrame(rs, pos, samplerAdd, details.Samples); end > 0 {
+		if sink, ok := out.(interface{ PrepareSampleEnd(int, panning.Position) }); ok {
+			sink.PrepareSampleEnd(end, pan)
+		}
+	}
+
 	if bus != nil {
-		next := bus.MixVoice(slot, pan, rs, out, pos, samplerAdd)
+		next := bus.MixVoiceFixed(slot, pan, rs, out, pos, samplerAdd)
 		return nil, rs.SetPos(next)
 	}
 
 	data := details.PrepareVoiceData(pan)
-	next := details.Mix.MixVoice(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
+	next := details.Mix.MixVoiceFixed(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
 
 	// reflect the sampling position back to the voice
 	if err := rs.SetPos(next); err != nil {

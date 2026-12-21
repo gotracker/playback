@@ -18,19 +18,7 @@ func (e FineVibrato) String() string {
 }
 
 func (e FineVibrato) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
-	mem, err := machine.GetChannelMemory[*Memory](m, ch)
-	if err != nil {
-		return err
-	}
-
-	x, y := mem.Vibrato(DataEffect(e))
-	// NOTE: JBC - S3M does not update on tick 0, but MOD does.
-	if tick != 0 || mem.Shared.ModCompatibility {
-		return withOscillatorDo(ch, m, int(x), float32(y)*1, machine.OscillatorVibrato, func(value float32) error {
-			return m.SetChannelPeriodDelta(ch, period.Delta(value))
-		})
-	}
-	return nil
+	return vibratoTick(ch, m, tick, DataEffect(e), true)
 }
 
 func (e FineVibrato) TraceData() string {

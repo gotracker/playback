@@ -22,7 +22,11 @@ func (e PortaUp[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVo
 	if err != nil {
 		return err
 	}
+
 	xx := mem.PortaUp(DataEffect(e))
+	if tick == 0 {
+		return nil
+	}
 
 	return m.DoChannelPortaUp(ch, period.Delta(xx)*4)
 }

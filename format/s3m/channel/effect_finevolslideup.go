@@ -18,16 +18,12 @@ func (e FineVolumeSlideUp) String() string {
 }
 
 func (e FineVolumeSlideUp) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
-	if tick == 0 {
+	if tick != 0 {
 		return nil
 	}
 
 	x := DataEffect(e) >> 4
-
-	if x != 0x0F {
-		return m.SlideChannelVolume(ch, 1, float32(x))
-	}
-	return nil
+	return m.SlideChannelVolume(ch, 1, float32(x))
 }
 
 func (e FineVolumeSlideUp) TraceData() string {

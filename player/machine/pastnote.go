@@ -6,6 +6,7 @@ type pastNoteList struct {
 
 type pastNote struct {
 	slot       int
+	pluginSlot uint32
 	owner      *pastNoteList
 	prev, next *pastNote
 	onStop     func()

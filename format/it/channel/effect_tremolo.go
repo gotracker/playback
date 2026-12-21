@@ -25,14 +25,12 @@ func (e Tremolo[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVo
 	}
 	x, y := mem.Tremolo(DataEffect(e))
 
-	// NOTE: JBC - IT dos not update on tick 0, but MOD does.
-	// Maybe need to add a flag for converted MOD backward compatibility?
-	if tick == 0 {
-		return nil
+	if tick == 0 && mem.Shared != nil && mem.Shared.OldEffectMode {
+		x = 0
 	}
 
-	return withOscillatorDo(ch, m, int(x), float32(y)*4, machine.OscillatorTremolo, func(value float32) error {
-		return m.SetChannelVolumeDelta(ch, types.VolumeDelta(value))
+	return withOscillatorDo(ch, m, int(x), 64, machine.OscillatorTremolo, func(value float32) error {
+		return m.SetChannelVolumeDelta(ch, types.VolumeDelta(int(value)*int(y)*4/32)/4)
 	})
 }
 

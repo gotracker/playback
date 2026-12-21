@@ -19,7 +19,7 @@ func (e NoteDelay[TPeriod]) String() string {
 }
 
 func (e NoteDelay[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
-	return m.SetChannelNoteAction(ch, note.ActionRetrigger, int(e&0x0F))
+	return m.SetChannelNoteAction(ch, note.ActionDelay, max(1, int(e&0x0F)))
 }
 
 func (e NoteDelay[TPeriod]) TraceData() string {

@@ -64,6 +64,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 
 		m.songData = songData
 		m.us = us
+		m.echoes.setup(songData)
 
 		// Apply quirks overrides (user profile or flag overrides)
 		msCopy := *m.ms
@@ -170,7 +171,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			c := &m.channels[ch]
 			c.enabled = cs.IsEnabled()
 			c.cv = m.ms.VoiceFactory.NewVoice(voice.VoiceConfig[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]{
-				PC:                 ms.PeriodConverter,
+				PC:                 m.ms.PeriodConverter,
 				OPLChannel:         cs.GetOPLChannel(),
 				InitialVolume:      initialVolume,
 				InitialMixing:      initialMixing,
@@ -211,10 +212,15 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			m.SetChannelPan(ch, cp)
 		}
 
+		var restart index.Order
+		if sequence, ok := songData.(interface{ GetRestartOrder() index.Order }); ok && int(sequence.GetRestartOrder()) < len(songData.GetOrderList()) {
+			restart = sequence.GetRestartOrder()
+		}
+
 		if err := initTick(&m.ticker, &m, tickerSettings{
 			InitialOrder:          order,
 			InitialRow:            row,
-			SongLoopStartingOrder: 0,
+			SongLoopStartingOrder: restart,
 			SongLoopCount:         us.SongLoopCount,
 			PlayUntilOrder:        us.PlayUntil.Order,
 			PlayUntilRow:          us.PlayUntil.Row,

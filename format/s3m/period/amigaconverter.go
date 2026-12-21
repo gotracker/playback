@@ -12,6 +12,11 @@ var S3MAmigaConverter period.PeriodConverter[period.Amiga] = period.AmigaConvert
 	SlideTo0Allowed: true, // this will allow sliding unclamped to 0, which in S3M stops the playback
 }
 
+var TunedConverter = period.TunedAmigaConverter{
+	AmigaConverter:  S3MAmigaConverter.(period.AmigaConverter),
+	ReferenceOctave: system.C4Octave,
+}
+
 //MinMOD15Period = 452
 //MaxMOD15Period = 3424
 

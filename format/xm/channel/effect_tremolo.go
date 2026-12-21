@@ -25,10 +25,21 @@ func (e Tremolo[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, xmVo
 	}
 
 	x, y := mem.Tremolo(DataEffect(e))
-	// NOTE: JBC - XM updates on tick 0, but MOD does not.
-	// Just have to eat this incompatibility, I guess...
-	return withOscillatorDo[TPeriod](ch, m, int(x), float32(y)*4, machine.OscillatorTremolo, func(value float32) error {
-		return m.SetChannelVolumeDelta(ch, types.VolumeDelta(value))
+	if tick == 0 {
+		x = 0
+	}
+
+	return withOscillatorDo[TPeriod](ch, m, int(x), 127, machine.OscillatorTremolo, func(value float32) error {
+		base, err := m.GetChannelVolume(ch)
+		if err != nil {
+			return err
+		}
+
+		if base == 0 {
+			return m.SetChannelVolumeDelta(ch, 0)
+		}
+
+		return m.SetChannelVolumeDelta(ch, types.VolumeDelta(int(value)*int(y)*4/32)/4)
 	})
 }
 

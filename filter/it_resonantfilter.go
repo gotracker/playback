@@ -27,9 +27,7 @@ type ResonantFilter struct {
 	highpass            bool
 	extendedFilterRange bool
 
-	f2           float64
-	fr           float64
-	efr          float64
+	modifier     int
 	playbackRate frequency.Frequency
 }
 
@@ -42,41 +40,32 @@ type ITResonantFilterParams struct {
 
 // NewITResonantFilter creates a new resonant filter with the provided cutoff and resonance values
 func NewITResonantFilter(cutoff uint8, resonance uint8, extendedFilterRange bool, highpass bool) Filter {
-	rf := ResonantFilter{
-		highpass:            highpass,
-		extendedFilterRange: extendedFilterRange,
-	}
-
-	if resonance&0x80 != 0 {
-		rf.resonance.Set(uint8(resonance) & 0x7f)
-	}
-	c := uint8(0x7F)
-	if (cutoff & 0x80) != 0 {
-		c = cutoff & 0x7f
-		rf.cutoff.Set(uint8(c))
-	}
-
+	rf := ResonantFilter{modifier: 256}
+	rf.ApplyInstrument(ITResonantFilterParams{Cutoff: cutoff, Resonance: resonance, ExtendedFilterRange: extendedFilterRange, Highpass: highpass})
 	return &rf
+}
+
+func (f *ResonantFilter) ApplyInstrument(params ITResonantFilterParams) {
+	f.highpass = params.Highpass
+	f.extendedFilterRange = params.ExtendedFilterRange
+	if params.Resonance&0x80 != 0 {
+		f.resonance.Set(params.Resonance & 0x7f)
+	}
+
+	if params.Cutoff&0x80 != 0 {
+		f.cutoff.Set(params.Cutoff & 0x7f)
+	}
+
+	f.recalculate(false)
 }
 
 func (f *ResonantFilter) SetPlaybackRate(playback frequency.Frequency) {
 	if f.playbackRate == playback {
 		return
 	}
+
 	f.playbackRate = playback
-
-	f.f2 = float64(playback) / 2.0
-
-	f.fr = float64(playback)
-	if f.fr != 0 {
-		f.efr = float64(1) / f.fr
-	}
-
-	c := uint8(0x7F)
-	if v, set := f.cutoff.Get(); set {
-		c = v
-	}
-	f.recalculate(c)
+	f.recalculate(false)
 }
 
 func (f *ResonantFilter) ResetHistory() { clear(f.channels[:]) }
@@ -110,19 +99,11 @@ func (f *ResonantFilter) ProcessChannel(channel int, buf []volume.Volume) {
 }
 
 func (f *ResonantFilter) process(state *itResonantFilterChannelData, sample volume.Volume) volume.Volume {
-	wet := sample
-	if f.enabled {
-		wet *= f.a0
-		wet += state.ynz1*f.b0 + state.ynz2*f.b1
-		if wet < -1 {
-			wet = -1
-		}
-
-		if wet > 1 {
-			wet = 1
-		}
+	if !f.enabled {
+		return sample
 	}
 
+	wet := sample*f.a0 + min(max(state.ynz1, -2), 2)*f.b0 + min(max(state.ynz2, -2), 2)*f.b1
 	state.ynz2, state.ynz1 = state.ynz1, wet
 	if f.highpass {
 		state.ynz1 -= sample
@@ -131,83 +112,50 @@ func (f *ResonantFilter) process(state *itResonantFilterChannelData, sample volu
 	return wet
 }
 
-func (f *ResonantFilter) recalculate(v uint8) {
-	cutoff, useCutoff := f.cutoff.Get()
-	resonance, useResonance := f.resonance.Get()
-
-	if !useResonance {
-		resonance = 0
+func (f *ResonantFilter) recalculate(trigger bool) {
+	cutoff, set := f.cutoff.Get()
+	if !set {
+		cutoff = 127
 	}
 
-	if !useCutoff {
-		cutoff = 127
-	} else {
-		cutoff = v
-		if cutoff > 127 {
-			cutoff = 127
+	resonance, _ := f.resonance.Get()
+	scaled := int(cutoff) * (f.modifier + 256)
+	if scaled == 127*512 && resonance == 0 {
+		if trigger {
+			f.enabled = false
 		}
 
-		f.cutoff.Set(cutoff)
-	}
-
-	computedCutoff := cutoff * 2
-
-	useFilter := true
-	if computedCutoff >= 254 && resonance == 0 {
-		useFilter = false
-	}
-
-	f.enabled = useFilter
-	if !f.enabled {
 		return
 	}
 
-	const (
-		itFilterRange  = 24.0 // standard IT range
-		extfilterRange = 20.0 // extended OpenMPT range
-	)
+	if f.playbackRate <= 0 {
+		return
+	}
 
-	filterRange := itFilterRange
+	if !f.enabled {
+		f.ResetHistory()
+		f.enabled = true
+	}
+
+	filterRange := 24.0
 	if f.extendedFilterRange {
-		filterRange = extfilterRange
+		filterRange = 20
 	}
 
 	const dampingFactorDivisor = ((24.0 / 128.0) / 20.0)
 	dampingFactor := math.Pow(10.0, -float64(resonance)*dampingFactorDivisor)
 
-	freq := f.f2
-	fcComputedCutoff := float64(computedCutoff)
-	freq = 110.0 * math.Pow(2.0, 0.25+(fcComputedCutoff/filterRange))
-	if freq < 120.0 {
-		freq = 120.0
-	} else if freq > 20000 {
-		freq = 20000
-	}
-
-	if freq > f.f2 && f.f2 >= 120.0 {
-		freq = f.f2
-	}
-
-	fc := freq * 4.0 * math.Pi
+	rate := float64(f.playbackRate)
+	freq := 110 * math.Exp2(0.25+float64(scaled)/(512*filterRange))
+	fc := 2 * math.Pi * min(max(freq, 120), 20000, rate/2)
 
 	var d, e float64
 	if f.extendedFilterRange {
-		r := fc * f.efr
-
-		d = (1.0 - 2.0*dampingFactor) * r
-		if d > 2.0 {
-			d = 2.0
-		}
-
-		if r != 0 {
-			d = (2.0*dampingFactor - d) / r
-			e = 1.0 / (r * r)
-		} else {
-			d = 0
-			e = 0
-		}
+		r := fc / rate
+		d = (2*dampingFactor - min((1-2*dampingFactor)*r, 2)) / r
+		e = 1 / (r * r)
 	} else {
-		r := f.fr / fc
+		r := rate / fc
 
 		d = dampingFactor*r + dampingFactor - 1.0
 		e = r * r
@@ -218,24 +166,6 @@ func (f *ResonantFilter) recalculate(v uint8) {
 	c := -e * a
 	if f.highpass {
 		a = 1.0 - a
-	} else {
-		// lowpass
-		if a == 0 {
-			// prevent silence at extremely low cutoff and very high sampling rate
-			a = 1.0
-		}
-	}
-
-	if math.IsNaN(a) {
-		panic("a")
-	}
-
-	if math.IsNaN(b) {
-		panic("b")
-	}
-
-	if math.IsNaN(c) {
-		panic("c")
 	}
 
 	f.a0 = volume.Volume(a)
@@ -244,6 +174,11 @@ func (f *ResonantFilter) recalculate(v uint8) {
 }
 
 // UpdateEnv updates the filter with the value from the filter envelope
-func (f *ResonantFilter) UpdateEnv(cutoff uint8) {
-	f.recalculate(cutoff)
+func (f *ResonantFilter) UpdateEnv(value uint8) {
+	f.SetEnvelopeModifier(int(value)*8-256, false)
+}
+
+func (f *ResonantFilter) SetEnvelopeModifier(modifier int, trigger bool) {
+	f.modifier = min(max(modifier, -256), 256)
+	f.recalculate(trigger)
 }

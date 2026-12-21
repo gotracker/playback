@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/gotracker/playback/format/it"
 	"github.com/gotracker/playback/format/mod"
@@ -21,53 +22,79 @@ type Format interface {
 	ConvertFeaturesToSettings(us *settings.UserSettings, features []feature.Feature) error
 }
 
-var (
-	supportedFormats = make(map[string]Format)
-)
+type formatEntry struct {
+	suffixes []string
+	loader   Format
+}
 
-// Load loads the a file into a playback manager
-func Load(filename string, features ...feature.Feature) (song.Data, Format, error) {
-	for _, f := range supportedFormats {
-		if s, err := f.Load(filename, features); err == nil {
-			return s, f, nil
-		} else if os.IsNotExist(err) {
-			return nil, nil, err
+var supportedFormats = []formatEntry{
+	{[]string{"xm"}, xm.XM},
+	{[]string{"it"}, it.IT},
+	{[]string{"s3m"}, s3m.S3M},
+	{[]string{"mod"}, mod.MOD},
+}
+
+var errUnsupported = errors.New("unsupported format")
+
+func (entry formatEntry) matches(hint string) bool {
+	if hint == "" {
+		return true
+	}
+
+	for _, suffix := range entry.suffixes {
+		if strings.EqualFold(suffix, strings.TrimPrefix(hint, ".")) {
+			return true
 		}
 	}
-	return nil, nil, errors.New("unsupported format")
+
+	return false
+}
+
+// Load loads a file into a playback manager
+func Load(filename string, features ...feature.Feature) (song.Data, Format, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	defer file.Close()
+	return LoadFromReader("", file, features...)
 }
 
 // LoadFromReader loads a song file on a reader into a playback manager
 func LoadFromReader(format string, r io.ReadSeeker, features ...feature.Feature) (song.Data, Format, error) {
-	pos, _ := r.Seek(0, io.SeekCurrent)
-	if format != "" {
-		f, ok := supportedFormats[format]
-		if !ok {
-			return nil, nil, errors.New("unsupported format")
+	pos, err := r.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var firstErr error
+	for _, entry := range supportedFormats {
+		if !entry.matches(format) {
+			continue
 		}
 
-		_, _ = r.Seek(pos, io.SeekStart)
-		if s, err := f.LoadFromReader(r, features); err == nil {
-			return s, f, nil
-		} else {
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
 			return nil, nil, err
+		}
+
+		data, err := entry.loader.LoadFromReader(r, features)
+		if err == nil {
+			return data, entry.loader, nil
+		}
+
+		if firstErr == nil {
+			firstErr = err
 		}
 	}
 
-	for _, f := range supportedFormats {
-		_, _ = r.Seek(pos, io.SeekStart)
-		if s, err := f.LoadFromReader(r, features); err == nil {
-			return s, f, nil
-		} else if os.IsNotExist(err) {
-			return nil, nil, err
-		}
+	if _, err := r.Seek(pos, io.SeekStart); err != nil {
+		return nil, nil, err
 	}
-	return nil, nil, errors.New("unsupported format")
-}
 
-func init() {
-	supportedFormats["s3m"] = s3m.S3M
-	supportedFormats["mod"] = mod.MOD
-	supportedFormats["xm"] = xm.XM
-	supportedFormats["it"] = it.IT
+	if format != "" && firstErr != nil {
+		return nil, nil, firstErr
+	}
+
+	return nil, nil, errUnsupported
 }

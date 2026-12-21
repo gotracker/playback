@@ -9,6 +9,7 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 
 	"github.com/gotracker/playback/filter"
+	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/note"
@@ -82,6 +83,7 @@ type Machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	SetChannelMixingVolume(ch index.Channel, v TMixingVolume) error
 	GetChannelPeriod(ch index.Channel) (TPeriod, error)
 	SetChannelPeriod(ch index.Channel, p TPeriod) error
+	SetChannelSampleRate(ch index.Channel, rate frequency.Frequency) error
 	SetChannelPeriodDelta(ch index.Channel, d period.Delta) error
 	GetChannelInstrument(ch index.Channel) (*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning], error)
 	SetChannelInstrumentByID(ch index.Channel, i int) error
@@ -99,6 +101,7 @@ type Machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	ChannelFadeout(ch index.Channel) error
 	GetNextChannelWavetableValue(ch index.Channel, speed int, depth float32, oscSelect Oscillator) (float32, error)
 	SetChannelNoteAction(ch index.Channel, na note.Action, tick int) error
+	DoChannelRetrigger(ch index.Channel, volumeOp uint8, resetEnvelope bool) error
 	SetPatternLoopStart(ch index.Channel) error
 	SetPatternLoops(ch index.Channel, count int) error
 	StartChannelPortaToNote(ch index.Channel) error
@@ -140,9 +143,11 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	ms             *settings.MachineSettings[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 	us             settings.UserSettings
 	opl2           *opl2.Chip
+	opl2Rate       int
 	opl2Enabled    bool
 	hardwareSynths []hardwareSynth
 	buffers        renderBuffers
+	echoes         echoSlots
 	voiceSteals    uint64
 	pool           voicePool
 
@@ -250,8 +255,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) upda
 			return true, nil
 		}
 
-		if err := c.decodeNote(m, d); err != nil {
-			return false, fmt.Errorf("channel[%d] decode error: %w", ch, err)
+		process, err := c.decodeNote(m, d)
+		if err != nil {
+			return false, fmt.Errorf("channel[%d] decode error: %w",
+				ch,
+				err)
+		}
+
+		if !process {
+			return true, nil
 		}
 
 		if gen, ok := d.(dataInstructionGenerator[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]); ok {

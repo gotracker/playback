@@ -2,8 +2,10 @@ package component
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/gotracker/playback/index"
+	waves "github.com/gotracker/playback/oscillator"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/tracing"
 	"github.com/gotracker/playback/voice/autovibrato"
@@ -18,7 +20,11 @@ type AutoVibratoModulator[TPeriod types.Period] struct {
 		enabled bool
 	}
 	keyed struct {
-		age int // current age of oscillator (in ticks)
+		age      int
+		phase    uint8
+		depth    int
+		wave     int
+		released bool
 	}
 	autoVibrato oscillator.Oscillator
 }
@@ -38,17 +44,31 @@ func (f AutoVibratoModulator[TPeriod]) Clone() AutoVibratoModulator[TPeriod] {
 }
 
 func (f *AutoVibratoModulator[TPeriod]) Reset() error {
-	f.keyed.age = 0
-	var err error
-	f.autoVibrato, err = f.settings.Generate(f.settings.Factory)
-	if err != nil {
-		return err
+	f.autoVibrato = nil
+	if f.unkeyed.enabled && f.settings.Mode != autovibrato.FastTracker2 {
+		config := f.settings.AutoVibratoConfig
+		if f.settings.Mode == autovibrato.ImpulseTracker {
+			config.FactoryName = "autovibrato"
+		}
+
+		var err error
+		f.autoVibrato, err = config.Generate(f.settings.Factory)
+		if err != nil {
+			return err
+		}
 	}
+
 	return f.ResetAutoVibrato()
 }
 
 // SetEnabled sets the status of the AutoVibrato enablement flag
 func (f *AutoVibratoModulator[TPeriod]) SetEnabled(enabled bool) {
+	if enabled && !f.unkeyed.enabled {
+		f.unkeyed.enabled = true
+		f.Reset()
+		return
+	}
+
 	f.unkeyed.enabled = enabled
 }
 
@@ -58,8 +78,53 @@ func (f *AutoVibratoModulator[TPeriod]) ResetAutoVibrato() error {
 		f.autoVibrato.HardReset()
 	}
 
-	f.keyed.age = 0
+	f.keyed.age, f.keyed.depth, f.keyed.wave, f.keyed.phase = 0, 0, 0, 0
+	f.keyed.released = false
+	f.prepare()
 	return nil
+}
+
+func (f *AutoVibratoModulator[TPeriod]) prepare() {
+	if !f.unkeyed.enabled {
+		return
+	}
+
+	switch f.settings.Mode {
+	case autovibrato.ImpulseTracker:
+		if f.settings.Rate == 0 || f.autoVibrato == nil {
+			return
+		}
+
+		limit := (int(f.settings.Depth) & 127) * 256
+		f.keyed.depth = min(f.keyed.depth+f.settings.Sweep, limit)
+		f.keyed.wave = int(f.autoVibrato.GetWave(64))
+		f.autoVibrato.Advance(f.settings.Rate)
+	case autovibrato.FastTracker2:
+		limit := int(f.settings.Depth) * 256
+		if f.settings.Sweep == 0 {
+			f.keyed.depth = limit
+		} else if !f.keyed.released && f.keyed.depth <= limit {
+			f.keyed.depth += limit / f.settings.Sweep
+		}
+
+		f.keyed.phase += uint8(f.settings.Rate)
+		f.keyed.wave, f.keyed.phase = waves.FT2AutoWave(f.settings.WaveformSelection, f.keyed.phase)
+	}
+}
+
+func (f *AutoVibratoModulator[TPeriod]) Release() {
+	if f.settings.Mode != autovibrato.FastTracker2 || f.keyed.released {
+		return
+	}
+
+	f.keyed.released = true
+	if f.settings.Sweep > 0 {
+		limit := int(f.settings.Depth) * 256
+		step := limit / f.settings.Sweep
+		if f.keyed.age*step <= limit {
+			f.keyed.depth = step
+		}
+	}
 }
 
 // IsAutoVibratoEnabled returns the status of the AutoVibrato enablement flag
@@ -67,9 +132,54 @@ func (f *AutoVibratoModulator[TPeriod]) IsAutoVibratoEnabled() bool {
 	return f.unkeyed.enabled
 }
 
-// GetFinalPeriod returns the current period (after AutoVibrato and Delta calculation)
+func itAutoSlide(base int64, delta int) int64 {
+	coarse := int64(math.Round(65536 * math.Exp2(float64(delta/4)/192)))
+	value := base * coarse >> 16
+	if fine := delta % 4; fine != 0 {
+		ratio := int64(math.Round(65536 * math.Exp2(float64(fine)/768)))
+		value += (base * ratio >> 16) - base
+	}
+
+	return value
+}
+
+func (f *AutoVibratoModulator[TPeriod]) AdjustITPitch(in TPeriod) (TPeriod, float64, error) {
+	delta := f.keyed.wave * (f.keyed.depth / 256) / 64
+	if !f.unkeyed.enabled || delta == 0 || f.settings.PC == nil || in.IsInvalid() {
+		return in, 1, nil
+	}
+
+	switch pitch := any(in).(type) {
+	case period.Hertz:
+		fixed := min(max(itAutoSlide(int64(pitch)<<8, delta), 256), math.MaxInt32)
+		whole := fixed >> 8
+		return any(period.Hertz(whole)).(TPeriod), float64(fixed>>4) / float64(whole<<4), nil
+	case period.Amiga:
+		fixed := min(max(itAutoSlide(int64(pitch)<<8, -delta), 256), math.MaxUint16<<8)
+		whole := fixed >> 8
+		return any(period.Amiga(whole)).(TPeriod), float64(whole<<8) / float64(fixed), nil
+	}
+
+	adjusted, err := f.settings.PC.AddDelta(in, period.Delta(delta))
+	ratio := float64(itAutoSlide(65536, delta)) / 65536
+	return adjusted, ratio / math.Exp2(float64(delta)/768), err
+}
+
 func (f *AutoVibratoModulator[TPeriod]) GetAdjustedPeriod(in TPeriod) (TPeriod, error) {
-	if !f.unkeyed.enabled {
+	if !f.unkeyed.enabled || f.settings.PC == nil {
+		return in, nil
+	}
+
+	switch f.settings.Mode {
+	case autovibrato.ImpulseTracker:
+		pitch, _, err := f.AdjustITPitch(in)
+		return pitch, err
+	case autovibrato.FastTracker2:
+		depth := min(f.keyed.depth, int(f.settings.Depth)*256)
+		return f.settings.PC.AddDelta(in, period.Delta(-(f.keyed.wave*depth/256)/64))
+	}
+
+	if f.autoVibrato == nil {
 		return in, nil
 	}
 
@@ -88,8 +198,12 @@ func (f *AutoVibratoModulator[TPeriod]) Advance() {
 		return
 	}
 
-	f.autoVibrato.Advance(f.settings.Rate)
 	f.keyed.age++
+	if f.settings.Mode == autovibrato.Default && f.autoVibrato != nil {
+		f.autoVibrato.Advance(f.settings.Rate)
+	}
+
+	f.prepare()
 }
 
 func (f AutoVibratoModulator[TPeriod]) DumpState(ch index.Channel, t tracing.Tracer, comment string) {

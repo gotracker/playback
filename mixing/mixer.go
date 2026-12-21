@@ -43,8 +43,14 @@ func GetDefaultMixerVolume(numMixedChannels int) volume.Volume {
 
 func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 	data.Reset(samplesLen)
+	var width stereoWidth
+	applyWidth := false
 	for _, rdata := range row {
 		for _, cdata := range rdata {
+			if cdata.hasWidth {
+				width, applyWidth = cdata.outputWidth, true
+			}
+
 			if cdata.Flush != nil {
 				cdata.Flush()
 			}
@@ -52,6 +58,14 @@ func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 			if len(cdata.Data) > 0 {
 				volMtx := cdata.PanMatrix.Apply(cdata.Volume)
 				data.Add(cdata.Pos, cdata.Data, volMtx)
+			}
+		}
+	}
+
+	if applyWidth {
+		for idx, sample := range *data {
+			if sample.Channels == 2 || sample.Channels == 4 {
+				(*data)[idx] = width.applyMatrix(sample)
 			}
 		}
 	}

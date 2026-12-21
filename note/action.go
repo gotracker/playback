@@ -18,6 +18,8 @@ const (
 	ActionFadeout
 	// ActionRetrigger will perform a key-on for the note/instrument playback immediately
 	ActionRetrigger
+	// ActionDelay will delay the note/instrument playback by one tick
+	ActionDelay
 )
 
 func (a Action) String() string {
@@ -32,6 +34,8 @@ func (a Action) String() string {
 		return "ActionFadeout"
 	case ActionRetrigger:
 		return "ActionRetrigger"
+	case ActionDelay:
+		return "ActionDelay"
 	default:
 		return fmt.Sprintf("Unknown[%d]", int(a))
 	}

@@ -14,14 +14,14 @@ import (
 	"github.com/gotracker/playback/song"
 )
 
-type SemitoneSample uint16
+type SemitoneSample uint32
 
 func (s SemitoneSample) Split() (int, note.Semitone) {
-	return int(s >> 8), note.Semitone(s & 0xFF)
+	return int(s>>8) - 1, note.Semitone(s & 0xFF)
 }
 
 func NewSemitoneSample(sampIdx int, remap note.Semitone) SemitoneSample {
-	return SemitoneSample(uint16(sampIdx<<8) | uint16(remap))
+	return SemitoneSample(sampIdx+1)<<8 | SemitoneSample(remap)
 }
 
 type SemitoneSamples [120]SemitoneSample // semitone -> sample + semitone remap
@@ -33,6 +33,11 @@ type Song[TPeriod period.Period] struct {
 	InstrumentNoteMap map[uint8]SemitoneSamples
 	ChannelSettings   []ChannelSetting
 	FilterPlugins     map[int]filter.Info
+	ChannelPlugins    []uint32
+}
+
+func (s *Song[TPeriod]) GetFilterPlugins() (map[int]filter.Info, []uint32) {
+	return s.FilterPlugins, s.ChannelPlugins
 }
 
 // GetNumChannels returns the number of channels the song has
@@ -45,18 +50,25 @@ func (s Song[TPeriod]) GetChannelSettings(channelNum index.Channel) song.Channel
 	return s.ChannelSettings[channelNum]
 }
 
-// GetInstrument returns the instrument interface indexed by `instNum` (0-based)
+func (s Song[TPeriod]) IsUnmappedKey(instID int, key note.Semitone) bool {
+	keyboard, exists := s.InstrumentNoteMap[uint8(instID)]
+	return exists && (int(key) >= len(keyboard) || keyboard[key] == 0)
+}
+
 func (s Song[TPeriod]) GetInstrument(instID int, st note.Semitone) (instrument.InstrumentIntf, note.Semitone) {
-	if instID == 0 {
+	if instID <= 0 || instID > 255 {
 		return nil, st
 	}
 
 	idx := instID - 1
 
-	if inm, ok := s.InstrumentNoteMap[uint8(instID)]; ok {
-		if rm := inm[st]; rm != 0 {
-			idx, st = rm.Split()
+	if len(s.InstrumentNoteMap) != 0 {
+		keyboard, ok := s.InstrumentNoteMap[uint8(instID)]
+		if !ok || int(st) >= len(keyboard) || keyboard[st] == 0 {
+			return nil, st
 		}
+
+		idx, st = keyboard[st].Split()
 	}
 
 	if idx < 0 || idx >= len(s.Instruments) {

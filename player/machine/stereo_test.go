@@ -2,6 +2,7 @@ package machine
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,6 +46,82 @@ func premixFixture(silent int) *machine[stubPeriod, stubGV, stubGV, stubGV, stub
 	return engine
 }
 
+func TestMasterGainWithOPL(t *testing.T) {
+	renderMix := func(pcm, chip, keyed bool, gain stubGV) []mixing.StereoFrame {
+		engine := premixFixture(0)
+		engine.gv = gain
+		if !pcm {
+			engine.actualOutputs = nil
+		}
+
+		out := sampler.NewSampler(8000, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		if chip {
+			if err := engine.setupOPL2(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if keyed {
+			engine.opl2.WriteReg(0x20, 0x21)
+			engine.opl2.WriteReg(0x23, 0x21)
+			engine.opl2.WriteReg(0x60, 0xf0)
+			engine.opl2.WriteReg(0x63, 0xf0)
+			engine.opl2.WriteReg(0xa0, 0x57)
+			engine.opl2.WriteReg(0xb0, 0x31)
+		}
+
+		if err := engine.Render(out); err != nil {
+			t.Fatal(err)
+		}
+
+		return out.Stereo.Frames
+	}
+
+	var fullPCM, fullFM []mixing.StereoFrame
+	for _, gain := range []stubGV{1, 0.5, 0} {
+		pcm := renderMix(true, false, false, gain)
+		idle := renderMix(true, true, false, gain)
+		fm := renderMix(false, true, true, gain)
+		mixed := renderMix(true, true, true, gain)
+		if gain == 1 {
+			fullPCM, fullFM = pcm, fm
+			if !slices.ContainsFunc(pcm, nonzeroFrame) || !slices.ContainsFunc(fm, nonzeroFrame) {
+				t.Fatal("silent PCM or FM reference")
+			}
+		}
+
+		for idx := range pcm {
+			if pcm[idx] != idle[idx] {
+				t.Fatalf("idle OPL changed frame %d at gain %v",
+					idx,
+					gain)
+			}
+
+			for side := range pcm[idx] {
+				if pcm[idx][side] != fullPCM[idx][side]*gain.ToVolume() || fm[idx][side] != fullFM[idx][side]*gain.ToVolume() {
+					t.Fatalf("incorrect bus gain %v at frame %d: PCM %v FM %v",
+						gain,
+						idx,
+						pcm[idx],
+						fm[idx])
+				}
+
+				if mixed[idx][side] != pcm[idx][side]+fm[idx][side] {
+					t.Fatalf("mixed frame %d at gain %v: %v, PCM %v FM %v",
+						idx,
+						gain,
+						mixed[idx],
+						pcm[idx],
+						fm[idx])
+				}
+			}
+		}
+	}
+}
+
+func nonzeroFrame(frame mixing.StereoFrame) bool { return frame != (mixing.StereoFrame{}) }
+
 func BenchmarkPremixBuffers(b *testing.B) {
 	for _, name := range []string{"Voice", "SilentSlots", "OPL2", "FlattenTo", "Flatten", "ReuseVoice", "ReuseSilentSlots", "ReuseOPL2", "ReusePCM"} {
 		b.Run(name, func(b *testing.B) {
@@ -71,11 +148,7 @@ func BenchmarkPremixBuffers(b *testing.B) {
 			})
 			out.ReusePremix = strings.HasPrefix(name, "Reuse")
 			if strings.HasSuffix(name, "OPL2") {
-				engine.hardwareSynths = []hardwareSynth{
-					opl2Synth{
-						gv: func() volume.Volume { return 1 },
-					},
-				}
+				engine.hardwareSynths = []hardwareSynth{opl2Synth{}}
 			}
 
 			if err := engine.Render(out); err != nil {
@@ -153,7 +226,7 @@ func TestRenderTelemetry(t *testing.T) {
 func TestPremixReuse(t *testing.T) {
 	for _, channels := range []int{1, 2, 4} {
 		engine := premixFixture(2)
-		engine.hardwareSynths = []hardwareSynth{opl2Synth{chip: opl2.NewChip(48000, false), gv: func() volume.Volume { return 1 }}}
+		engine.hardwareSynths = []hardwareSynth{opl2Synth{chip: opl2.NewChip(48000, false)}}
 		engine.rowStringer = stubRowStringer{s: "first"}
 		engine.ticker.current = Position{Order: 2, Row: 3}
 		var current *output.PremixData

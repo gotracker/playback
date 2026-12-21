@@ -1,0 +1,152 @@
+package component
+
+import (
+	"testing"
+
+	itOscillator "github.com/gotracker/playback/format/it/oscillator"
+	itPeriod "github.com/gotracker/playback/format/it/period"
+	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/voice/autovibrato"
+)
+
+func autoFixture(mode autovibrato.Mode, shape uint8, rate, depth, sweep int) AutoVibratoModulator[period.Linear] {
+	var current AutoVibratoModulator[period.Linear]
+	current.Setup(autovibrato.AutoVibratoSettings[period.Linear]{
+		AutoVibratoConfig: autovibrato.AutoVibratoConfig[period.Linear]{PC: itPeriod.LinearConverter, Enabled: true, WaveformSelection: shape, Rate: rate, Depth: float32(depth), Sweep: sweep},
+		Mode:              mode, Factory: itOscillator.OscillatorFactory,
+	})
+	return current
+}
+
+func TestITAutoVibratoWaves(t *testing.T) {
+	for _, test := range []struct {
+		shape  uint8
+		values [5]int
+	}{
+		{0, [5]int{0, 64, 0, -64, 0}},
+		{1, [5]int{64, 32, 0, -32, 64}},
+		{2, [5]int{64, 64, 0, 0, 64}},
+		{8, [5]int{-64, -32, 0, 32, -64}},
+	} {
+		current := autoFixture(autovibrato.ImpulseTracker, test.shape, 64, 16, 173)
+		for tick, want := range test.values {
+			if current.keyed.wave != want {
+				t.Fatalf("shape %d tick %d: %d want %d",
+					test.shape,
+					tick,
+					current.keyed.wave,
+					want)
+			}
+
+			current.Advance()
+		}
+	}
+
+	current := autoFixture(autovibrato.ImpulseTracker, 3, 64, 16, 173)
+	clone := current.Clone()
+	var seen [128]bool
+	for range 128 {
+		if current.keyed.wave != clone.keyed.wave {
+			t.Fatal("clone lost random phase")
+		}
+
+		seen[current.keyed.wave+64] = true
+		current.Advance()
+		clone.Advance()
+	}
+
+	distinct := 0
+	for _, hit := range seen {
+		if hit {
+			distinct++
+		}
+	}
+
+	if distinct < 3 {
+		t.Fatalf("random sample oscillator held values for speed intervals: %d draws",
+			distinct)
+	}
+}
+
+func TestITAutoVibratoSweep(t *testing.T) {
+	base := period.Linear{Finetune: 4096}
+	for _, test := range []struct{ rate, sweep int }{{1, 53}, {1, 0}, {0, 53}} {
+		current := autoFixture(autovibrato.ImpulseTracker, 2, test.rate, 0x87, test.sweep)
+		for tick := range 64 {
+			want := min((tick+1)*test.sweep, 7*256) * test.rate
+			for range 2 {
+				got, err := current.GetAdjustedPeriod(base)
+				if err != nil || current.keyed.depth != want || int(got.Finetune) != 4096+want/256 {
+					t.Fatalf("%+v tick %d: %+v depth %d want %d (%v)",
+						test,
+						tick,
+						got,
+						current.keyed.depth,
+						want,
+						err)
+				}
+			}
+
+			current.Advance()
+		}
+	}
+}
+
+func TestFT2AutoVibrato(t *testing.T) {
+	for _, test := range []struct {
+		shape uint8
+		rate  int
+		want  []int
+	}{
+		{0, 64, []int{-64, 0, 64, 0, -64}},
+		{2, 64, []int{-64, 64, 64, -64, -64}},
+		{1, 64, []int{-32, -64, 32, 0, -32}},
+		{8, 64, []int{32, -64, -32, 0, 32}},
+		{3, 0, []int{98, -127, -43, 88}},
+		{2, 0, []int{-64, -64}},
+	} {
+		current := autoFixture(autovibrato.FastTracker2, test.shape, test.rate, 8, 0)
+		for tick, wave := range test.want {
+			got, err := current.GetAdjustedPeriod(period.Linear{Finetune: 4096})
+			if err != nil || current.keyed.wave != wave || int(got.Finetune) != 4096-wave*8/64 {
+				t.Fatalf("shape %d tick %d: wave %d period %v want wave %d",
+					test.shape,
+					tick,
+					current.keyed.wave,
+					got,
+					wave)
+			}
+
+			current.Advance()
+		}
+	}
+}
+
+func TestFT2AutoVibratoRelease(t *testing.T) {
+	for _, sweep := range []int{0, 3, 4} {
+		for _, age := range []int{1, 3, 4, 5} {
+			current := autoFixture(autovibrato.FastTracker2, 2, 0, 16, sweep)
+			for range age {
+				current.Advance()
+			}
+
+			current.Release()
+			want := 4096
+			if sweep != 0 && age*(4096/sweep) <= 4096 {
+				want = 4096 / sweep
+			}
+
+			for range 4 {
+				if got := min(4096, current.keyed.depth); got != want {
+					t.Fatalf("sweep %d age %d: %d want %d",
+						sweep,
+						age,
+						got,
+						want)
+				}
+
+				current.Advance()
+			}
+		}
+	}
+}

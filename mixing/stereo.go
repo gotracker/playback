@@ -71,13 +71,11 @@ func (m *StereoMixer) matrix(slot int, pan panning.Position) StereoMatrix {
 	g := stereoLevels(pan)
 	g[0] = volume.Volume(1).ApplySingle(g[0])
 	g[1] = volume.Volume(1).ApplySingle(g[1])
-	if pan != panning.SurroundPosition {
-		g[0], g[1] = m.width.apply(g[0], g[1])
-	}
 	a := StereoMatrix{{g[0], 0}, {0, g[1]}}
 	if m.Route != nil {
 		return m.Route(slot, a)
 	}
+
 	return a
 }
 
@@ -91,6 +89,11 @@ type SampleFilter interface {
 // muted route, since it can have stateful filters and sample position.
 func (m *StereoMixer) MixVoice(slot int, pan panning.Position, src sampling.SampleStream,
 	filter SampleFilter, pos sampling.Pos, step float32) sampling.Pos {
+	return m.MixVoiceFixed(slot, pan, src, filter, pos, sampling.NewIncrement(float64(step)))
+}
+
+func (m *StereoMixer) MixVoiceFixed(slot int, pan panning.Position, src sampling.SampleStream,
+	filter SampleFilter, pos sampling.Pos, step sampling.Increment) sampling.Pos {
 	a := m.matrix(slot, pan)
 	if graph := m.Graph; graph != nil && graph.sources != nil {
 		if taps, ok := graph.sources.lookup(slot, src); ok {
@@ -107,7 +110,7 @@ func (m *StereoMixer) MixVoice(slot int, pan panning.Position, src sampling.Samp
 	return m.mixVoice(a, src, filter, pos, step)
 }
 
-func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step float32) sampling.Pos {
+func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step sampling.Increment) sampling.Pos {
 	if m.DisableBlockVoices {
 		m.Telemetry.fallback(FallbackDisabled)
 	} else {
@@ -123,15 +126,15 @@ func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter
 		}
 	}
 
-	dst, center, width := m.Frames, m.center, m.width
+	dst, center := m.Frames, m.center
 	if a[0][1] == 0 && a[1][0] == 0 {
 		l, r := a[0][0], a[1][1]
 		for i := range dst {
 			s := filter.ApplyFilter(src.GetSample(pos))
-			left, right := width.apply(centered(&s, center[0], center[1]))
+			left, right := centered(&s, center[0], center[1])
 			dst[i][0] += left.ApplySingle(l)
 			dst[i][1] += right.ApplySingle(r)
-			pos.Add(step)
+			pos.Advance(step)
 		}
 
 		return pos
@@ -139,10 +142,10 @@ func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter
 
 	for i := range dst {
 		s := filter.ApplyFilter(src.GetSample(pos))
-		left, right := width.apply(centered(&s, center[0], center[1]))
+		left, right := centered(&s, center[0], center[1])
 		dst[i][0] += left.ApplySingle(a[0][0]) + right.ApplySingle(a[0][1])
 		dst[i][1] += left.ApplySingle(a[1][0]) + right.ApplySingle(a[1][1])
-		pos.Add(step)
+		pos.Advance(step)
 	}
 
 	return pos
@@ -197,13 +200,23 @@ func (m *StereoMixer) ApplyMaster(gain volume.Volume) {
 	m.tailGain = gain
 	if m.Graph != nil {
 		m.Graph.process(m.Frames, gain, false)
+		m.applyWidth()
 		return
 	}
 
+	m.applyWidth()
 	dst := m.Frames
 	for i := range dst {
 		dst[i][0] = gain.ApplySingle(dst[i][0])
 		dst[i][1] = gain.ApplySingle(dst[i][1])
+	}
+}
+
+func (m *StereoMixer) applyWidth() {
+	if m.separation != 1 {
+		for idx, pair := range m.Frames {
+			m.Frames[idx][0], m.Frames[idx][1] = m.width.apply(pair[0], pair[1])
+		}
 	}
 }
 
@@ -235,8 +248,9 @@ func (m *StereoMixer) Drain() bool {
 		size = min(size, cap(m.Frames))
 	}
 
-	m.Begin(size, 1)
+	m.Begin(size, m.separation)
 	graph.process(m.Frames, graph.lastGain, true)
+	m.applyWidth()
 	return true
 }
 

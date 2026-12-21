@@ -7,6 +7,7 @@ package loop
 //	|-------------|loopBegin>----------------------end| <= on playthrough 2+, the loop ends and playback continues to end, if !keyOn
 type PingPong struct {
 	Settings
+	IT bool
 }
 
 // Enabled returns true if the loop is enabled
@@ -31,16 +32,29 @@ func (l *PingPong) CalcPos(pos int, length int) (int, bool) {
 	loopLen := l.Length()
 	if loopLen < 0 {
 		return max(pos, length), false
-	} else if loopLen == 0 {
+	} else if loopLen <= 1 {
 		return l.Begin, true
 	}
 
-	dist := pos - l.End
-	loopedPos := dist % loopLen
-	if times := int(dist / loopLen); (times & 1) == 0 {
-		// even loops are reversed
-		return l.End - loopedPos - 1, true
+	return l.reflect(pos, true), true
+}
+
+func (l *PingPong) reflect(pos int, wrapped bool) int {
+	span := l.Length()
+	last := 2*span - 1
+	if l.IT {
+		last--
 	}
-	// odd loops are forward... or normal loop
-	return l.Begin + loopedPos, true
+
+	cycle := last + 1
+	if wrapped && l.IT && span >= 4 {
+		cycle--
+	}
+
+	phase := (pos - l.Begin) % cycle
+	if phase < 0 {
+		phase += cycle
+	}
+
+	return l.Begin + min(phase, last-phase)
 }

@@ -2,11 +2,23 @@ package channel
 
 import (
 	"github.com/gotracker/playback"
+	s3mPanning "github.com/gotracker/playback/format/s3m/panning"
 	s3mVolume "github.com/gotracker/playback/format/s3m/volume"
+	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/song"
 )
 
 type ChannelCommand DataEffect
+
+const (
+	MODRetriggerCommand     = 0x80
+	MODFineSlideCommand     = 0x81
+	MODDeferredTempoCommand = 0x82
+	MODPanCommand           = 0x83
+	MODSurroundCommand      = 0x84
+)
 
 // Factory produces an effect for the provided channel pattern data
 func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playback.Effect {
@@ -19,8 +31,40 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		return nil
 	}
 
-	// Store the last non-zero value
-	_ = mem.LastNonZero(d.Info)
+	mod := mem.Shared != nil && mem.Shared.ModCompatibility
+	if mod {
+		switch d.Command {
+		case MODPanCommand:
+			return modPan(d.Info)
+		case MODSurroundCommand:
+			return modPan(s3mPanning.Surround)
+		case MODDeferredTempoCommand:
+			return modTempo(d.Info)
+		case MODRetriggerCommand:
+			return modRetrigger{interval: int(d.Info & 0xf), note: d.HasNote() && d.Note < 0xfe}
+		case MODFineSlideCommand:
+			if d.Info&15 == 0 {
+				return nil
+			}
+
+			switch d.Info >> 4 {
+			case 1:
+				return FinePortaUp(0xf0 | d.Info&15)
+			case 2:
+				return FinePortaDown(0xf0 | d.Info&15)
+			case 0xa:
+				return FineVolumeSlideUp(d.Info<<4 | 15)
+			case 0xb:
+				return FineVolumeSlideDown(0xf0 | d.Info&15)
+			}
+		}
+	} else if d.Command != 0 {
+		param := mem.LastNonZero(d.Info)
+		switch d.Command + '@' {
+		case 'E', 'F', 'I', 'J', 'Q', 'R', 'S':
+			d.Info = param
+		}
+	}
 
 	switch d.Command + '@' {
 	case '@': // unused
@@ -34,22 +78,24 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 	case 'D': // Volume Slide / Fine Volume Slide
 		return volumeSlideFactory(mem, d.Command, d.Info)
 	case 'E': // Porta Down/Fine Porta Down/Xtra Fine Porta
-		xx := mem.Porta(d.Info)
+		xx := d.Info
 		x := xx >> 4
-		if x == 0x0F {
+		if !mod && x == 0x0F {
 			return FinePortaDown(xx)
-		} else if x == 0x0E {
+		} else if !mod && x == 0x0E {
 			return ExtraFinePortaDown(xx)
 		}
+
 		return PortaDown(d.Info)
 	case 'F': // Porta Up/Fine Porta Up/Extra Fine Porta Down
-		xx := mem.Porta(d.Info)
+		xx := d.Info
 		x := xx >> 4
-		if x == 0x0F {
+		if !mod && x == 0x0F {
 			return FinePortaUp(xx)
-		} else if x == 0x0E {
+		} else if !mod && x == 0x0E {
 			return ExtraFinePortaUp(xx)
 		}
+
 		return PortaUp(d.Info)
 	case 'G': // Porta to note
 		return PortaToNote(d.Info)
@@ -68,6 +114,10 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 	case 'N': // unused
 		return nil
 	case 'O': // Sample Offset
+		if d.Info == 0 && mem.Shared != nil && mem.Shared.IgnoreOffsetRecall {
+			return nil
+		}
+
 		return SampleOffset(d.Info)
 	case 'P': // unused
 		return nil
@@ -85,12 +135,12 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		return SetGlobalVolume(d.Info)
 	default:
 	}
+
 	return UnhandledCommand{Command: d.Command, Info: d.Info}
 }
 
 func specialEffect(mem *Memory, data Data) playback.Effect {
-	var cmd = mem.LastNonZero(data.Info)
-	switch cmd >> 4 {
+	switch data.Info >> 4 {
 	case 0x0: // Set Filter on/off
 		return EnableFilter(data.Info)
 	//case 0x1: // Set Glissando on/off
@@ -127,27 +177,46 @@ func specialEffect(mem *Memory, data Data) playback.Effect {
 	return UnhandledCommand{Command: data.Command, Info: data.Info}
 }
 
-func volumeSlideFactory(mem *Memory, cd uint8, ce DataEffect) playback.Effect {
-	xy := mem.LastNonZero(ce)
-	x := DataEffect(xy >> 4)
-	y := DataEffect(xy & 0x0F)
-	switch {
-	case x == 0:
-		return VolumeSlideDown(xy)
-	case y == 0:
-		return VolumeSlideUp(xy)
-	case x == 0x0f:
-		return FineVolumeSlideDown(xy)
-	case y == 0x0f:
-		return FineVolumeSlideUp(xy)
+type continuedSlide struct{ playback.Effect }
+
+func (e continuedSlide) String() string { return e.TraceData() }
+
+func (e continuedSlide) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
+	if tick == 0 {
+		return nil
 	}
-	// There is a chance that a volume slide command is set with an invalid
-	// value or is 00, in which case the memory might have the invalid value,
-	// so we need to handle it by deferring to using a straight volume slide
-	// down instead of panicking with an unhandled command, which mimics what
-	// ScreamTracker 3.xx does.
-	return VolumeSlideDown(xy)
-	//return UnhandledCommand{Command: cd, Info: xy}
+
+	return m.DoInstructionTick(ch, e.Effect)
+}
+
+func volumeSlideFactory(mem *Memory, cd uint8, ce DataEffect) playback.Effect {
+	if mem.Shared != nil && mem.Shared.ModCompatibility {
+		if ce&0xf0 != 0 {
+			return VolumeSlideUp(ce)
+		}
+
+		return VolumeSlideDown(ce)
+	}
+
+	xy := mem.LastNonZero(ce)
+	x, y := xy>>4, xy&0x0f
+	var slide playback.Effect
+	switch {
+	case y == 15 && x != 0:
+		slide = FineVolumeSlideUp(xy)
+	case x == 15 && y != 0:
+		slide = FineVolumeSlideDown(xy)
+	case y == 0:
+		slide = VolumeSlideUp(xy)
+	default:
+		slide = VolumeSlideDown(xy)
+	}
+
+	if mem.Shared != nil && mem.Shared.ST3 && (cd == 'K'-'@' || cd == 'L'-'@') {
+		return continuedSlide{slide}
+	}
+
+	return slide
 }
 
 func soundControlEffect(data Data) playback.Effect {

@@ -25,7 +25,12 @@ func (e SampleOffset) RowStart(ch index.Channel, m machine.Machine[period.Amiga,
 	}
 
 	xx := mem.SampleOffset(DataEffect(e))
-	return m.SetChannelPos(ch, sampling.Pos{Pos: int(xx) * 0x100})
+	start := mem.applyOffset(int(xx) * 0x100)
+	if !mem.offsetNote {
+		return nil
+	}
+
+	return m.SetChannelPos(ch, sampling.Pos{Pos: start})
 }
 
 func (e SampleOffset) TraceData() string {

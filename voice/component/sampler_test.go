@@ -319,11 +319,429 @@ func TestScalarPreservesSampleCursor(t *testing.T) {
 	}
 }
 
+func TestFixedLoopPhase(t *testing.T) {
+	raw := []byte{0, 0, 16, 32, 64, 96, 112, 0}
+	active := &loop.Normal{Settings: loop.Settings{Begin: 2, End: 6}}
+	current := makePCMSampler(pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned), active, nil)
+	current.unkeyed.mixVol = 1
+	step := sampling.NewIncrement(44100.0 / 48000)
+	const increment = (int64(44100) << 32) / 48000
+	rawPos := 6<<32 - increment
+	pos := sampling.Pos{Pos: 5}
+	pos.SetPhase(uint32(rawPos))
+	var lane [509]volume.Volume
+	sizes := [...]int{1, 127, 509, 256, 3}
+	remaining := 60 * 48000
+	for block := 0; remaining > 0; block++ {
+		size := min(remaining, sizes[block%len(sizes)])
+		next := current.RenderFixed(pos, step, [4][]volume.Volume{lane[:size]})
+		for idx, sample := range lane[:size] {
+			if block == 1 && idx == 0 && sample != 0.125 {
+				t.Fatalf("exact wrap hit %v instead of the loop start",
+					sample)
+			}
+
+			if pos.Pos != int(rawPos>>32) || pos.Phase() != uint32(rawPos) || int(pos.Frac*1024) != int(uint32(rawPos)>>22) {
+				t.Fatalf("block %d frame %d: %v, want %d:%08x",
+					block,
+					idx,
+					pos,
+					rawPos>>32,
+					uint32(rawPos))
+			}
+
+			if idx == 0 || idx == size-1 {
+				if want := current.GetSample(pos).Get(0); sample != want {
+					t.Fatalf("block %d frame %d: %v, scalar %v",
+						block,
+						idx,
+						sample,
+						want)
+				}
+			}
+
+			rawPos += increment
+			pos.Advance(step)
+		}
+
+		if pos != next {
+			t.Fatalf("block %d cursor %v vs %v",
+				block,
+				pos,
+				next)
+		}
+
+		remaining -= size
+	}
+}
+
+func TestLoopLookahead(t *testing.T) {
+	for _, span := range []int{4, 16, 17, 42} {
+		raw := make([]byte, span+10)
+		raw[3] = 96
+		active := &loop.Normal{Settings: loop.Settings{Begin: 4, End: 4 + span}}
+		current := makePCMSampler(pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned), active, nil)
+		current.settings.CubicInterpolation = true
+		current.unkeyed.mixVol = 1
+		pos := sampling.Pos{Pos: 4, Frac: 0.5}
+		for _, count := range []int{1, 2, span - 3, 5, 1, 38} {
+			block := make([]volume.Volume, count)
+			next := current.RenderMono(block, pos, 1)
+			for _, value := range block {
+				var want volume.Volume
+				if span > 16 && pos.Pos == 4 {
+					want = -0.75 / 16
+				}
+
+				if scalar := current.GetSample(pos).Get(0); scalar != want || value != want {
+					t.Fatalf("span %d at %v scalar %v block %v want %v",
+						span,
+						pos,
+						scalar,
+						value,
+						want)
+				}
+
+				for delta := -3; delta <= 4; delta++ {
+					frame := 4 + (pos.Pos-4+delta+span)%span
+					if pos.Pos < 4+span-16 {
+						frame = pos.Pos + delta
+					}
+
+					if got := loop.Tap(active, pos.Pos, delta, len(raw)); got != frame {
+						t.Fatalf("span %d at %v delta %d got %d want %d",
+							span,
+							pos,
+							delta,
+							got,
+							frame)
+					}
+				}
+
+				pos.Add(1)
+			}
+
+			if next != pos {
+				t.Fatalf("block cursor %v, want %v",
+					next,
+					pos)
+			}
+		}
+	}
+}
+
+func TestOneFrameLoopLookahead(t *testing.T) {
+	raw := []byte{0, 0, 16, 32, 64, 96}
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	pos := sampling.Pos{Pos: 3, Frac: 0.5}
+	want := catmullRom(0.125, 0.25, 0.5, 0.5, pos.Frac)
+	for _, mode := range []loop.Mode{loop.ModeNormal, loop.ModePingPong, loop.ModeITPingPong} {
+		active := loop.NewLoop(mode, loop.Settings{Begin: 4, End: 5})
+		for index, frame := range []int{2, 3, 4, 4} {
+			if got := loop.Tap(active, pos.Pos, index-1, len(raw)); got != frame {
+				t.Errorf("mode %v tap %d: got frame %d, want %d",
+					mode,
+					index-1,
+					got,
+					frame)
+			}
+		}
+
+		current := makePCMSampler(sample, active, nil)
+		current.settings.CubicInterpolation = true
+		current.unkeyed.mixVol = 1
+		var block [1]volume.Volume
+		current.RenderMono(block[:], pos, 1)
+		if scalar := current.GetSample(pos).Get(0); scalar != want || block[0] != want {
+			t.Errorf("mode %v scalar %v block %v, want %v",
+				mode,
+				scalar,
+				block[0],
+				want)
+		}
+	}
+}
+
+func TestPingPongPadding(t *testing.T) {
+	raw := []byte{0, 0, 0, 0, 96, 0, 0, 32, 64, 0, 0, 80, 48, 0, 0, 16}
+	resident := pcm.NewSample(raw, 8, 2, pcm.SampleDataFormat8BitSigned)
+	reader := pcm.NewFrameReader(resident)
+	stream, err := pcm.NewStream(8, 2, pcm.StreamConfig{PageFrames: 4}, func(_ context.Context, first int, dst []volume.Matrix) error {
+		for idx := range dst {
+			value, err := reader.ReadFrame(first + idx)
+			if err != nil {
+				return err
+			}
+			dst[idx] = value
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	for _, page := range []int{0, 4} {
+		if err := stream.Prime(t.Context(), page); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, it := range []bool{false, true} {
+		bounce := &loop.PingPong{Settings: loop.Settings{Begin: 2, End: 6}, IT: it}
+		ordinary := &loop.Normal{Settings: loop.Settings{Begin: 3, End: 8}}
+		high := []int{4, 5, 5, 4}
+		lowFrame := 9
+		beforeLow := []int{4, 3, 2, 2}
+		atLow := []int{3, 2, 2, 3}
+		if it {
+			high = []int{4, 5, 4, 3}
+			lowFrame = 8
+			beforeLow = []int{4, 3, 2, 3}
+			atLow = []int{3, 2, 3, 4}
+		}
+
+		for _, sample := range []pcm.Sample{resident, stream} {
+			current := makePCMSampler(sample, ordinary, bounce)
+			current.settings.CubicInterpolation = true
+			current.unkeyed.mixVol = 1
+			for _, test := range []struct {
+				frame int
+				taps  []int
+				off   bool
+			}{
+				{2, []int{2, 2, 3, 4}, false},
+				{5, high, false},
+				{lowFrame - 1, beforeLow, false},
+				{lowFrame, atLow, false},
+				{5, []int{4, 5, 6, 7}, true},
+				{7, []int{6, 7, 3, 4}, true},
+			} {
+				if test.off {
+					current.Release()
+				}
+
+				const fraction = 0.25
+				positions := []sampling.Pos{{Pos: test.frame, Frac: fraction}}
+				if !test.off && test.frame >= bounce.End {
+					current.SetPos(sampling.Pos{Pos: bounce.Begin})
+					live := current.GetPos()
+					live.Add(float32(test.frame-bounce.Begin) + fraction)
+					positions = append(positions, live)
+				}
+
+				for _, pos := range positions {
+					got := current.GetSample(pos)
+					var lanes [2][1]volume.Volume
+					if current.BlockChannels() == 2 {
+						current.RenderStereo(lanes[0][:], lanes[1][:], pos, 0.5)
+					}
+
+					for lane := range 2 {
+						at := func(idx int) volume.Volume { return volume.Volume(raw[2*test.taps[idx]+lane]) / 128 }
+						want := catmullRom(at(0), at(1), at(2), at(3), fraction)
+						if got.Get(lane) != want || current.BlockChannels() == 2 && lanes[lane][0] != want {
+							t.Errorf("%T IT %t %v at %+v lane %d scalar %v block %v want %v",
+								sample, it, test, pos, lane, got.Get(lane), lanes[lane][0], want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestWrappedCubicCursor(t *testing.T) {
+	raw := make([]byte, 21)
+	for frame := range raw {
+		raw[frame] = byte(37 * frame)
+	}
+
+	asset := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	for _, mode := range []loop.Mode{loop.ModePingPong, loop.ModeITPingPong} {
+		for _, span := range []int{2, 3, 4, 17} {
+			active := loop.NewLoop(mode, loop.Settings{Begin: 2, End: 2 + span})
+			current := makePCMSampler(asset, active, nil)
+			current.settings.CubicInterpolation = true
+			current.unkeyed.mixVol = 1
+			elapsed := sampling.Pos{Pos: 2, Frac: 0.25}
+			current.SetPos(elapsed)
+			for _, count := range []int{1, 3, 7, 16, 41, 9} {
+				live := current.GetPos()
+				block := make([]volume.Volume, count)
+				next := current.RenderMono(block, live, 1)
+				for _, value := range block {
+					want := current.GetSample(elapsed).Get(0)
+					if got := current.GetSample(live).Get(0); got != want || value != want {
+						t.Fatalf("mode %d span %d elapsed %v live %v: scalar %v block %v want %v",
+							mode,
+							span,
+							elapsed,
+							live,
+							got,
+							value,
+							want)
+					}
+
+					live.Add(1)
+					elapsed.Add(1)
+				}
+
+				if next != live {
+					t.Fatalf("mode %d span %d: cursor %v, want %v",
+						mode,
+						span,
+						next,
+						live)
+				}
+
+				current.SetPos(next)
+			}
+		}
+	}
+}
+
+func TestLivePingPongCursor(t *testing.T) {
+	raw := []byte{0, 1, 2, 3, 4, 5, 6, 7}
+	asset := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	for _, test := range []struct {
+		mode loop.Mode
+		want []volume.Volume
+	}{
+		{loop.ModeITPingPong, []volume.Volume{2, 3.25, 4.5, 4.25, 3, 2.25, 3.5, 4.75, 4, 2.75, 2.5, 3.75}},
+		{loop.ModePingPong, []volume.Volume{2, 3.25, 4.5, 5, 4, 2.75, 2, 2.75, 4, 5, 4.5, 3.25}},
+	} {
+		active := loop.NewLoop(test.mode, loop.Settings{Begin: 2, End: 6})
+		for _, size := range []int{1, 3, 5, 12} {
+			current := makePCMSampler(asset, nil, active)
+			current.unkeyed.mixVol = 128
+			current.SetPos(sampling.Pos{Pos: 2})
+			for first := 0; first < len(test.want); first += size {
+				pos := current.GetPos()
+				block := make([]volume.Volume, min(size, len(test.want)-first))
+				next := current.RenderMono(block, pos, 1.25)
+				for idx, value := range block {
+					want := test.want[first+idx]
+					if scalar := current.GetSample(pos).Get(0); scalar != want || value != want {
+						t.Fatalf("mode %d size %d frame %d got %v %v want %v",
+							test.mode,
+							size,
+							first+idx,
+							value,
+							scalar,
+							want)
+					}
+
+					pos.Add(1.25)
+				}
+				if next != pos {
+					t.Fatalf("cursor %v, want %v",
+						next,
+						pos)
+				}
+
+				current.SetPos(next)
+			}
+
+			current.Release()
+			start := current.GetPos()
+			next := start
+			next.Add(1)
+			if next.Pos != start.Pos+1 || next.Frac != start.Frac {
+				t.Fatalf("release kept sustain direction: %v to %v",
+					start,
+					next)
+			}
+		}
+	}
+}
+
+func TestPingPongReleaseAtTurn(t *testing.T) {
+	raw := []byte{0, 1, 2, 3, 4, 5, 6, 7}
+	asset := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	for _, test := range []struct {
+		mode loop.Mode
+		want sampling.Pos
+	}{
+		{loop.ModeITPingPong, sampling.Pos{Pos: 4, Frac: 0.25}},
+		{loop.ModePingPong, sampling.Pos{Pos: 5}},
+	} {
+		sustain := loop.NewLoop(test.mode, loop.Settings{Begin: 2, End: 6})
+		current := makePCMSampler(asset, nil, sustain)
+		current.unkeyed.mixVol = 128
+		current.SetPos(sampling.Pos{Pos: 2})
+		pos := current.GetPos()
+		for range 3 {
+			pos.Add(1.25)
+		}
+
+		current.SetPos(pos)
+		held := current.GetSample(pos)
+		current.Release()
+		released := current.GetPos()
+		if got := current.GetSample(released); released != test.want || got != held {
+			t.Errorf("mode %v: release at %v gave %v, want %v at %v",
+				test.mode,
+				released,
+				got,
+				held,
+				test.want)
+		}
+	}
+}
+
+func TestITPingPongPlayback(t *testing.T) {
+	data := []byte{0, 1, 2, 3, 4, 5, 6, 7}
+	sample := pcm.NewSample(data, len(data), 1, pcm.SampleDataFormat8BitSigned)
+	loopIT := loop.NewLoop(loop.ModeITPingPong, loop.Settings{Begin: 2, End: 6})
+	for _, sustain := range []bool{false, true} {
+		whole, held := loopIT, loop.Loop(&loop.Disabled{})
+		if sustain {
+			whole, held = held, whole
+		}
+
+		sampler := makePCMSampler(sample, whole, held)
+		if !sampler.SupportsMono() {
+			t.Fatal("IT ping-pong loop was not eligible for block rendering")
+		}
+
+		sampler.unkeyed.mixVol = 128
+		want := []volume.Volume{4, 4.5, 5, 4.5, 4, 3.5, 3, 2.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 4.5, 4, 3.5, 3}
+		got := make([]volume.Volume, len(want))
+		pos := sampling.Pos{Pos: 4}
+		next := sampler.RenderMono(got[:5], pos, 0.5)
+		next = sampler.RenderMono(got[5:], next, 0.5)
+		for frame, value := range want {
+			if scalar := sampler.GetSample(pos).Get(0); scalar != value || got[frame] != value {
+				t.Fatalf("sustain=%v at %v: scalar %v, block %v, want %v",
+					sustain,
+					pos,
+					scalar,
+					got[frame],
+					value)
+			}
+
+			pos.Add(0.5)
+		}
+
+		sampler.SetPos(next)
+		sampler.Release()
+		sampler.RenderMono(got[:3], sampler.GetPos(), 0.5)
+		if got[0] != 2.5 || sustain && (got[1] != 3 || got[2] != 3.5) || !sustain && (got[1] != 2 || got[2] != 2.5) {
+			t.Fatalf("sustain=%v after release at %v: %v",
+				sustain,
+				sampler.GetPos(),
+				got[:3])
+		}
+	}
+}
+
 func TestPCMBlocksMatchScalar(t *testing.T) {
 	data := make([]byte, 64)
 	for idx := range data {
 		data[idx] = byte(71*idx + idx/5)
 	}
+
 	for _, format := range []pcm.SampleDataFormat{
 		pcm.SampleDataFormat8BitSigned,
 		pcm.SampleDataFormat8BitUnsigned,
@@ -338,7 +756,7 @@ func TestPCMBlocksMatchScalar(t *testing.T) {
 			}
 
 			for _, sample := range []pcm.Sample{raw, native} {
-				for _, mode := range []loop.Mode{loop.ModeDisabled, loop.ModeNormal, loop.ModeLegacy, loop.ModePingPong} {
+				for _, mode := range []loop.Mode{loop.ModeDisabled, loop.ModeNormal, loop.ModeLegacy, loop.ModePingPong, loop.ModeITPingPong} {
 					for _, step := range []float32{0, 0.185, 1, 1.123, 19.75} {
 						checkBlockCursor(t, sample, mode, step, false)
 						checkBlockCursor(t, sample, mode, step, true)
@@ -505,23 +923,94 @@ func TestSamplerLerpsBetweenSamples(t *testing.T) {
 	}
 }
 
-func TestSamplerFadeoutPastEndWithoutLoop(t *testing.T) {
-	data := []volume.Matrix{
-		{StaticMatrix: volume.StaticMatrix{0.5}, Channels: 1},
-		{StaticMatrix: volume.StaticMatrix{0.25}, Channels: 1},
+func TestSamplerReverseFraction(t *testing.T) {
+	sample := pcm.NewSample([]byte{10, 20, 42, 72, 96, 12}, 6, 1, pcm.SampleDataFormat8BitSigned)
+	current := makePCMSampler(sample, nil, nil)
+	for _, cubic := range []bool{false, true} {
+		current.settings.CubicInterpolation = cubic
+		pos := sampling.Pos{Pos: 4}
+		for _, step := range []float32{-0.25, 0.25, -0.25, 0.25} {
+			var dst [18]volume.Volume
+			next := current.RenderMono(dst[:], pos, step)
+			for idx, got := range dst {
+				if idx == 1 && step < 0 && pos != (sampling.Pos{Pos: 3, Frac: 0.75}) {
+					t.Fatal("wrong reverse phase", pos)
+				}
+
+				if want := current.GetSample(pos).Get(0); got != want || pos.Frac < 0 || pos.Frac >= 1 {
+					t.Fatalf("step %v position %v got %v want %v",
+						step,
+						pos,
+						got,
+						want)
+				}
+
+				pos.Add(step)
+			}
+
+			if next != pos {
+				t.Fatalf("block cursor %v scalar %v",
+					next,
+					pos)
+			}
+		}
 	}
-	samp := pcm.NewSampleNative(data, len(data), 1)
+}
 
-	var s Sampler[types.Period, testVolume, testVolume]
-	s.Setup(SamplerSettings[types.Period, testVolume, testVolume]{
-		Sample:        samp,
-		DefaultVolume: testVolume(1),
-		MixVolume:     testVolume(1),
+func TestSamplerEndpoint(t *testing.T) {
+	flat := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{0.5, -0.25}}
+	stream, err := pcm.NewStream(5, 2, pcm.StreamConfig{PageFrames: 4}, func(_ context.Context, first int, dst []volume.Matrix) error {
+		for idx := range dst {
+			dst[idx] = flat
+		}
+
+		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	got := s.GetSample(sampling.Pos{Pos: 3})
-	want := volume.Matrix{StaticMatrix: volume.StaticMatrix{0.125}, Channels: 1}
-	if got.Channels != want.Channels || !almostEqualVol(got.StaticMatrix[0], want.StaticMatrix[0], 1e-6) {
-		t.Fatalf("unexpected fadeout result: got %+v want %+v", got, want)
+	defer stream.Close()
+	for _, page := range []int{0, 4} {
+		if err := stream.Prime(t.Context(), page); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, sample := range []pcm.Sample{
+		pcm.NewSample([]byte{64, 224}, 1, 2, pcm.SampleDataFormat8BitSigned),
+		pcm.NewSample([]byte{64, 224, 64, 224}, 2, 2, pcm.SampleDataFormat8BitSigned),
+		stream,
+	} {
+		current := makePCMSampler(sample, nil, nil)
+		for _, cubic := range []bool{false, true} {
+			current.settings.CubicInterpolation = cubic
+			pos := sampling.Pos{Pos: sample.Length() - 1, Frac: 0.5}
+			var left, right [4]volume.Volume
+			if current.BlockChannels() == 2 {
+				current.RenderStereo(left[:], right[:], pos, 0.5)
+			}
+
+			for frame := range left {
+				want := volume.Matrix{Channels: 2}
+				if frame == 0 {
+					want = flat.Apply(0.713)
+				}
+
+				if got := current.GetSample(pos); got != want || current.BlockChannels() == 2 && (left[frame] != want.Get(0) || right[frame] != want.Get(1)) {
+					t.Fatalf("%T length=%d cubic=%t pos=%v got %v block=%v/%v want %v",
+						sample,
+						sample.Length(),
+						cubic,
+						pos,
+						got,
+						left,
+						right,
+						want)
+				}
+
+				pos.Add(0.5)
+			}
+		}
 	}
 }

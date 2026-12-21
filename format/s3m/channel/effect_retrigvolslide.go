@@ -6,7 +6,7 @@ import (
 	s3mPanning "github.com/gotracker/playback/format/s3m/panning"
 	s3mVolume "github.com/gotracker/playback/format/s3m/volume"
 	"github.com/gotracker/playback/index"
-	"github.com/gotracker/playback/note"
+	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
 )
@@ -19,55 +19,49 @@ func (e RetrigVolumeSlide) String() string {
 }
 
 func (e RetrigVolumeSlide) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
-	x := DataEffect(e) >> 4   // vol slide instruction
-	y := DataEffect(e) & 0x0F // number of ticks between retriggers
-
-	if (tick % int(y+1)) != 0 {
-		return nil
-	}
-
-	if err := m.SetChannelNoteAction(ch, note.ActionRetrigger, tick); err != nil {
+	mem, err := machine.GetChannelMemory[*Memory](m, ch)
+	if err != nil {
 		return err
 	}
 
-	switch x {
-	case 0: // nothing
-		fallthrough
-	default:
-
-	case 1: // -1
-		return m.SlideChannelVolume(ch, 1, -1)
-	case 2: // -2
-		return m.SlideChannelVolume(ch, 1, -2)
-	case 3: // -4
-		return m.SlideChannelVolume(ch, 1, -4)
-	case 4: // -8
-		return m.SlideChannelVolume(ch, 1, -8)
-	case 5: // -16
-		return m.SlideChannelVolume(ch, 1, -16)
-	case 6: // * 2/3
-		return m.SlideChannelVolume(ch, 2.0/3.0, 0)
-	case 7: // * 1/2
-		return m.SlideChannelVolume(ch, 1.0/2.0, 0)
-	case 8: // ?
-	case 9: // +1
-		return m.SlideChannelVolume(ch, 1, 1)
-	case 10: // +2
-		return m.SlideChannelVolume(ch, 1, 2)
-	case 11: // +4
-		return m.SlideChannelVolume(ch, 1, 4)
-	case 12: // +8
-		return m.SlideChannelVolume(ch, 1, 8)
-	case 13: // +16
-		return m.SlideChannelVolume(ch, 1, 16)
-	case 14: // * 3/2
-		return m.SlideChannelVolume(ch, 3.0/2.0, 0)
-	case 15: // * 2
-		return m.SlideChannelVolume(ch, 2, 0)
+	count := mem.retrigCount
+	mem.retrigCount++
+	if count == 0 || count%max(1, uint8(e&0xf)) != 0 {
+		return nil
 	}
-	return nil
+
+	mem.retrigCount = 1
+	attack := false
+	if mem.Shared != nil && mem.Shared.OPLRealRetrig {
+		inst, err := m.GetChannelInstrument(ch)
+		if err != nil {
+			return err
+		}
+
+		if inst != nil {
+			_, attack = inst.Inst.(*instrument.OPL2)
+		}
+	}
+
+	return m.DoChannelRetrigger(ch, uint8(e>>4), attack)
 }
 
 func (e RetrigVolumeSlide) TraceData() string {
 	return e.String()
+}
+
+type modRetrigger struct {
+	interval int
+	note     bool
+}
+
+func (e modRetrigger) String() string    { return fmt.Sprintf("E9%X", e.interval) }
+func (e modRetrigger) TraceData() string { return e.String() }
+
+func (e modRetrigger) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
+	if e.interval == 0 || tick == 0 && e.note || tick%e.interval != 0 {
+		return nil
+	}
+
+	return m.DoChannelRetrigger(ch, 0, false)
 }

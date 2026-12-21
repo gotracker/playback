@@ -82,3 +82,44 @@ func (c AmigaConverter) AddDelta(p Amiga, delta Delta) (Amiga, error) {
 func (c AmigaConverter) clamp(p Amiga) Amiga {
 	return min(max(p, c.MinPeriod), c.MaxPeriod)
 }
+
+type TunedAmigaConverter struct {
+	AmigaConverter
+	ReferenceOctave uint
+}
+
+var tunedPeriods = [...]uint64{1712, 1616, 1524, 1440, 1356, 1280, 1208, 1140, 1076, 1016, 960, 907}
+
+func (c TunedAmigaConverter) GetPeriod(key note.Note) Amiga {
+	return c.GetPeriodAtRate(key, c.System.GetCommonRate())
+}
+
+func (c TunedAmigaConverter) GetPeriodAtRate(key note.Note, rate frequency.Frequency) Amiga {
+	normal, ok := key.(note.Normal)
+	if !ok {
+		return 0
+	}
+
+	if rate < 1 {
+		rate = c.System.GetCommonRate()
+	}
+
+	semi := note.Semitone(normal)
+	divisor := uint64(rate) << semi.Octave()
+	pitch := uint64(c.System.GetCommonRate()) * (tunedPeriods[semi.Key()] << c.ReferenceOctave) / divisor
+	return Amiga(max(uint64(c.MinPeriod), min(pitch, uint64(c.MaxPeriod))))
+}
+
+func (c TunedAmigaConverter) GetFrequency(pitch Amiga) frequency.Frequency {
+	if pitch.IsInvalid() {
+		return 0
+	}
+
+	const unitsPerHz = 16
+	clock := uint64(c.System.GetCommonRate()) * tunedPeriods[0]
+	return frequency.Frequency(clock*unitsPerHz/uint64(pitch)) / unitsPerHz
+}
+
+func (c TunedAmigaConverter) GetSamplerAdd(pitch Amiga, _ frequency.Frequency, outputRate frequency.Frequency) float64 {
+	return float64(c.GetFrequency(pitch) / outputRate)
+}

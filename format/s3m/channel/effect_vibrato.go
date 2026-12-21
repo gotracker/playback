@@ -18,17 +18,27 @@ func (e Vibrato) String() string {
 }
 
 func (e Vibrato) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int) error {
+	return vibratoTick(ch, m, tick, DataEffect(e), false)
+}
+
+func vibratoTick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], tick int, param DataEffect, fine bool) error {
 	mem, err := machine.GetChannelMemory[*Memory](m, ch)
 	if err != nil {
 		return err
 	}
-	x, y := mem.Vibrato(DataEffect(e))
-	// NOTE: JBC - S3M does not update on tick 0, but MOD does.
-	if tick != 0 || mem.Shared.ModCompatibility {
-		return withOscillatorDo(ch, m, int(x), float32(y)*4, machine.OscillatorVibrato, func(value float32) error {
-			return m.SetChannelPeriodDelta(ch, period.Delta(value))
+
+	rate, depth := mem.vibratoParams(param, fine)
+	if speed, apply := mem.oscillatorTick(tick, rate); apply {
+		return withOscillatorDo(ch, m, speed, 127, machine.OscillatorVibrato, func(value float32) error {
+			delta := -int(value) * depth / 64
+			if mem.FT2Waveforms() {
+				delta /= 2
+			}
+
+			return m.SetChannelPeriodDelta(ch, period.Delta(delta))
 		})
 	}
+
 	return nil
 }
 

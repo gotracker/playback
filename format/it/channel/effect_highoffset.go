@@ -22,7 +22,8 @@ func (e HighOffset[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPerio
 	if err != nil {
 		return err
 	}
-	mem.HighOffset = int(e) * 0x10000
+
+	mem.HighOffset = int(e&0x0f) << 16
 	return nil
 }
 

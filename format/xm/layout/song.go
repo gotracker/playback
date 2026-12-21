@@ -43,10 +43,18 @@ func (s Song[TPeriod]) GetInstrument(instID int, st note.Semitone) (instrument.I
 
 	i := idx
 	if inm, ok := s.InstrumentNoteMap[uint8(idx)]; ok {
+		if int(st) >= len(inm) {
+			return nil, st
+		}
+
 		i = inm[st]
+	} else if idx >= 0 && idx < len(s.Instruments) {
+		if number := s.Instruments[idx].InstrumentNumber(); number != 0 && number != instID {
+			return nil, st
+		}
 	}
 
-	if i < 0 || i >= len(s.Instruments) {
+	if i < 0 || i >= len(s.Instruments) || s.Instruments[i] == nil {
 		return nil, st
 	}
 

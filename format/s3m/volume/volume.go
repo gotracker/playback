@@ -30,8 +30,9 @@ const volCoeff = volume.Volume(1) / volume.Volume(MaxVolume)
 
 func (v Volume) ToVolume() volume.Volume {
 	if v != Volume(s3mfile.EmptyVolume) {
-		return volume.Volume(min(v, 0x3f)) * volCoeff
+		return volume.Volume(min(v, MaxVolume)) * volCoeff
 	}
+
 	return volume.VolumeUseInstVol
 }
 
@@ -61,18 +62,7 @@ func (v Volume) AddDelta(d types.VolumeDelta) Volume {
 
 // VolumeFromS3M converts an S3M volume to a player volume
 func VolumeFromS3M(vol Volume) volume.Volume {
-	var v volume.Volume
-	switch {
-	case vol == Volume(s3mfile.EmptyVolume):
-		v = volume.VolumeUseInstVol
-	case vol >= 63:
-		v = volume.Volume(63.0) / volume.Volume(MaxVolume)
-	case vol < 63:
-		v = volume.Volume(vol) / volume.Volume(MaxVolume)
-	default:
-		v = 0.0
-	}
-	return v
+	return vol.ToVolume()
 }
 
 // VolumeToS3M converts a player volume to an S3M volume

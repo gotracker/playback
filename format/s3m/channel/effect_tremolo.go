@@ -23,13 +23,28 @@ func (e Tremolo) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolum
 	if err != nil {
 		return err
 	}
+
 	x, y := mem.Tremolo(DataEffect(e))
-	// NOTE: JBC - S3M does not update on tick 0, but MOD does.
-	if tick != 0 || mem.Shared.ModCompatibility {
-		return withOscillatorDo(ch, m, int(x), float32(y)*4, machine.OscillatorTremolo, func(value float32) error {
-			return m.SetChannelVolumeDelta(ch, types.VolumeDelta(value))
+	if speed, apply := mem.oscillatorTick(tick, x); apply {
+		return withOscillatorDo(ch, m, speed, 127, machine.OscillatorTremolo, func(value float32) error {
+			base, err := m.GetChannelVolume(ch)
+			if err != nil {
+				return err
+			}
+
+			if base == 0 {
+				return m.SetChannelVolumeDelta(ch, 0)
+			}
+
+			divisor := 64
+			if mem.FT2Waveforms() {
+				divisor = 32
+			}
+
+			return m.SetChannelVolumeDelta(ch, types.VolumeDelta(int(value)*int(y)*4/divisor)/4)
 		})
 	}
+
 	return nil
 }
 

@@ -70,6 +70,39 @@ func TestPingPongLoopBounces(t *testing.T) {
 	}
 }
 
+func TestWrappedPingPongTaps(t *testing.T) {
+	for _, test := range []struct {
+		it         bool
+		end, frame int
+		want       [4]int
+	}{
+		{true, 3, 3, [4]int{2, 2, 2, 2}},
+		{true, 4, 4, [4]int{3, 2, 2, 3}},
+		{true, 5, 6, [4]int{3, 2, 2, 3}},
+		{true, 6, 8, [4]int{3, 2, 3, 4}},
+		{true, 6, 11, [4]int{4, 5, 4, 3}},
+		{true, 19, 34, [4]int{3, 2, 3, 4}},
+		{false, 6, 9, [4]int{3, 2, 2, 3}},
+		{false, 19, 35, [4]int{3, 2, 2, 3}},
+	} {
+		active := &PingPong{Settings: Settings{Begin: 2, End: test.end}, IT: test.it}
+		for index, want := range test.want {
+			delta := index - 1
+			pos, _ := active.CalcPos(test.frame+delta, 24)
+			if got := Tap(active, test.frame, delta, 24); got != want || pos != want {
+				t.Errorf("IT=%t end=%d frame=%d delta=%d: tap %d, position %d, want %d",
+					test.it,
+					test.end,
+					test.frame,
+					delta,
+					got,
+					pos,
+					want)
+			}
+		}
+	}
+}
+
 func TestLegacyLoopAfterEnd(t *testing.T) {
 	l := &Legacy{Settings: Settings{Begin: 2, End: 5}}
 	if pos, looped := l.CalcPos(9, 8); pos != 3 || !looped {

@@ -4,3 +4,9 @@ package period
 type Period interface {
 	IsInvalid() bool
 }
+
+type Hertz uint32
+
+func (pitch Hertz) IsInvalid() bool {
+	return pitch == 0
+}

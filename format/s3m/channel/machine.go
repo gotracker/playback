@@ -8,8 +8,16 @@ import (
 	"github.com/gotracker/playback/player/machine"
 )
 
+func (m *Memory) oscillatorTick(tick int, speed DataEffect) (int, bool) {
+	if tick == 0 {
+		return 0, !m.IsProTracker()
+	}
+
+	return int(speed), true
+}
+
 func withOscillatorDo(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], speed int, depth float32, osc machine.Oscillator, fn func(value float32) error) error {
-	value, err := m.GetNextChannelWavetableValue(ch, speed, depth, machine.OscillatorVibrato)
+	value, err := m.GetNextChannelWavetableValue(ch, speed, depth, osc)
 	if err != nil {
 		return err
 	}
@@ -28,24 +36,4 @@ func doArpeggio(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volu
 	case 2:
 		return m.DoChannelArpeggio(ch, arpSemitoneBDelta)
 	}
-}
-
-func doTremor(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], onTicks int, offTicks int) error {
-	mem, err := machine.GetChannelMemory[*Memory](m, ch)
-	if err != nil {
-		return err
-	}
-
-	tremor := mem.TremorMem()
-	if tremor.IsActive() {
-		if tremor.Advance() >= onTicks {
-			tremor.ToggleAndReset()
-		}
-	} else {
-		if tremor.Advance() >= offTicks {
-			tremor.ToggleAndReset()
-		}
-	}
-
-	return m.SetChannelVolumeActive(ch, tremor.IsActive())
 }

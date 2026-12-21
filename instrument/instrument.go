@@ -46,6 +46,7 @@ type StaticValues[TPeriod types.Period, TMixingVolume, TVolume types.Volume, TPa
 	Finetune           note.Finetune
 	VoiceFilter        filter.Info
 	PluginFilter       filter.Info
+	PluginSlot         uint32
 }
 
 // Instrument is the mildly-decoded instrument/sample header

@@ -1,15 +1,135 @@
 package sampling
 
+type Increment int64
+
+const unit = 1 << 32
+
+func NewIncrement(ratio float64) Increment {
+	return Increment(ratio * unit)
+}
+
+func (step Increment) Ratio() float64 {
+	return float64(step) / unit
+}
+
 // Pos stores the integer and fractional portions of a position within a sample
 type Pos struct {
-	Pos  int
-	Frac float32
+	Pos       int
+	Frac      float32
+	low       uint8
+	turnStart int
+	turnEnd   int
+	itTurn    bool
+	reverse   bool
+	wrapped   bool
+	lowHold   uint32
+}
+
+func (p *Pos) SetPingPong(begin, end int, it bool) {
+	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn {
+		p.turnStart, p.turnEnd, p.itTurn, p.reverse = begin, end, it, false
+		p.wrapped = false
+		p.lowHold = 0
+	}
+}
+
+func (p Pos) Phase() uint32 {
+	return uint32(p.Frac*unit) | uint32(p.low)
+}
+
+func (p *Pos) SetPhase(phase uint32) {
+	p.Frac = float32(phase&0xffffff00) / unit
+	p.low = uint8(phase)
+}
+
+func (p *Pos) reflect(base int) {
+	phase := p.Phase()
+	p.Pos = base - p.Pos
+	if phase != 0 {
+		p.Pos--
+		p.SetPhase(-phase)
+	}
+}
+
+func (p Pos) pingPongCycle() (returnFrame, cycle int) {
+	length := p.turnEnd - p.turnStart
+	returnFrame = 2*length - 1
+	if p.itTurn {
+		returnFrame--
+	}
+
+	cycle = returnFrame
+	if !p.itTurn || length < 4 {
+		cycle++
+	}
+
+	return returnFrame, cycle
+}
+
+func (p Pos) InterpolationPosition() (int, float32) {
+	if !p.wrapped {
+		return p.Pos, p.Frac
+	}
+
+	returnFrame, cycle := p.pingPongCycle()
+	if !p.reverse {
+		return p.Pos + cycle, p.Frac
+	}
+
+	p.reflect(2*p.turnStart + returnFrame)
+	if p.lowHold != 0 {
+		p.SetPhase(p.lowHold)
+	}
+
+	return p.Pos, p.Frac
 }
 
 // Add increments the internal position values by the specified amount
 func (p *Pos) Add(amt float32) {
-	f := p.Frac + amt
-	i := int(f)
-	p.Frac = f - float32(i)
-	p.Pos += i
+	p.Advance(NewIncrement(float64(amt)))
+}
+
+func (p *Pos) Advance(amt Increment) {
+	frames, fraction := int(amt>>32), int64(uint32(amt))
+	if p.reverse {
+		frames, fraction = -frames, -fraction
+	}
+
+	phase := int64(p.Phase()) + fraction - int64(p.lowHold)
+	p.lowHold = 0
+	p.Pos += frames + int(phase>>32)
+	p.SetPhase(uint32(phase))
+	if p.turnEnd <= p.turnStart || p.Pos < p.turnEnd && (p.Pos >= p.turnStart || !p.reverse && amt >= 0) {
+		return
+	}
+
+	length := p.turnEnd - p.turnStart
+	if length == 1 {
+		p.Pos = p.turnStart
+		p.SetPhase(0)
+		return
+	}
+
+	p.wrapped = true
+	returnFrame, cycle := p.pingPongCycle()
+	if p.reverse {
+		p.reflect(2*p.turnStart + returnFrame)
+	}
+
+	distance := (p.Pos - p.turnStart) % cycle
+	if distance < 0 {
+		distance += cycle
+	}
+
+	p.Pos = p.turnStart + distance
+	p.reverse = distance >= length
+	if p.reverse {
+		if distance == returnFrame {
+			p.Pos = p.turnStart
+			p.lowHold = p.Phase()
+			p.SetPhase(0)
+		} else {
+			p.reflect(2*p.turnStart + returnFrame)
+		}
+	}
 }

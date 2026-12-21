@@ -6,7 +6,6 @@ import (
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
-	"github.com/gotracker/playback/memory"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/player/machine/instruction"
@@ -19,29 +18,33 @@ type channel[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	enabled     bool
 	memory      song.ChannelMemory
 	osc         [NumOscillators]oscillator.Oscillator
-	patternLoop struct {
-		Start index.Row
-		End   index.Row
-		Total int
-		Count int
-	}
+	patternLoop patternLoop
+	loopTarget  optional.Value[index.Row]
 
 	prev struct {
-		Period   TPeriod
-		Inst     *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
-		Semitone memory.Value[note.Semitone]
+		Period           TPeriod
+		Arpeggio         optional.Value[TPeriod]
+		Inst             *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
+		Semitone         note.Semitone
+		InstrumentNumber int
 	}
 	target struct {
-		PortaPeriod TPeriod
-		Inst        *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
-		Pos         optional.Value[sampling.Pos]
-		ActionTick  optional.Value[ActionTick]
-		TriggerNNA  bool
+		Finetune              note.Finetune
+		PortaPeriod           TPeriod
+		PortaReachedFromBelow bool
+		OPLPortaPending       bool
+		ArpeggioBase          optional.Value[TPeriod]
+		Inst                  *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
+		Pos                   optional.Value[sampling.Pos]
+		ActionTick            optional.Value[ActionTick]
+		TriggerNNA            bool
 	}
 	newNote NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]
 
 	surround      bool
+	volumeGated   bool
 	filter        filter.Filter
+	pluginSlot    uint32
 	filterEnabled bool
 	nna           note.Action
 

@@ -53,6 +53,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 
 	entry := &m.pastNotes[lowest]
 	m.virtualOutputs[lowest].StartVoice(pn, entry.onStop)
+	entry.pluginSlot = c.pluginSlot
 	c.pastNotes.append(entry)
 }
 
@@ -76,7 +77,6 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doPa
 		case note.ActionRelease:
 			v.Release()
 		case note.ActionFadeout:
-			v.Release()
 			v.Fadeout()
 		case note.ActionRetrigger:
 			v.Release()

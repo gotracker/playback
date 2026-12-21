@@ -19,7 +19,7 @@ func (e SetVibratoWaveform[TPeriod]) String() string {
 }
 
 func (e SetVibratoWaveform[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
-	x := DataEffect(e) & 0x0f
+	x := waveform(DataEffect(e))
 	return m.SetChannelOscillatorWaveform(ch, machine.OscillatorVibrato, oscillator.WaveTableSelect(x))
 }
 

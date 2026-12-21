@@ -25,25 +25,21 @@ type ITMachineDefaults struct {
 
 func GetITMachineSettingsAmiga(profile Profile, vf voice.VoiceFactory[period.Amiga, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) *settings.MachineSettings[period.Amiga, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
 	defs := getITDefaults(profile)
+	return itMachineSettings(profile, defs, defs.AmigaPeriod, vf)
+}
 
-	return &settings.MachineSettings[period.Amiga, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
-		PeriodConverter:     defs.AmigaPeriod,
-		GetFilterFactory:    defs.FilterFactory.(func(string, frequency.Frequency, any) (filter.Filter, error)),
-		GetVibratoFactory:   defs.VibratoFactory.(func() (oscillator.Oscillator, error)),
-		GetTremoloFactory:   defs.TremoloFactory.(func() (oscillator.Oscillator, error)),
-		GetPanbrelloFactory: defs.PanbrelloFactory.(func() (oscillator.Oscillator, error)),
-		VoiceFactory:        vf,
-		OPL2Enabled:         false,
-		ModLimits:           false,
-		Quirks:              Resolve(profile),
-	}
+func GetITMachineSettingsHertz(profile Profile, vf voice.VoiceFactory[period.Hertz, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) *settings.MachineSettings[period.Hertz, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
+	return itMachineSettings(profile, getITDefaults(profile), itPeriod.HertzConverter{}, vf)
 }
 
 func GetITMachineSettingsLinear(profile Profile, vf voice.VoiceFactory[period.Linear, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) *settings.MachineSettings[period.Linear, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
 	defs := getITDefaults(profile)
+	return itMachineSettings(profile, defs, defs.LinearPeriod, vf)
+}
 
-	return &settings.MachineSettings[period.Linear, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
-		PeriodConverter:     defs.LinearPeriod,
+func itMachineSettings[Pitch period.Period](profile Profile, defs ITMachineDefaults, pc period.PeriodConverter[Pitch], vf voice.VoiceFactory[Pitch, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) *settings.MachineSettings[Pitch, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
+	return &settings.MachineSettings[Pitch, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
+		PeriodConverter:     pc,
 		GetFilterFactory:    defs.FilterFactory.(func(string, frequency.Frequency, any) (filter.Filter, error)),
 		GetVibratoFactory:   defs.VibratoFactory.(func() (oscillator.Oscillator, error)),
 		GetTremoloFactory:   defs.TremoloFactory.(func() (oscillator.Oscillator, error)),
@@ -63,7 +59,7 @@ func getITDefaults(profile Profile) ITMachineDefaults {
 	}
 
 	return ITMachineDefaults{
-		AmigaPeriod:      itPeriod.AmigaConverter,
+		AmigaPeriod:      itPeriod.TunedConverter,
 		LinearPeriod:     itPeriod.LinearConverter,
 		FilterFactory:    itFilter.Factory,
 		VibratoFactory:   itOscillator.VibratoFactory,

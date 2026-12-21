@@ -22,7 +22,7 @@ func init() {
 			DoNotProcessEffectsOnMutedChannels: false,
 		},
 		MachineDefaults: ITMachineDefaults{
-			AmigaPeriod:      itPeriod.AmigaConverter,
+			AmigaPeriod:      itPeriod.TunedConverter,
 			LinearPeriod:     itPeriod.LinearConverter,
 			FilterFactory:    itFilter.Factory,
 			VibratoFactory:   itOscillator.VibratoFactory,

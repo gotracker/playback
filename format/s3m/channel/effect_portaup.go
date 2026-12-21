@@ -23,17 +23,13 @@ func (e PortaUp) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolum
 		return err
 	}
 
-	xx := mem.Porta(DataEffect(e))
+	xx := DataEffect(e)
 
 	if tick == 0 && !mem.Shared.AmigaSlides {
 		return nil
 	}
 
-	var mul period.Delta = 4
-	if mem.Shared.ST300Portas {
-		mul = 2
-	}
-	return m.DoChannelPortaUp(ch, period.Delta(xx)*mul)
+	return m.DoChannelPortaUp(ch, period.Delta(xx)*mem.Shared.portaStep())
 }
 
 func (e PortaUp) TraceData() string {

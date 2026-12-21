@@ -10,17 +10,63 @@ import (
 )
 
 type ticker struct {
-	settings tickerSettings
-	current  Position
-	initial  bool
-	next     struct {
+	settings     tickerSettings
+	mode         PatternLoopMode
+	patternStart index.Row
+	current      Position
+	initial      bool
+	next         struct {
+		loop  optional.Value[index.Row]
 		row   optional.Value[tickerRowBreak]
 		order optional.Value[index.Order]
 	}
 	songLoop struct {
 		current int
-		detect  map[index.Order]struct{}
+		visited [][4]uint64
+		active  map[loopVisit]struct{}
 	}
+}
+
+type loopVisit struct {
+	order index.Order
+	row   index.Row
+	loops string
+}
+
+func (t *ticker) visit(order index.Order, row index.Row, loops []byte, restart bool) error {
+	if t.settings.SongLoopCount < 0 {
+		return nil
+	}
+
+	word := &t.songLoop.visited[order][row/64]
+	mask := uint64(1) << (row % 64)
+	visited := *word&mask != 0
+	var key loopVisit
+	if len(loops) != 0 {
+		key = loopVisit{order, row, string(loops)}
+		if t.songLoop.active == nil {
+			t.songLoop.active = make(map[loopVisit]struct{})
+		}
+		_, visited = t.songLoop.active[key]
+	}
+
+	if restart || visited {
+		if t.songLoop.current >= t.settings.SongLoopCount {
+			return song.ErrStopSong
+		}
+
+		t.songLoop.current++
+		clear(t.songLoop.visited)
+		clear(t.songLoop.active)
+	}
+
+	if len(loops) != 0 {
+		t.songLoop.active[key] = struct{}{}
+	} else {
+		*word |= mask
+	}
+
+	return nil
 }
 
 type tickerRowBreak struct {
@@ -39,6 +85,16 @@ type tickerSettings struct {
 
 func initTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](t *ticker, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], settings tickerSettings) error {
 	t.settings = settings
+	if len(m.channels) > 0 {
+		if policy, ok := m.channels[0].memory.(interface{ PatternLoopPolicy() PatternLoopMode }); ok {
+			t.mode = policy.PatternLoopPolicy()
+		}
+	}
+
+	if settings.SongLoopCount >= 0 {
+		t.songLoop.visited = make([][4]uint64, len(m.songData.GetOrderList()))
+	}
+
 	t.initial = true
 	t.current.Tick = 0
 	t.current.Row = 0
@@ -60,12 +116,6 @@ func initTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPan
 	if order, set := nextOrder.Get(); set {
 		t.current.Order = order
 	}
-
-	if t.songLoop.detect == nil {
-		t.songLoop.detect = make(map[index.Order]struct{})
-	}
-
-	t.songLoop.detect[t.current.Order] = struct{}{}
 
 	m.us.SetTracingTick(t.current.Order, t.current.Row, t.current.Tick)
 
@@ -101,7 +151,8 @@ func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	rowAdvanced := false
 	orderAdvanced := false
 	done := false
-	if tick >= m.tempo {
+	cycle := m.tempo + m.extraTicks
+	if cycle <= 0 || tick%cycle == 0 && !m.consumeRepeat() {
 		tick = 0
 		rowAdvanced = true
 	}
@@ -160,101 +211,104 @@ func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 }
 
 func advanceRowOrder[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](t *ticker, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) (optional.Value[index.Row], optional.Value[index.Order], error) {
-	row := int(t.current.Row)
-	rowUpdated := false
+	row := int(t.current.Row) + 1
 	order := int(t.current.Order)
-	orderUpdated := false
-
 	desiredRow, rowSet := t.next.row.Get()
 	desiredOrder, orderSet := t.next.order.Get()
-
-	if rowSet && orderSet {
-		row = int(desiredRow.row)
-		rowUpdated = true
-		order = int(desiredOrder)
-		orderUpdated = true
-	} else if rowSet {
-		row = int(desiredRow.row)
-		rowUpdated = true
-		if desiredRow.breakOrder {
-			order++
-			orderUpdated = true
+	loopRow, loopSet := t.next.loop.Get()
+	orderUpdated := orderSet || rowSet && desiredRow.breakOrder
+	delayed := t.current.Tick >= m.tempo+m.extraTicks && !t.initial
+	useLoop := loopSet && !(t.mode == LoopFT2 && orderUpdated || t.mode == LoopIT && orderSet)
+	if useLoop {
+		orderUpdated = false
+		row = int(loopRow)
+		if delayed && (t.mode == LoopFT2 || t.mode == LoopMOD) {
+			row++
 		}
-	} else if orderSet {
-		order = int(desiredOrder)
-		orderUpdated = true
-		row = 0
-		rowUpdated = true
-	} else {
-		row++
-		rowUpdated = true
+	} else if orderSet || rowSet {
+		row = int(desiredRow.row)
+		if orderSet {
+			order = int(desiredOrder)
+		} else if desiredRow.breakOrder {
+			order++
+		}
+
+		if t.mode == LoopMOD && delayed && orderUpdated {
+			row++
+		}
 	}
 
+	t.next.loop.Reset()
 	t.next.row.Reset()
 	t.next.order.Reset()
 
-	orderScanMax := len(m.songData.GetOrderList())
-	orderScanIter := 0
-	forceLoopDetect := false
-orderScan:
-	if orderScanIter >= orderScanMax {
-		order = int(t.settings.SongLoopStartingOrder)
-		orderUpdated = true
-		forceLoopDetect = true
-	}
-
-	pat, err := m.songData.GetPatternByOrder(index.Order(order))
-	if err != nil {
-		if errors.Is(err, index.ErrNextPattern) {
-			order++
-			orderUpdated = true
-			orderScanIter++
-			// don't update row here
-			goto orderScan
-		}
-
-		var (
-			emptyRow   optional.Value[index.Row]
-			emptyOrder optional.Value[index.Order]
-		)
-		return emptyRow, emptyOrder, err
-	}
-
-	if row >= pat.NumRows() {
-		order++
-		orderUpdated = true
-		orderScanIter++
-		row = 0
-		rowUpdated = true
-		goto orderScan
-	}
-
-	if orderUpdated && (forceLoopDetect || order != int(t.current.Order)) && t.settings.SongLoopCount >= 0 {
-		if _, found := t.songLoop.detect[index.Order(order)]; found {
-			t.songLoop.current++
-			if t.settings.SongLoopCount >= 0 && t.songLoop.current >= t.settings.SongLoopCount {
-				var (
-					emptyRow   optional.Value[index.Row]
-					emptyOrder optional.Value[index.Order]
-				)
-				return emptyRow, emptyOrder, song.ErrStopSong
+	var outRow optional.Value[index.Row]
+	var outOrder optional.Value[index.Order]
+	orders := m.songData.GetOrderList()
+	restart := false
+	for {
+		if order >= len(orders) || order > 255 || orders[order] == index.InvalidPattern {
+			if restart || t.initial || t.settings.SongLoopCount == 0 {
+				return outRow, outOrder, song.ErrStopSong
 			}
 
-			// allow and clear
-			t.songLoop.detect = nil
+			restart, orderUpdated = true, true
+			order, row = int(t.settings.SongLoopStartingOrder), 0
+			if order == 0 {
+				for prev := int(t.current.Order) - 1; prev >= 0; prev-- {
+					if orders[prev] == index.InvalidPattern {
+						order = prev + 1
+						break
+					}
+				}
+			}
+
+			continue
 		}
-		if t.songLoop.detect == nil {
-			t.songLoop.detect = make(map[index.Order]struct{})
+
+		pat, err := m.songData.GetPatternByOrder(index.Order(order))
+		if err != nil && !errors.Is(err, index.ErrNextPattern) {
+			return outRow, outOrder, err
 		}
-		t.songLoop.detect[index.Order(order)] = struct{}{}
+
+		if err == nil && pat.NumRows() > 0 {
+			if row < pat.NumRows() {
+				break
+			}
+
+			row = 0
+			if orderUpdated {
+				break
+			}
+
+			if t.mode == LoopFT2 && !useLoop {
+				row, t.patternStart = int(t.patternStart), 0
+			}
+		}
+
+		order++
+		orderUpdated = true
 	}
 
-	var outRow optional.Value[index.Row]
-	if rowUpdated {
-		outRow.Set(index.Row(row))
+	if t.settings.SongLoopCount >= 0 {
+		var loops []byte
+		if !orderUpdated && m.sharedLoop.remaining != 0 {
+			loops = append(loops, 0, byte(m.sharedLoop.start), byte(m.sharedLoop.remaining))
+		}
+
+		for idx := range m.channels {
+			if state := m.channels[idx].patternLoop; state.remaining != 0 {
+				loops = append(loops, byte(idx+1), byte(state.start), byte(state.remaining))
+			}
+		}
+
+		if err := t.visit(index.Order(order), index.Row(row), loops, restart); err != nil {
+			return outRow, outOrder, err
+		}
 	}
 
-	var outOrder optional.Value[index.Order]
+	outRow.Set(index.Row(row))
+
 	if orderUpdated {
 		outOrder.Set(index.Order(order))
 	}

@@ -29,6 +29,7 @@ type Channel[TPeriod period.Period] struct {
 	vrem       func() // function to call when voice is stopped/removed
 	fadeLength int
 	fadeLeft   int
+	endAfter   int
 	tail       voiceTail
 }
 
@@ -70,7 +71,23 @@ func (c *Channel[TPeriod]) StartVoice(v voice.Voice, vrem func()) {
 func (c *Channel[TPeriod]) BeginNote() {
 	c.generation++
 	c.fadeLeft = 0
+	c.endAfter = 0
 	c.tail = voiceTail{}
+}
+
+func (c *Channel[TPeriod]) CancelSampleEnd() {
+	c.endAfter = 0
+	c.tail.offsetFrames = 0
+	c.tail.offsetPending = false
+	c.tail.offset = volume.Matrix{}
+}
+
+func (c *Channel[TPeriod]) PrepareSampleEnd(frames int, pan panning.Position) {
+	c.endAfter = frames
+	c.tail.pan = pan
+	if numbered, ok := c.v.(interface{ InstrumentNumber() int }); ok {
+		c.tail.instrument = numbered.InstrumentNumber()
+	}
 }
 
 func (c *Channel[TPeriod]) Generation() uint64 { return c.generation }
@@ -193,11 +210,20 @@ func (c *Channel[TPeriod]) ApplyFilter(dry volume.Matrix) volume.Matrix {
 		wet = wet.Apply(volume.Volume(c.fadeLength-c.fadeLeft) / volume.Volume(c.fadeLength))
 	}
 
+	if c.endAfter > 0 {
+		c.endAfter--
+		if c.endAfter == 0 {
+			c.tail.startOffset(wet)
+		}
+	} else if c.tail.offsetFrames > 0 {
+		c.tail.addOffset(&wet)
+	}
+
 	return wet
 }
 
 func (c *Channel[TPeriod]) PrepareMonoChannel() (mixing.MonoStage, bool) {
-	if c.fadeLeft > 0 {
+	if c.fadeLeft > 0 || c.endAfter > 0 {
 		return mixing.MonoStage{}, false
 	}
 
@@ -205,7 +231,7 @@ func (c *Channel[TPeriod]) PrepareMonoChannel() (mixing.MonoStage, bool) {
 }
 
 func (c *Channel[TPeriod]) PrepareBlockChannel() (mixing.BlockStage, bool) {
-	if c.fadeLeft > 0 {
+	if c.fadeLeft > 0 || c.endAfter > 0 {
 		return mixing.BlockStage{}, false
 	}
 

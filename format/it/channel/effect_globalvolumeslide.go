@@ -22,19 +22,12 @@ func (e GlobalVolumeSlide[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPe
 	if err != nil {
 		return err
 	}
+
 	x, y := mem.GlobalVolumeSlide(DataEffect(e))
-
-	if tick == 0 {
-		return nil
+	if delta := mixSlideDelta(x, y, tick); delta != 0 {
+		return m.SlideGlobalVolume(1, delta)
 	}
 
-	if x == 0 {
-		// global vol slide down
-		return m.SlideGlobalVolume(1, -float32(y))
-	} else if y == 0 {
-		// global vol slide up
-		return m.SlideGlobalVolume(1, float32(x))
-	}
 	return nil
 }
 

@@ -25,6 +25,13 @@ const (
 	//  |-------------|loopBegin>----<loopEnd|------------| <= only if looped and on playthrough 2+, part that loops plays and ping-pongs
 	//  |-------------|loopBegin>----------------------end| <= on playthrough 2+, the loop ends and playback continues to end, if !keyOn
 	ModePingPong
+
+	// ModeITPingPong is for IT-style ping-pong looping:
+	//  |start>---------------------loopEnd-1|------------| <= first pass: play through the last loop frame
+	//  |-------------|loopBegin---<loopEnd-2|------------| <= reverse without repeating the last frame
+	//  |-------------|loopBegin>---loopEnd-1|------------| <= turn forward; only 2- and 3-frame loops repeat loopBegin
+	//  |-------------|---------pos>-------------------end| <= on sustain release, continue from pos unless an ordinary loop takes over
+	ModeITPingPong
 )
 
 // simple helper to consolidate loop length calculations
@@ -46,9 +53,10 @@ func NewLoop(mode Mode, settings Settings) Loop {
 		return &Normal{
 			Settings: settings,
 		}
-	case ModePingPong:
+	case ModePingPong, ModeITPingPong:
 		return &PingPong{
 			Settings: settings,
+			IT:       mode == ModeITPingPong,
 		}
 	default:
 		panic("unhandled loop mode")

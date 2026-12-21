@@ -64,27 +64,64 @@ func scrsNoneToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSNoneHeader) (*
 	return &sample, nil
 }
 
-func scrsDp30ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSDigiplayerHeader, signedSamples bool, features []feature.Feature) (*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], error) {
+func fullValue(value s3mfile.HiLo32) uint32 {
+	return uint32(value.Hi)<<16 | uint32(value.Lo)
+}
+
+func isST3Writer(file *s3mfile.File) bool {
+	head := &file.Head
+	if head.TrackerVersion&0xf000 != 0x1000 || string(head.Reserved34[:]) == "SCLUB2.0" {
+		return false
+	}
+
+	if head.TrackerVersion != 0x1320 || head.Special != 0 || head.UltraClickRemoval != 0 {
+		return true
+	}
+
+	if head.DefaultPanValueFlag != 0xfc {
+		return head.Flags != 0 && head.Flags != 8
+	}
+
+	canonical := len(file.PatternPointers) > 0 && len(file.InstrumentPointers) > 0 && file.PatternPointers[0] > file.InstrumentPointers[0]
+	return !canonical || head.OrderCount&1 != 0 || head.Flags&^0x50 != 0
+}
+
+func sampleRate(value s3mfile.HiLo32, st3, adlib bool) frequency.Frequency {
+	rate := fullValue(value)
+	if st3 {
+		if adlib {
+			rate &= 0xffff
+		} else {
+			rate = min(rate, 65535)
+		}
+	}
+
+	if rate == 0 {
+		return frequency.Frequency(s3mfile.DefaultC2Spd)
+	}
+
+	return frequency.Frequency(max(rate, 1024))
+}
+
+func scrsDp30ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSDigiplayerHeader, signedSamples, st3 bool, features []feature.Feature) (*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], error) {
 	sample := instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{
 		Static: instrument.StaticValues[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{
 			Filename: scrs.Head.GetFilename(),
 			Name:     si.GetSampleName(),
 			Volume:   s3mVolume.Volume(si.Volume),
 		},
-		SampleRate: frequency.Frequency(si.C2Spd.Lo),
-	}
-	if sample.SampleRate == 0 {
-		sample.SampleRate = frequency.Frequency(s3mfile.DefaultC2Spd)
+		SampleRate: sampleRate(si.C2Spd, st3, false),
 	}
 
-	instLen := int(si.Length.Lo)
+	instLen := int(fullValue(si.Length))
 	numChannels := 1
+	width := 1
 	format := pcm.SampleDataFormat8BitUnsigned
 
 	sustainMode := loop.ModeDisabled
 	sustainSettings := loop.Settings{
-		Begin: int(si.LoopBegin.Lo),
-		End:   int(si.LoopEnd.Lo),
+		Begin: int(min(fullValue(si.LoopBegin), fullValue(si.Length))),
+		End:   int(min(fullValue(si.LoopEnd), fullValue(si.Length))),
 	}
 
 	idata := instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{
@@ -94,16 +131,21 @@ func scrsDp30ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSDigiplayerHead
 			Amount: volume.Volume(0),
 		},
 	}
+
 	if signedSamples {
 		format = pcm.SampleDataFormat8BitSigned
 	}
-	if si.Flags.IsLooped() {
+
+	if si.Flags.IsLooped() && sustainSettings.End >= 2 && sustainSettings.Begin < sustainSettings.End {
 		sustainMode = loop.ModeNormal
 	}
+
 	if si.Flags.IsStereo() {
 		numChannels = 2
 	}
+
 	if si.Flags.Is16BitSample() {
+		width = 2
 		if signedSamples {
 			format = pcm.SampleDataFormat16BitLESigned
 		} else {
@@ -113,24 +155,30 @@ func scrsDp30ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSDigiplayerHead
 
 	idata.SustainLoop = loop.NewLoop(sustainMode, sustainSettings)
 
-	samp, err := instrument.NewSample(scrs.Sample, instLen, numChannels, format, features)
+	samp, err := instrument.NewPlanarSample(scrs.Sample, instLen, numChannels, width, format, features)
 	if err != nil {
 		return nil, err
 	}
+
 	idata.Sample = samp
 
 	sample.Inst = &idata
 	return &sample, nil
 }
 
-func scrsOpl2ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSAdlibHeader) (*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], error) {
+func scrsOpl2ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSAdlibHeader, st3 bool) (*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], error) {
 	inst := instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{
 		Static: instrument.StaticValues[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{
 			Filename: scrs.Head.GetFilename(),
 			Name:     si.GetSampleName(),
-			Volume:   s3mVolume.Volume(si.Volume),
+			Volume:   min(s3mVolume.Volume(si.Volume), s3mVolume.MaxVolume),
 		},
-		SampleRate: frequency.Frequency(si.C2Spd.Lo),
+		SampleRate: sampleRate(si.C2Spd, st3, true),
+	}
+
+	if scrs.Head.Type >= 3 && scrs.Head.Type <= 7 {
+		inst.Inst = &instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{Sample: pcm.NewSample(nil, 0, 1, pcm.SampleDataFormat8BitSigned)}
+		return &inst, nil
 	}
 
 	idata := instrument.OPL2{
@@ -140,7 +188,7 @@ func scrsOpl2ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSAdlibHeader) (
 			Vibrato:             si.OPL2.ModulatorVibrato(),
 			Tremolo:             si.OPL2.ModulatorTremolo(),
 			FrequencyMultiplier: uint8(si.OPL2.ModulatorFrequencyMultiplier()),
-			KeyScaleLevel:       uint8(si.OPL2.ModulatorKeyScaleLevel()),
+			KeyScaleLevel:       si.OPL2.Modulat1 >> 6,
 			Volume:              uint8(si.OPL2.ModulatorVolume()),
 			AttackRate:          si.OPL2.ModulatorAttackRate(),
 			DecayRate:           si.OPL2.ModulatorDecayRate(),
@@ -154,7 +202,7 @@ func scrsOpl2ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSAdlibHeader) (
 			Vibrato:             si.OPL2.CarrierVibrato(),
 			Tremolo:             si.OPL2.CarrierTremolo(),
 			FrequencyMultiplier: uint8(si.OPL2.CarrierFrequencyMultiplier()),
-			KeyScaleLevel:       uint8(si.OPL2.CarrierKeyScaleLevel()),
+			KeyScaleLevel:       si.OPL2.Carrier1 >> 6,
 			Volume:              uint8(si.OPL2.CarrierVolume()),
 			AttackRate:          si.OPL2.CarrierAttackRate(),
 			DecayRate:           si.OPL2.CarrierDecayRate(),
@@ -170,7 +218,7 @@ func scrsOpl2ToInstrument(scrs *s3mfile.SCRSFull, si *s3mfile.SCRSAdlibHeader) (
 	return &inst, nil
 }
 
-func convertSCRSFullToInstrument(scrs *s3mfile.SCRSFull, signedSamples bool, features []feature.Feature) (*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], error) {
+func convertSCRSFullToInstrument(scrs *s3mfile.SCRSFull, signedSamples, st3 bool, features []feature.Feature) (*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], error) {
 	if scrs == nil {
 		return nil, errors.New("scrs is nil")
 	}
@@ -181,9 +229,9 @@ func convertSCRSFullToInstrument(scrs *s3mfile.SCRSFull, signedSamples bool, fea
 	case *s3mfile.SCRSNoneHeader:
 		return scrsNoneToInstrument(scrs, si)
 	case *s3mfile.SCRSDigiplayerHeader:
-		return scrsDp30ToInstrument(scrs, si, signedSamples, features)
+		return scrsDp30ToInstrument(scrs, si, signedSamples, st3, features)
 	case *s3mfile.SCRSAdlibHeader:
-		return scrsOpl2ToInstrument(scrs, si)
+		return scrsOpl2ToInstrument(scrs, si, st3)
 	default:
 	}
 
@@ -255,6 +303,55 @@ func convertS3MPackedPattern(pkt s3mfile.PackedPattern, numRows uint8) (song.Pat
 	return pat, int(maxCh)
 }
 
+func s3mWriterVersions(file *s3mfile.File) (schism int, openMPT uint32) {
+	head := &file.Head
+	version := head.TrackerVersion
+	extended := uint32(binary.LittleEndian.Uint16(head.Reserved34[:2]))
+	switch version & 0xf000 {
+	case 0x4000:
+		if version != 0x4100 {
+			schism = common.SchismDate(version, extended)
+		}
+
+	case 0x5000:
+		if version&0xff00 != 0x5700 && version != 0x5447 && !(extended == 0 && head.UltraClickRemoval == 16 && file.ChannelSettings[1] != 1) {
+			openMPT = uint32(version&0xfff) << 16
+			if openMPT >= 0x01290000 {
+				openMPT |= extended
+			}
+		}
+	}
+
+	return schism, openMPT
+}
+
+func s3mPreamps(head *s3mfile.ModuleHeader, schism int, stereo, gus bool) (s3mVolume.FineVolume, s3mVolume.FineVolume) {
+	raw := int(head.MixingVolume)
+	pcm, fm := max(raw&127, 16), 36
+	switch {
+	case head.FileFormatInformation == 1 && raw < 8:
+		pcm = min((raw+1)*16, 127)
+	case raw == 2 || raw == 18:
+		pcm = 32
+	case raw&127 == 0:
+		pcm = 48
+	}
+
+	if schism != 0 && schism < 20181112 {
+		fm = 64
+	}
+
+	if !stereo {
+		pcm, fm = (pcm*8+5)/11, (fm*8+5)/11
+	}
+
+	if gus {
+		pcm = 48
+	}
+
+	return s3mVolume.FineVolume(pcm), s3mVolume.FineVolume(fm)
+}
+
 func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8, features []feature.Feature, wasModFile bool) (*layout.Song, error) {
 	h, err := moduleHeaderToHeader(&f.Head)
 	if err != nil {
@@ -284,24 +381,27 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 		s.GlobalVolume = s3mVolume.MaxVolume
 	}
 
-	if f.Head.InitialSpeed == 0 || f.Head.InitialSpeed == 255 {
+	st3 := !wasModFile && isST3Writer(f)
+	if f.Head.InitialSpeed == 0 || st3 && f.Head.InitialSpeed == 255 {
 		s.InitialTempo = 6
 	}
 
 	if f.Head.InitialTempo < 33 {
-		s.InitialBPM = 125
+		s.InitialBPM = 32
+		if st3 {
+			s.InitialBPM = 125
+		}
 	}
 
 	signedSamples := f.Head.FileFormatInformation == 1
-
 	stereoMode := (f.Head.MixingVolume&0x80) != 0 || wasModFile
 	st2Vibrato := (f.Head.Flags & 0x0001) != 0
 	st2Tempo := (f.Head.Flags & 0x0002) != 0
-	amigaSlides := (f.Head.Flags&0x0004) != 0 || wasModFile
+	amigaSlides := !wasModFile && f.Head.Flags&0x0004 != 0
 	zeroVolOpt := (f.Head.Flags&0x0008) != 0 && !wasModFile
-	sbFilterEnable := (f.Head.Flags&0x0020) != 0 || wasModFile
-	st300volSlides := (f.Head.Flags&0x0040) != 0 || f.Head.TrackerVersion == 0x1300
-	st300portas := f.Head.TrackerVersion == 0x1300
+	sbFilterEnable := !wasModFile && f.Head.Flags&0x0020 != 0
+	st300volSlides := !wasModFile && (f.Head.Flags&0x0040 != 0 || f.Head.TrackerVersion == 0x1300)
+	st300portas := st3 && f.Head.TrackerVersion == 0x1300
 	//ptrSpecialIsValid := (f.Head.Flags & 0x0080) != 0
 
 	for i, o := range f.OrderList {
@@ -309,14 +409,21 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 	}
 
 	s.Instruments = make([]*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], len(f.Instruments))
+	var gusAddresses uint16
 	for instNum, scrs := range f.Instruments {
-		sample, err := convertSCRSFullToInstrument(&scrs, signedSamples, features)
+		if header, ok := scrs.Ancillary.(*s3mfile.SCRSDigiplayerHeader); ok {
+			gusAddresses |= binary.LittleEndian.Uint16(header.Reserved28[:])
+		}
+
+		sample, err := convertSCRSFullToInstrument(&scrs, signedSamples, st3, features)
 		if err != nil {
 			return nil, err
 		}
+
 		if sample == nil {
 			continue
 		}
+
 		sample.Static.ID = channel.InstID(uint8(instNum + 1))
 		s.Instruments[instNum] = sample
 	}
@@ -328,13 +435,26 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 		if pattern == nil {
 			continue
 		}
+
 		if maxPatternChannel < maxCh {
 			maxPatternChannel = maxCh
 		}
+
 		s.Patterns[patNum] = pattern
 	}
 
+	schism, openMPT := s3mWriterVersions(f)
+	if !wasModFile {
+		s.MixingVolume, s.FMVolume = s3mPreamps(&f.Head, schism, stereoMode || openMPT != 0, st3 && gusAddresses > 1)
+	}
+
 	sharedMem := channel.SharedMemory{
+		ST3:                        st3,
+		SoundBlaster:               st3 && gusAddresses <= 1,
+		DeferOPLPorta:              !wasModFile && f.Head.TrackerVersion > 0x1301 && schism == 0 && (openMPT == 0 || openMPT >= 0x01310013),
+		OPLRealRetrig:              openMPT != 0 && openMPT < 0x01290000,
+		OPLPatchSwap:               !wasModFile && (st3 && gusAddresses <= 1 || f.Head.TrackerVersion&0xf000 == 0x3000),
+		IgnoreOffsetRecall:         st3 && f.Head.TrackerVersion <= 0x1301,
 		VolSlideEveryTick:          st300volSlides,
 		ST300Portas:                st300portas,
 		LowPassFilterEnable:        sbFilterEnable,
@@ -364,22 +484,25 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 			},
 		}
 
-		if sbFilterEnable {
-			cs.DefaultFilter.Name = "amigalpf"
+		if chn >= 16 && chn <= 24 {
+			cs.Category = s3mfile.ChannelCategoryOPL2Melody
+			cs.OutputChannelNum = int(chn - 16)
 		}
 
-		pf := f.Panning[chNum]
-		if pf.IsValid() {
+		pcmChannel := chn < 16
+		switch cs.Category {
+		case s3mfile.ChannelCategoryPCMLeft:
+			cs.InitialPanning = s3mPanning.DefaultPanningLeft
+		case s3mfile.ChannelCategoryPCMRight:
+			cs.InitialPanning = s3mPanning.DefaultPanningRight
+		}
+
+		if st3 && f.Head.TrackerVersion < 0x1320 && gusAddresses <= 1 && pcmChannel {
+			cs.Memory.LegacyStereoPan = cs.InitialPanning
+		}
+
+		if pf := f.Panning[chNum]; pf.IsValid() && (!st3 || pcmChannel) {
 			cs.InitialPanning = s3mPanning.Panning(pf.Value())
-		} else {
-			switch cs.Category {
-			case s3mfile.ChannelCategoryPCMLeft:
-				cs.InitialPanning = s3mPanning.DefaultPanningLeft
-				cs.OutputChannelNum = int(chn - s3mfile.ChannelIDL1)
-			case s3mfile.ChannelCategoryPCMRight:
-				cs.InitialPanning = s3mPanning.DefaultPanningRight
-				cs.OutputChannelNum = int(chn - s3mfile.ChannelIDR1)
-			}
 		}
 
 		channels = append(channels, cs)
@@ -388,8 +511,8 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 		}
 	}
 
-	s.NumChannels = lastEnabledChannel + 1
-	s.ChannelSettings = channels[:maxPatternChannel+1]
+	s.NumChannels = max(lastEnabledChannel, maxPatternChannel) + 1
+	s.ChannelSettings = channels[:s.NumChannels]
 
 	var channelOrders [4][]index.Channel
 	for i, cs := range s.ChannelSettings {
@@ -404,6 +527,7 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 			channelOrders[3] = append(channelOrders[3], index.Channel(i))
 		}
 	}
+
 	for _, co := range channelOrders {
 		s.ChannelOrders = append(s.ChannelOrders, co...)
 	}

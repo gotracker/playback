@@ -66,7 +66,6 @@ func TestVoiceBudget(t *testing.T) {
 			out.Mixer().Telemetry = &stats
 		}
 
-		var cursor sampling.Pos
 		var samples [3]int
 		for tick, winner := range []int{0, 0, 1, 1, 1, 2, 2, 1, 0} {
 			switch tick {
@@ -86,9 +85,9 @@ func TestVoiceBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			for range 129 {
-				cursor.Add(0.227)
-			}
+			raw := int64((227<<32)/1000) * int64(129*(tick+1))
+			cursor := sampling.Pos{Pos: int(raw >> 32)}
+			cursor.SetPhase(uint32(raw))
 
 			samples[winner] += 129
 			for slot := range voices {

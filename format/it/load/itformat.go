@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 	itblock "github.com/gotracker/goaudiofile/music/tracked/it/block"
@@ -95,7 +94,18 @@ func convertItFileToSong(f *itfile.File, features []feature.Feature) (song.Data,
 	if linearSlides {
 		return convertItFileToTypedSong[period.Linear](f, features, linearSlides)
 	}
-	return convertItFileToTypedSong[period.Amiga](f, features, linearSlides)
+
+	version := savedVersion(f)
+	legacy := version != 0 && version < 0x01300036 && version != 0x01300000
+	if f.Head.TrackerVersion>>12 == 1 {
+		legacy = common.SchismDate(f.Head.TrackerVersion, binary.LittleEndian.Uint32(f.Head.Reserved3C[:])) < 20210502
+	}
+
+	if legacy {
+		return convertItFileToTypedSong[period.Amiga](f, features, false)
+	}
+
+	return convertItFileToTypedSong[period.Hertz](f, features, false)
 }
 
 func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool) (*layout.Song[TPeriod], error) {
@@ -105,7 +115,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	oldEffectMode := f.Head.Flags.IsOldEffects()
-	efgLinkMode := f.Head.Flags.IsEFGLinking()
+	efgLinkMode := !f.Head.Flags.IsEFGLinking()
 	stereoMode := f.Head.Flags.IsStereo()
 	vol0Enabled := f.Head.Flags.IsVol0Optimizations()
 
@@ -129,12 +139,16 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		FilterPlugins:     make(map[int]filter.Info),
 	}
 
+	version := savedVersion(f)
+
 	for _, block := range f.Blocks {
 		switch t := block.(type) {
+		case interface{ ChannelPlugins() []uint32 }:
+			songData.ChannelPlugins = t.ChannelPlugins()
 		case *itblock.FX:
-			if filter, err := decodeFilter(t); err == nil {
-				if i, err := strconv.Atoi(string(t.Identifier[2:])); err == nil {
-					songData.FilterPlugins[i] = filter
+			if slot, ok := pluginSlot(t.Identifier); ok {
+				if info, err := decodeFilter(t, version); err == nil {
+					songData.FilterPlugins[slot] = info
 				}
 			}
 		}
@@ -144,13 +158,18 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		songData.OrderList[i] = index.Pattern(f.OrderList[i])
 	}
 
+	// TODO: move this constant to a more appropriate location, possibly in the goaudiofile package or as part of the flags definition.
+	const openMPTFlagExtendedFilterRange itfile.IMPMFlags = 0x1000
+
+	convSettings := convertITInstrumentSettings{
+		linearFrequencySlides: linearFrequencySlides,
+		extendedFilterRange:   (f.Head.Flags & openMPTFlagExtendedFilterRange) != 0,
+		useHighPassFilter:     false,
+	}
+
 	if f.Head.Flags.IsUseInstruments() {
 		for instNum, inst := range f.Instruments {
-			convSettings := convertITInstrumentSettings{
-				linearFrequencySlides: linearFrequencySlides,
-				extendedFilterRange:   (f.Head.Flags & 0x1000) != 0, // OpenMPT hack to introduce extended filter ranges
-				useHighPassFilter:     false,
-			}
+			songData.InstrumentNoteMap[uint8(instNum+1)] = layout.SemitoneSamples{}
 			switch ii := inst.(type) {
 			case *itfile.IMPIInstrumentOld:
 				instMap, err := convertITInstrumentOldToInstrument(ii, ms.PeriodConverter, f.Samples, convSettings, features)
@@ -173,6 +192,19 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 				}
 			}
 		}
+	} else {
+		for slot := range f.Samples {
+			sample := &f.Samples[slot]
+			pcm := &instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{}
+			inst := &instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{Inst: pcm}
+			inst.Static.ID = channel.SampleID{InstID: uint8(slot + 1), SampID: uint8(slot)}
+			inst.Static.PC, inst.Static.NewNoteAction = ms.PeriodConverter, note.ActionCut
+			if err := addSampleInfoToConvertedInstrument(inst, pcm, sample, 1, convSettings, features); err != nil {
+				return nil, err
+			}
+
+			songData.Instruments = append(songData.Instruments, inst)
+		}
 	}
 
 	lastEnabledChannel := 0
@@ -191,16 +223,31 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	sharedMem := channel.SharedMemory{
+		CompatibleGxx:              f.Head.Flags.IsEFGLinking(),
+		RestartPortaSample:         version != 0 && version < 0x01210125,
+		LegacyMultiSample:          version != 0 && version < 0x01270027,
+		LegacyCombinedPorta:        version != 0 && version < 0x01320027,
 		OldEffectMode:              oldEffectMode,
+		IgnoreHighOffset:           f.Head.TrackerVersion < 0x0200,
 		EFGLinkMode:                efgLinkMode,
 		ResetMemoryAtStartOfOrder0: true,
+	}
+
+	if f.Head.TrackerVersion>>12 == 1 {
+		date := common.SchismDate(f.Head.TrackerVersion, binary.LittleEndian.Uint32(f.Head.Reserved3C[:]))
+		sharedMem.RestartPortaSample = date < 20220430
+		sharedMem.LegacyMultiSample = date < 20231022
+		sharedMem.LegacyCombinedPorta = date < 20241013
 	}
 
 	channels := make([]layout.ChannelSetting, lastEnabledChannel+1)
 	for chNum := range channels {
 		panByte := f.Head.ChannelPan[chNum]
 		disabled := (panByte & 0x80) != 0
-		pan := itPanning.Panning(panByte &^ 0x80)
+		pan := itPanning.DefaultPanning
+		if value := uint8(panByte & 0x7f); value <= 64 {
+			pan = itPanning.FromPan64(value)
+		}
 
 		cs := layout.ChannelSetting{
 			OutputChannelNum: chNum,
@@ -223,25 +270,61 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	return songData, nil
 }
 
-func decodeFilter(f *itblock.FX) (filter.Info, error) {
-	lib := f.LibraryName.String()
-	name := f.UserPluginName.String()
-	switch {
-	case lib == "Echo" && name == "Echo":
-		r := bytes.NewReader(f.Data)
-		e := filter.EchoFilterFactory{}
-		if err := binary.Read(r, binary.LittleEndian, &e); err != nil {
-			return filter.Info{}, err
-		}
-		echo := filter.Info{
-			Name:   "echo",
-			Params: e.EchoFilterSettings,
-		}
-		return echo, nil
-
-	default:
-		return filter.Info{}, fmt.Errorf("unhandled fx lib[%s] name[%s]", lib, name)
+func pluginSlot(id itblock.BlockIdent) (int, bool) {
+	if reader, ok := any(id).(interface{ PluginSlot() (int, bool) }); ok {
+		return reader.PluginSlot()
 	}
+
+	if id[0] != 'F' || id[1] != 'X' || id[2] < '0' || id[2] > '9' || id[3] < '0' || id[3] > '9' {
+		return 0, false
+	}
+
+	return int(id[2]-'0')*10 + int(id[3]-'0'), true
+}
+
+func savedVersion(f *itfile.File) uint32 {
+	if saved, ok := any(f).(interface{ LastSavedVersion() uint32 }); ok && saved.LastSavedVersion() != 0 {
+		return saved.LastSavedVersion()
+	}
+
+	return openMPTVersion(f.Head)
+}
+
+func openMPTVersion(head itfile.ModuleHeader) uint32 {
+	if head.TrackerVersion&0xf000 != 0x5000 {
+		return 0
+	}
+
+	version := uint32(head.TrackerVersion&0xfff) << 16
+	if version >= 0x01290000 && string(head.Reserved3C[:]) != "OMPT" {
+		version |= uint32(binary.LittleEndian.Uint16(head.Reserved3C[:]))
+	}
+
+	return version
+}
+
+func decodeFilter(slot *itblock.FX, version uint32) (filter.Info, error) {
+	if slot.PluginType != itblock.PluginTypeDMO || binary.LittleEndian.Uint32(slot.UniqueID[:]) != 0xef3e932c {
+		return filter.Info{}, fmt.Errorf("unsupported effect %x:%x",
+			slot.PluginType,
+			slot.UniqueID)
+	}
+
+	var echo filter.EchoFilterFactory
+	if len(slot.Data) != binary.Size(echo) || binary.LittleEndian.Uint32(slot.Data) != 0 {
+		return filter.Info{}, errors.New("invalid DMO Echo state")
+	}
+
+	if err := binary.Read(bytes.NewReader(slot.Data), binary.LittleEndian, &echo); err != nil {
+		return filter.Info{}, err
+	}
+
+	if version >= 0x01270000 && version < 0x01300600 {
+		echo.LeftDelay = min(max((echo.LeftDelay*2000-1)/1999, 0), 1)
+		echo.RightDelay = min(max((echo.RightDelay*2000-1)/1999, 0), 1)
+	}
+
+	return filter.Info{Name: "echo", Params: echo.EchoFilterSettings}, nil
 }
 
 type noteRemap struct {
@@ -263,18 +346,12 @@ func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod
 	}
 	sample.Static.ID = id
 
-	inm, _ := song.InstrumentNoteMap[id.InstID]
-	hasRemap := false
+	inm := song.InstrumentNoteMap[id.InstID]
 	for _, st := range sts {
-		if uint8(instNum) != id.SampID || st.Orig != st.Remap {
-			hasRemap = true
-			inm[st.Orig] = layout.NewSemitoneSample(int(id.SampID), st.Remap)
-		}
+		inm[st.Orig] = layout.NewSemitoneSample(idx, st.Remap)
 	}
 
-	if hasRemap {
-		song.InstrumentNoteMap[id.InstID] = inm
-	}
+	song.InstrumentNoteMap[id.InstID] = inm
 }
 
 func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {

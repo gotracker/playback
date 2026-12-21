@@ -15,7 +15,8 @@ type FreqModulator[TPeriod period.Period] struct {
 		period TPeriod
 	}
 	keyed struct {
-		delta period.Delta
+		delta         period.Delta
+		arpeggioRatio float64
 	}
 	final TPeriod
 }
@@ -33,7 +34,20 @@ func (f *FreqModulator[TPeriod]) Setup(settings FreqModulatorSettings[TPeriod]) 
 
 func (f *FreqModulator[TPeriod]) Reset() error {
 	f.keyed.delta = 0
+	f.keyed.arpeggioRatio = 1
 	return f.updateFinal()
+}
+
+func (f *FreqModulator[TPeriod]) SetArpeggioRatio(ratio float64) {
+	f.keyed.arpeggioRatio = ratio
+}
+
+func (f *FreqModulator[TPeriod]) SamplePitchRatio() float64 {
+	if f.keyed.arpeggioRatio == 0 {
+		return 1
+	}
+
+	return f.keyed.arpeggioRatio
 }
 
 func (f FreqModulator[TPeriod]) Clone() FreqModulator[TPeriod] {

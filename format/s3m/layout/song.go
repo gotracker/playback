@@ -4,8 +4,11 @@ import (
 	"github.com/gotracker/playback/format/common"
 	"github.com/gotracker/playback/format/s3m/channel"
 	s3mPanning "github.com/gotracker/playback/format/s3m/panning"
+	s3mPeriod "github.com/gotracker/playback/format/s3m/period"
 	s3mVolume "github.com/gotracker/playback/format/s3m/volume"
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/song"
@@ -17,6 +20,27 @@ type Song struct {
 	ChannelSettings []ChannelSetting
 	ChannelOrders   []index.Channel
 	NumChannels     int
+	FMVolume        s3mVolume.FineVolume
+}
+
+func (s Song) GetMachineSettings() any {
+	if len(s.ChannelSettings) > 0 {
+		if shared := s.ChannelSettings[0].Memory.Shared; shared != nil && shared.ModCompatibility {
+			return s.MS
+		}
+	}
+
+	settings := *s.MS
+	settings.PeriodConverter = s3mPeriod.TunedConverter
+	return &settings
+}
+
+func (s Song) OPL2Gain() volume.Volume {
+	if s.FMVolume == 0 || s.MixingVolume == 0 {
+		return 1
+	}
+
+	return s.FMVolume.ToVolume() / s.MixingVolume.ToVolume()
 }
 
 // GetNumChannels returns the number of channels the song has
@@ -67,6 +91,14 @@ func (s Song) ForEachChannel(enabledOnly bool, fn func(ch index.Channel) (bool, 
 }
 
 func (s Song) IsOPL2Enabled() bool {
+	for _, inst := range s.Instruments {
+		if inst != nil {
+			if _, ok := inst.Inst.(*instrument.OPL2); ok {
+				return true
+			}
+		}
+	}
+
 	for _, cs := range s.ChannelSettings {
 		if !cs.Enabled || cs.Muted {
 			continue

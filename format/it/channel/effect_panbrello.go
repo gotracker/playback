@@ -26,15 +26,8 @@ func (e Panbrello[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, it
 
 	x, y := mem.Panbrello(DataEffect(e))
 
-	mul := float32(4)
-	if mem.Shared.OldEffectMode {
-		if tick == 0 {
-			return nil
-		}
-		mul = 8
-	}
-	return withOscillatorDo(ch, m, int(x), float32(y)*mul, machine.OscillatorPanbrello, func(value float32) error {
-		return m.SetChannelPanningDelta(ch, types.PanDelta(value))
+	return withOscillatorDo(ch, m, int(x), 64, machine.OscillatorPanbrello, func(value float32) error {
+		return m.SetChannelPanningDelta(ch, types.PanDelta((int(value)*int(y)+2)/8))
 	})
 }
 

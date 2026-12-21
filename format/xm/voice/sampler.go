@@ -6,6 +6,7 @@ import (
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
+	"github.com/gotracker/playback/voice/component"
 )
 
 type voicerPos interface {
@@ -18,6 +19,8 @@ type voicerSampler interface {
 }
 
 func (v *xmVoice[TPeriod]) InstrumentNumber() int { return v.inst.InstrumentNumber() }
+
+func (v *xmVoice[TPeriod]) SampleEnd() int { return component.SampleEnd(v.voicer) }
 
 func (v *xmVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
 	if _, ok := v.voicer.(voicerPos); !ok {
@@ -76,7 +79,13 @@ func (v *xmVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
 	return wet
 }
 
+func (v *xmVoice[TPeriod]) SetSampleRate(rate frequency.Frequency) { v.sampleRate = rate }
+
 func (v xmVoice[TPeriod]) GetSampleRate() frequency.Frequency {
+	if v.sampleRate != 0 {
+		return v.sampleRate
+	}
+
 	return v.inst.SampleRate
 }
 

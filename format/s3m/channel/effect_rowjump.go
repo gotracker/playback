@@ -21,6 +21,9 @@ func (e RowJump) RowEnd(ch index.Channel, m machine.Machine[period.Amiga, s3mVol
 	r := DataEffect(e)
 	rowIdx := index.Row((r >> 4) * 10)
 	rowIdx += index.Row(r & 0xf)
+	if rowIdx >= 64 {
+		return nil
+	}
 
 	return m.SetRow(rowIdx, true)
 }

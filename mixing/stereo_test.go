@@ -46,6 +46,31 @@ func TestVoiceWorkersIncludeCaller(t *testing.T) {
 	}
 }
 
+func TestQuadSeparationAfterSumming(t *testing.T) {
+	for _, separation := range []float32{0, 0.5, 1, 1.5} {
+		stem := func(input volume.StaticMatrix) Data {
+			data := Data{Data: MixBuffer{{Channels: 4, StaticMatrix: input}}, Volume: 1,
+				PanMatrix: volume.Matrix{Channels: 4, StaticMatrix: volume.StaticMatrix{1, 1, 1, 1}}}
+			data.SetOutputSeparation(separation)
+			return data
+		}
+
+		var mixed MixBuffer
+		mixed.Flatten(1, []ChannelData{
+			{stem(volume.StaticMatrix{1, -1, 0.5, -1})},
+			{stem(volume.StaticMatrix{0, 1, 0.5, 0})},
+		})
+		side := volume.Volume(separation)
+		want := volume.StaticMatrix{(1 + side) / 2, (1 - side) / 2, side, -side}
+		if mixed[0].Channels != 4 || mixed[0].StaticMatrix != want {
+			t.Fatalf("width %g: got %v want %v",
+				separation,
+				mixed[0],
+				want)
+		}
+	}
+}
+
 func TestStereoMatchesPanStages(t *testing.T) {
 	pans := []panning.Position{
 		panning.CenterAhead, panning.SurroundPosition,
@@ -53,18 +78,37 @@ func TestStereoMatchesPanStages(t *testing.T) {
 	}
 	var bus StereoMixer
 	var src testStream
-	for _, width := range []float32{0, 0.25, 0.9, 1} {
-		center := PanMixerStereo.GetMixingMatrix(panning.CenterAhead, width)
+	for _, width := range []float32{0, 0.25, 0.5, 0.9, 1, 1.5} {
+		center := PanMixerStereo.GetMixingMatrix(panning.CenterAhead, 1)
 		for _, pan := range pans {
-			gains := PanMixerStereo.GetMixingMatrix(pan, width).Apply(1)
+			gains := PanMixerStereo.GetMixingMatrix(pan, 1).Apply(1)
 			for _, ch := range []int{0, 1, 2, 4} {
 				for _, x := range []volume.Volume{0, 0.125, -0.85, 1e-19, 1.1e-18, 2} {
 					src.value = volume.Matrix{Channels: ch, StaticMatrix: volume.StaticMatrix{x, -0.25, 0.47, -1}}
 					bus.Begin(1, width)
 					bus.MixVoice(0, pan, &src, &src, sampling.Pos{}, 1)
-					want := gains.ApplyToMatrix(center.ApplyToMatrix(src.value.Apply(1)))
-					if bus.Frames[0] != (StereoFrame{want.Get(0), want.Get(1)}) {
-						t.Fatalf("pan %v width %g ch %d x %g: got %v want %v", pan, width, ch, x, bus.Frames[0], want)
+					bus.ApplyMaster(1)
+					input := center.ApplyToMatrix(src.value.Apply(1))
+					pair := gains.ApplyToMatrix(input)
+					left, right := pair.Get(0), pair.Get(1)
+					if width != 1 {
+						mid, side := (left+right)/2, (left-right)*volume.Volume(width)/2
+						left, right = mid+side, mid-side
+					}
+
+					want := StereoFrame{left.ApplySingle(1), right.ApplySingle(1)}
+					stem := Data{Data: MixBuffer{input}, PanMatrix: gains, Volume: 1}
+					stem.SetOutputSeparation(width)
+					var flat MixBuffer
+					flat.Flatten(1, []ChannelData{{stem}})
+					if bus.Frames[0] != want || (StereoFrame{flat[0].Get(0).ApplySingle(1), flat[0].Get(1).ApplySingle(1)}) != want {
+						t.Fatalf("pan %v width %g ch %d x %g: got %v want %v",
+							pan,
+							width,
+							ch,
+							x,
+							bus.Frames[0],
+							want)
 					}
 				}
 			}

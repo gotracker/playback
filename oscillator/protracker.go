@@ -1,26 +1,49 @@
 package oscillator
 
 import (
-	"math/rand"
-
 	"github.com/gotracker/playback/voice/oscillator"
 )
 
 var (
-	protrackerSineTable = [32]uint8{
-		0, 24, 49, 74, 97, 120, 141, 161, 180, 197, 212, 224, 235, 244, 250, 253,
-		255, 253, 250, 244, 235, 224, 212, 197, 180, 161, 141, 120, 97, 74, 49, 24,
+	protrackerSineTable = [32]int8{
+		0, 12, 25, 37, 49, 60, 71, 81, 90, 98, 106, 112, 117, 122, 125, 126,
+		127, 126, 125, 122, 117, 112, 106, 98, 90, 81, 71, 60, 49, 37, 25, 12,
+	}
+	protrackerRandomTable = [64]int8{
+		98, -127, -43, 88, 102, 41, -65, -94, 125, 20, -71, -86, -70, -32, -16, -96,
+		17, 72, 107, -5, 116, -69, -62, -40, 10, -61, 65, 109, -18, -38, -13, -76,
+		-23, 88, 21, -94, 8, 106, 21, -112, 6, 109, 20, -88, -30, 9, -127, 118,
+		42, -34, 89, -4, -51, -72, 21, -29, 112, 123, 84, -101, -92, 98, -54, -95,
 	}
 )
 
 // GetProtrackerSine returns the sine value for a particular position using the
 // Protracker-compliant half-period sine table
 func GetProtrackerSine(pos int) float32 {
-	sin := float32(protrackerSineTable[pos&0x1f]) / 255
-	if pos > 32 {
+	sin := float32(protrackerSineTable[pos&31]) / 127
+	if pos&32 != 0 {
 		return -sin
 	}
 	return sin
+}
+
+func FT2AutoWave(shape, phase uint8) (int, uint8) {
+	switch oscillator.WaveTableSelect(shape) {
+	case WaveTableSelectSquareRetrigger:
+		if phase < 128 {
+			return -64, phase
+		}
+
+		return 64, phase
+	case WaveTableSelectSawtoothRetrigger:
+		return (64-int(phase)/2)&127 - 64, phase
+	case WaveTableSelectInverseSawtoothRetrigger:
+		return (64+int(phase)/2)&127 - 64, phase
+	case WaveTableSelectRandomRetrigger:
+		return int(protrackerRandomTable[phase&63]), phase + 1
+	default:
+		return -int(impulseSineTable[phase]), phase
+	}
 }
 
 // protrackerOscillator is an oscillator using the protracker sine table
@@ -35,45 +58,63 @@ func NewProtrackerOscillator() oscillator.Oscillator {
 }
 
 func (o protrackerOscillator) Clone() oscillator.Oscillator {
-	return &protrackerOscillator{
-		Table: o.Table,
-		Pos:   0,
-	}
+	return &o
 }
 
 // GetWave returns the wave amplitude for the current position
 func (o protrackerOscillator) GetWave(depth float32) float32 {
-	var vib float32
+	pos := int(o.Pos) & 63
+	var wave int
 	switch o.Table {
 	case WaveTableSelectSineRetrigger, WaveTableSelectSineContinue:
-		vib = GetProtrackerSine(int(o.Pos))
-	case WaveTableSelectSawtoothRetrigger, WaveTableSelectSawtoothContinue:
-		vib = (32.0 - float32(o.Pos&0x3f)) / 32.0
-	case WaveTableSelectInverseSawtoothRetrigger:
-		vib = -(32.0 - float32(o.Pos&0x3f)) / 32.0
-	case WaveTableSelectSquareRetrigger, WaveTableSelectSquareContinue:
-		v := GetProtrackerSine(int(o.Pos))
-		if v > 0 {
-			vib = 1.0
-		} else {
-			vib = -1.0
+		wave = int(protrackerSineTable[pos&31])
+		if pos >= 32 {
+			wave = -wave
 		}
+
+	case WaveTableSelectSawtoothRetrigger, WaveTableSelectSawtoothContinue, WaveTableSelectInverseSawtoothRetrigger:
+		wave = -4 * pos
+		if pos >= 32 {
+			wave += 255
+		}
+
+		if o.Table == WaveTableSelectInverseSawtoothRetrigger {
+			wave = -wave
+		}
+
+	case WaveTableSelectSquareRetrigger, WaveTableSelectSquareContinue:
+		wave = 127
+		if pos >= 32 {
+			wave = -wave
+		}
+
 	case WaveTableSelectRandomRetrigger, WaveTableSelectRandomContinue:
-		vib = GetProtrackerSine(rand.Intn(0x3f))
+		wave = int(protrackerRandomTable[pos])
 	}
-	delta := vib * depth
-	return delta
+
+	return float32(wave) * depth / 127
+}
+
+func (o protrackerOscillator) FT2Ramp(depth float32, vibrato oscillator.Oscillator) float32 {
+	if vibrato == nil {
+		return -o.GetWave(depth)
+	}
+
+	ramp := int(o.Pos&31) * 4
+	if source, ok := vibrato.(*protrackerOscillator); ok && source.Pos&32 != 0 {
+		ramp = 127 - ramp
+	}
+
+	if o.Pos&32 != 0 {
+		ramp = -ramp
+	}
+
+	return float32(ramp) * depth / 127
 }
 
 // Advance advances the oscillator position by the specified amount
 func (o *protrackerOscillator) Advance(speed int) {
-	o.Pos += int8(speed)
-	for o.Pos < 0 {
-		o.Pos += 64
-	}
-	for o.Pos > 63 {
-		o.Pos -= 64
-	}
+	o.Pos = int8((int(o.Pos) + speed) & 63)
 }
 
 // SetWaveform sets the waveform for the current oscillator

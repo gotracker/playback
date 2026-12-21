@@ -18,8 +18,11 @@ func (e SetChannelVolume[TPeriod]) String() string {
 }
 
 func (e SetChannelVolume[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
-	v := max(itVolume.FineVolume(e), itVolume.MaxItFineVolume)
-	return m.SetChannelMixingVolume(ch, v)
+	if e > SetChannelVolume[TPeriod](itVolume.MaxItVolume) {
+		return nil
+	}
+
+	return m.SetChannelMixingVolume(ch, itVolume.FineVolume(e)*2)
 }
 
 func (e SetChannelVolume[TPeriod]) TraceData() string {

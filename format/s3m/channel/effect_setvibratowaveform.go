@@ -19,8 +19,20 @@ func (e SetVibratoWaveform) String() string {
 }
 
 func (e SetVibratoWaveform) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
-	x := DataEffect(e) & 0x0f
-	return m.SetChannelOscillatorWaveform(ch, machine.OscillatorVibrato, oscillator.WaveTableSelect(x))
+	return setWaveform(ch, m, machine.OscillatorVibrato, oscillator.WaveTableSelect(e))
+}
+
+func setWaveform(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], which machine.Oscillator, selector oscillator.WaveTableSelect) error {
+	mem, err := machine.GetChannelMemory[*Memory](m, ch)
+	if err != nil {
+		return err
+	}
+
+	if mem.FT2Waveforms() {
+		return m.SetChannelOscillatorWaveform(ch, which, selector&7)
+	}
+
+	return m.SetChannelOscillatorWaveform(ch, which, selector&3)
 }
 
 func (e SetVibratoWaveform) TraceData() string {

@@ -1,7 +1,7 @@
 package oscillator
 
 import (
-	"math/rand"
+	"math/rand/v2"
 
 	"github.com/gotracker/playback/voice/oscillator"
 )
@@ -58,28 +58,63 @@ func GetImpulseSawtooth(pos int) float32 {
 	return float32(impulseSawtoothTable[pos&0xff]) / 64
 }
 
-// impulseOscillator is an oscillator using the protracker sine table
 type impulseOscillator struct {
-	Table oscillator.WaveTableSelect
-	Pos   uint8
-	Mul   uint8
-	Delay uint8 // only used for random waveforms (speed as delay)
+	Table      oscillator.WaveTableSelect
+	Pos        uint8
+	Mul        uint8
+	preAdvance bool
+	panbrello  bool
+	held       int
+	random     rand.PCG
 }
 
 // NewImpulseTrackerOscillator creates a new ImpulseTracker-compatible oscillator
 func NewImpulseTrackerOscillator(mul uint8) oscillator.Oscillator {
-	return &impulseOscillator{
-		Mul: mul,
-	}
+	return newImpulseOscillator(mul)
+}
+
+func newImpulseOscillator(mul uint8) *impulseOscillator {
+	return &impulseOscillator{Mul: mul, random: *rand.NewPCG(rand.Uint64(), rand.Uint64())}
+}
+
+func NewImpulseVibrato() oscillator.Oscillator {
+	osc := newImpulseOscillator(4)
+	osc.preAdvance = true
+	return osc
+}
+
+func NewImpulsePanbrello() oscillator.Oscillator {
+	osc := newImpulseOscillator(1)
+	osc.panbrello = true
+	return osc
 }
 
 func (o impulseOscillator) Clone() oscillator.Oscillator {
-	return &impulseOscillator{
-		Table: o.Table,
-		Pos:   0,
-		Mul:   o.Mul,
-		Delay: 0,
+	return &o
+}
+
+func (o *impulseOscillator) draw() int {
+	return int(o.random.Uint64()>>57) - 64
+}
+
+func (o *impulseOscillator) NextWave(speed int, depth float32) float32 {
+	if o.panbrello && o.Table == WaveTableSelectRandomRetrigger {
+		if o.Pos == 0 || int(o.Pos) >= speed {
+			o.held = o.draw()
+			o.Pos = 0
+		}
+		o.Pos++
+		return float32(o.held) * depth / 64
 	}
+
+	if o.preAdvance {
+		o.Advance(speed)
+		return o.GetWave(depth)
+	}
+
+	value := o.GetWave(depth)
+	o.Advance(speed)
+	return value
 }
 
 // GetWave returns the wave amplitude for the current position
@@ -93,38 +128,28 @@ func (o *impulseOscillator) GetWave(depth float32) float32 {
 	case WaveTableSelectInverseSawtoothRetrigger:
 		vib = -GetImpulseSawtooth(int(o.Pos))
 	case WaveTableSelectSquareRetrigger, WaveTableSelectSquareContinue:
-		v := GetImpulseSine(int(o.Pos))
-		if v > 0 {
-			vib = 1.0
-		} else {
-			vib = -1.0
+		if o.Pos < 128 {
+			vib = 1
 		}
 	case WaveTableSelectRandomRetrigger, WaveTableSelectRandomContinue:
-		if o.Delay > 0 {
-			o.Delay--
-			vib = 0
-		} else {
-			vib = GetImpulseSine(rand.Intn(0xff))
-		}
+		vib = float32(o.draw()) / 64
 	}
+
 	delta := vib * depth
 	return delta
 }
 
 // Advance advances the oscillator position by the specified amount
 func (o *impulseOscillator) Advance(speed int) {
-	if o.Table == WaveTableSelectRandomRetrigger || o.Table == WaveTableSelectRandomContinue {
-		// IT random waveform: speed acts as a delay between random picks
-		if o.Delay == 0 {
-			o.Delay = uint8(speed)
-		}
-		return
-	}
 	o.Pos += uint8(speed) * o.Mul
 }
 
 // SetWaveform sets the waveform for the current oscillator
 func (o *impulseOscillator) SetWaveform(table oscillator.WaveTableSelect) {
+	if o.panbrello {
+		o.HardReset()
+	}
+
 	o.Table = table
 }
 
@@ -151,5 +176,6 @@ func (o *impulseOscillator) reset(hard bool) {
 
 	if doReset {
 		o.Pos = 0
+		o.held = 0
 	}
 }

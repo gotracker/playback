@@ -83,24 +83,28 @@ func (src *Source) PrepareBlockVoice() (mixing.BlockSource, mixing.BlockStage, b
 }
 
 func (src *Source) RenderMono(dst []volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
-	return src.render(pos, step, dst)
+	return src.render(pos, sampling.NewIncrement(float64(step)), dst)
 }
 
 func (src *Source) RenderStereo(left, right []volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
-	return src.render(pos, step, left, right)
+	return src.render(pos, sampling.NewIncrement(float64(step)), left, right)
 }
 
 func (src *Source) RenderQuad(dst [4][]volume.Volume, pos sampling.Pos, step float32) sampling.Pos {
-	return src.render(pos, step, dst[:]...)
+	return src.render(pos, sampling.NewIncrement(float64(step)), dst[:]...)
 }
 
-func (src *Source) render(pos sampling.Pos, step float32, lanes ...[]volume.Volume) sampling.Pos {
+func (src *Source) RenderFixed(pos sampling.Pos, step sampling.Increment, dst [4][]volume.Volume) sampling.Pos {
+	return src.render(pos, step, dst[:src.channels]...)
+}
+
+func (src *Source) render(pos sampling.Pos, step sampling.Increment, lanes ...[]volume.Volume) sampling.Pos {
 	for idx := range lanes[0] {
 		for channel, lane := range lanes {
 			lane[idx] = src.generate(channel, pos)
 		}
 
-		pos.Add(step)
+		pos.Advance(step)
 	}
 
 	return pos

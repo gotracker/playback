@@ -14,7 +14,8 @@ func Factory(name string, instrumentRate frequency.Frequency, params any) (filte
 		// nothing
 
 	case "amigalpf":
-		f = filter.NewAmigaLPF(instrumentRate)
+		response, _ := params.(filter.AmigaResponse)
+		f = filter.NewAmigaResponse(instrumentRate, response, true)
 
 	default:
 		return nil, fmt.Errorf("unsupported filter name: %q", name)

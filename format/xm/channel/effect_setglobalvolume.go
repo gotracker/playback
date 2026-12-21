@@ -18,7 +18,7 @@ func (e SetGlobalVolume[TPeriod]) String() string {
 }
 
 func (e SetGlobalVolume[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) error {
-	v := xmVolume.XmVolume(DataEffect(max(e, 0x40)))
+	v := xmVolume.XmVolume(min(e, 0x40))
 	return m.SetGlobalVolume(v)
 }
 

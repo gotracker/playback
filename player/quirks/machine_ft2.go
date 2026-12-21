@@ -27,15 +27,16 @@ func GetXMMachineSettingsAmiga(profile Profile, vf voice.VoiceFactory[period.Ami
 	defs := getXMDefaults(profile)
 
 	return &settings.MachineSettings[period.Amiga, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
-		PeriodConverter:     defs.AmigaPeriod,
-		GetFilterFactory:    defs.FilterFactory.(func(string, frequency.Frequency, any) (filter.Filter, error)),
-		GetVibratoFactory:   defs.VibratoFactory.(func() (oscillator.Oscillator, error)),
-		GetTremoloFactory:   defs.TremoloFactory.(func() (oscillator.Oscillator, error)),
-		GetPanbrelloFactory: defs.PanbrelloFactory.(func() (oscillator.Oscillator, error)),
-		VoiceFactory:        vf,
-		OPL2Enabled:         false,
-		ModLimits:           false,
-		Quirks:              Resolve(profile),
+		PeriodConverter:      defs.AmigaPeriod,
+		GetFilterFactory:     defs.FilterFactory.(func(string, frequency.Frequency, any) (filter.Filter, error)),
+		GetVibratoFactory:    defs.VibratoFactory.(func() (oscillator.Oscillator, error)),
+		GetTremoloFactory:    defs.TremoloFactory.(func() (oscillator.Oscillator, error)),
+		GetPanbrelloFactory:  defs.PanbrelloFactory.(func() (oscillator.Oscillator, error)),
+		VoiceFactory:         vf,
+		OPL2Enabled:          false,
+		ModLimits:            false,
+		ContinuousDelayTicks: true,
+		Quirks:               Resolve(profile),
 	}
 }
 
@@ -43,15 +44,16 @@ func GetXMMachineSettingsLinear(profile Profile, vf voice.VoiceFactory[period.Li
 	defs := getXMDefaults(profile)
 
 	return &settings.MachineSettings[period.Linear, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
-		PeriodConverter:     defs.LinearPeriod,
-		GetFilterFactory:    defs.FilterFactory.(func(string, frequency.Frequency, any) (filter.Filter, error)),
-		GetVibratoFactory:   defs.VibratoFactory.(func() (oscillator.Oscillator, error)),
-		GetTremoloFactory:   defs.TremoloFactory.(func() (oscillator.Oscillator, error)),
-		GetPanbrelloFactory: defs.PanbrelloFactory.(func() (oscillator.Oscillator, error)),
-		VoiceFactory:        vf,
-		OPL2Enabled:         false,
-		ModLimits:           false,
-		Quirks:              Resolve(profile),
+		PeriodConverter:      defs.LinearPeriod,
+		GetFilterFactory:     defs.FilterFactory.(func(string, frequency.Frequency, any) (filter.Filter, error)),
+		GetVibratoFactory:    defs.VibratoFactory.(func() (oscillator.Oscillator, error)),
+		GetTremoloFactory:    defs.TremoloFactory.(func() (oscillator.Oscillator, error)),
+		GetPanbrelloFactory:  defs.PanbrelloFactory.(func() (oscillator.Oscillator, error)),
+		VoiceFactory:         vf,
+		OPL2Enabled:          false,
+		ModLimits:            false,
+		ContinuousDelayTicks: true,
+		Quirks:               Resolve(profile),
 	}
 }
 

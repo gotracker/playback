@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync/atomic"
 
 	"github.com/gotracker/playback/mixing/volume"
@@ -86,6 +87,11 @@ type SourcePlan struct {
 	graph       *BusGraph
 	slots       map[int][]busTap
 	instruments map[int][]busTap
+}
+
+type SourceRoute struct {
+	graph *BusGraph
+	taps  []busTap
 }
 
 func NewBusGraph(buses []Bus, maxFrames int) (*BusGraph, error) {
@@ -328,18 +334,49 @@ func (plan *SourcePlan) lookup(slot int, source any) ([]busTap, bool) {
 	return taps, found
 }
 
-func (graph *BusGraph) SourceLevels(slot int, source any) (dry, wet float64) {
+func (graph *BusGraph) SourceRoute(slot int, source any) SourceRoute {
 	if graph == nil || graph.sources == nil {
-		return 1, 0
+		return SourceRoute{}
 	}
 
 	taps, found := graph.sources.lookup(slot, source)
 	if !found {
+		return SourceRoute{}
+	}
+
+	return SourceRoute{graph: graph, taps: taps}
+}
+
+func (route SourceRoute) Muted() bool {
+	return route.graph != nil && len(route.taps) == 0
+}
+
+func (route SourceRoute) Equal(other SourceRoute) bool {
+	return route.graph == other.graph && slices.Equal(route.taps, other.taps)
+}
+
+func (route SourceRoute) AddReturn(output *StereoMixer, frames []StereoFrame) {
+	if route.graph != nil {
+		if route.graph == output.Graph {
+			route.graph.sendVoice(route.taps, frames)
+		}
+		return
+	}
+
+	for index, pair := range frames {
+		output.Frames[index][0] += pair[0]
+		output.Frames[index][1] += pair[1]
+	}
+}
+
+func (graph *BusGraph) SourceLevels(slot int, source any) (dry, wet float64) {
+	route := graph.SourceRoute(slot, source)
+	if route.graph == nil {
 		return 1, 0
 	}
 
 	var levels [2]busLevel
-	for _, tap := range taps {
+	for _, tap := range route.taps {
 		levels[tap.input].add(graph.nodes[tap.to].levels[tap.output], tap.gain)
 	}
 

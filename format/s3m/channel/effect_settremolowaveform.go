@@ -19,8 +19,7 @@ func (e SetTremoloWaveform) String() string {
 }
 
 func (e SetTremoloWaveform) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
-	x := DataEffect(e) & 0x0f
-	return m.SetChannelOscillatorWaveform(ch, machine.OscillatorTremolo, oscillator.WaveTableSelect(x))
+	return setWaveform(ch, m, machine.OscillatorTremolo, oscillator.WaveTableSelect(e))
 }
 
 func (e SetTremoloWaveform) TraceData() string {

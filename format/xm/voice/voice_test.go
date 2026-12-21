@@ -13,6 +13,8 @@ import (
 	"github.com/gotracker/playback/period"
 	voiceCore "github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/autovibrato"
+	"github.com/gotracker/playback/voice/envelope"
+	"github.com/gotracker/playback/voice/loop"
 	"github.com/gotracker/playback/voice/pcm"
 )
 
@@ -70,6 +72,57 @@ func TestXMVoiceSetupAndSample(t *testing.T) {
 	}
 	if fv := v.GetFinalVolume(); fv <= 0 {
 		t.Fatalf("expected final volume > 0, got %v", fv)
+	}
+}
+
+func TestXMPanSustain(t *testing.T) {
+	for _, test := range []struct {
+		release, loopEnd int
+		want             []int
+	}{
+		{1, 0, []int{0, 1, 2, 3, 4, 5, 6, 6}},
+		{4, 0, []int{0, 1, 2, 2, 2, 2, 2, 2}},
+		{3, 2, []int{0, 1, 0, 1, 2, 3, 4, 5}},
+		{1, 4, []int{0, 1, 2, 3, 0, 1, 2, 3}},
+	} {
+		inst := makeXMInstrument()
+		payload := inst.Inst.(*instrument.PCM[xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning])
+		payload.PanEnv = envelope.Envelope[xmPanning.Panning]{Enabled: true, Length: 6,
+			Values: []envelope.Point[xmPanning.Panning]{
+				{Length: 6, Y: 128},
+				{Pos: 6, Y: 188},
+			},
+			Sustain: &loop.Normal{Settings: loop.Settings{Begin: 2, End: 3}},
+		}
+
+		if test.loopEnd != 0 {
+			payload.PanEnv.Loop = &loop.Normal{Settings: loop.Settings{End: test.loopEnd}}
+		}
+
+		current := makeXMVoice().(*xmVoice[period.Linear])
+		if err := current.Setup(&inst); err != nil {
+			t.Fatal(err)
+		}
+
+		current.Attack()
+		for tick, want := range test.want {
+			if tick == test.release {
+				current.Release()
+			}
+
+			if current.GetPanEnvelopePosition() != want || int(current.GetCurrentPanEnvelope()) != 128+10*want {
+				t.Fatalf("release %d loop %d tick %d: position %d value %d",
+					test.release,
+					test.loopEnd,
+					tick,
+					current.GetPanEnvelopePosition(),
+					current.GetCurrentPanEnvelope())
+			}
+
+			if err := current.Tick(); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
