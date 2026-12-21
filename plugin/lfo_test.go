@@ -25,6 +25,19 @@ func (target *controlTarget) SendMIDI(message [3]byte) {
 	target.messages = append(target.messages, message)
 }
 
+func TestLFOFollowTempo(t *testing.T) {
+	control := newLFO(nil)
+	control.SetParameter(3, 1)
+	context := Context{Rate: 8000, BPM: 114, ExternalBPM: 113.75}
+	block := make([]mixing.StereoFrame, 2000)
+	control.Process(block, block, context)
+	if want := 0.25 * 113.75 / 120; math.Abs(control.phase-want) > 1e-12 {
+		t.Fatalf("fractional clock: phase %g, want %g",
+			control.phase,
+			want)
+	}
+}
+
 func TestLFO(t *testing.T) {
 	saved := savedDMO(0)
 	copy(saved.Type[:], "OMPT")

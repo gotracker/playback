@@ -70,7 +70,21 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) publ
 	}
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) publishDrain(frames int) {
+	position := &m.echoes.timeline.position
+	if position.Rate <= 0 || !position.Playing || frames <= 0 {
+		return
+	}
+
+	position.Draining = true
+	position.Frames = frames
+	m.publish(*position)
+	position.Frame += int64(frames)
+	position.PPQ += float64(frames) * position.Tempo / (60 * float64(position.Rate))
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) publishTick(frames, rate int) {
+	m.echoes.tickFrames = frames
 	clock := &m.echoes.timeline
 	if clock.closed || frames <= 0 || rate <= 0 || (m.us.Transport.Observer == nil && len(m.echoes.slots) == 0) {
 		return
@@ -97,11 +111,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) publ
 
 	clock.patternChange = false
 	position.Playing = true
+	position.Draining = false
 	position.Rate, position.Frames = rate, frames
 	position.Numerator, position.Denominator = measure/beat, 4
 	position.Tempo = float64(rate) * 60 / (float64(frames) * float64(max(1, m.tempo)) * float64(beat))
+	m.echoes.bpm = m.bpm
 	if clock.external > 0 {
 		position.Tempo = clock.external
+		m.echoes.bpm = int(math.Round(clock.external))
 	}
 
 	position.Bar, position.PPQ = clock.bar, clock.bar+clock.fraction

@@ -63,7 +63,7 @@ func (control *lfo) SetParameter(index int, value float32) bool {
 	return true
 }
 
-func (control *lfo) frequency(bpm int) float64 {
+func (control *lfo) frequency(bpm float64) float64 {
 	rate := 0.25 * (math.Exp2(float64(control.values[2])*8) - 1)
 	if control.values[3] < 0.5 {
 		return rate
@@ -86,7 +86,7 @@ func (control *lfo) frequency(bpm int) float64 {
 		multiple = 4.0 / 3
 	}
 
-	return math.Exp2(base) * multiple * float64(bpm) / 120
+	return math.Exp2(base) * multiple * bpm / 120
 }
 
 func (control *lfo) Process(input, output []mixing.StereoFrame, context Context) {
@@ -145,5 +145,10 @@ func (control *lfo) Process(input, output []mixing.StereoFrame, context Context)
 		}
 	}
 
-	control.phase += control.frequency(context.BPM) / float64(context.Rate) * float64(len(input))
+	bpm := context.ExternalBPM
+	if bpm == 0 {
+		bpm = float64(context.BPM)
+	}
+
+	control.phase += control.frequency(bpm) / float64(context.Rate) * float64(len(input))
 }

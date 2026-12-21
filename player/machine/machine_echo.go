@@ -509,6 +509,7 @@ func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequen
 			}
 
 			path.context.BPM = rack.bpm
+			path.context.ExternalBPM = rack.timeline.external
 			path.context.TickFrames = rack.tickFrames
 			path.outputDelay.resize(slot.returnDelay)
 			if buffer := path.mix(output, samples, rate, slot.mix, destination); buffer != nil {

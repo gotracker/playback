@@ -106,8 +106,12 @@ zero-based frame offset in the current block. `Transport.DelayFrames` includes
 the queued frame count and the supplied signed port latency, clamped at zero.
 `RowsPerBeat`, `RowsPerMeasure` and `LegacyPPQ` select the musical time model.
 `machine.TransportControl` supports pause, resume, seek, stop, end and external
-tempo (zero releases tempo control). The caller must also suspend ticking while
-paused. Drain stereo tails before ending the transport and closing the machine.
+tempo (zero releases tempo control). While following a clock, `plugin.Context.BPM`
+reports the nearest whole BPM and `ExternalBPM` carries the exact tempo. With
+no external clock, `BPM` reports the song BPM and `ExternalBPM` is zero.
+The caller must also suspend ticking while paused. Drain stereo or premix tails
+before ending the transport and closing the machine. During a drain, `Draining`
+is true and PPQ advances by audio frames at the last tempo, not by tracker ticks.
 
 ## Bugs
 

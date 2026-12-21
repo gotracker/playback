@@ -64,16 +64,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	}
 
 	oldSlots := cap(m.buffers.slots)
-	frame, err := m.prepareRenderFrame(s)
+	frame, err := m.prepareRenderFrame(s, tailFrames)
 	if err != nil {
 		return nil, err
 	}
 
 	frame.details.Telemetry = stats
-	if tailFrames > 0 {
-		frame.draining = true
-		frame.details.Samples = min(tailFrames, max(1, frame.details.Samples))
-		frame.premix.SamplesLen = frame.details.Samples
+	if frame.draining {
 		frame.premix.MixerVolume = m.buffers.lastGain
 		frame.premix.Userdata = nil
 	}
@@ -219,14 +216,17 @@ func (frame *renderFrame) silentData() mixing.Data {
 	return mixing.Data{Data: samples, PanMatrix: frame.centerAheadPan, SamplesLen: details.Samples}
 }
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareRenderFrame(s *sampler.Sampler) (renderFrame, error) {
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareRenderFrame(s *sampler.Sampler, tailFrames int) (renderFrame, error) {
 	tickDuration := m.songData.GetTickDuration(m.bpm)
 	if tickDuration <= 0 {
 		return renderFrame{}, fmt.Errorf("unexpected tick duration: %v", tickDuration)
 	}
 
 	samples := int(float64(s.SampleRate) * tickDuration.Seconds())
-	if clock := &m.echoes.timeline; clock.external > 0 {
+	if tailFrames > 0 {
+		samples = min(tailFrames, max(1, m.echoes.tickFrames))
+		tickDuration = time.Duration(float64(time.Second) * float64(samples) / float64(s.SampleRate))
+	} else if clock := &m.echoes.timeline; clock.external > 0 {
 		beat, _ := m.signature()
 		exact := float64(s.SampleRate)*60/(clock.external*float64(beat*max(1, m.tempo))) + clock.residual
 		samples = max(1, int(exact))
@@ -235,8 +235,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 	}
 
 	frame := renderFrame{
-		stereo:  s.Stereo,
-		workers: s.Workers,
+		draining: tailFrames > 0,
+		stereo:   s.Stereo,
+		workers:  s.Workers,
 		premix: output.PremixData{
 			SamplesLen:  samples,
 			MixerVolume: m.gv.ToVolume() * m.mv,
@@ -528,8 +529,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		return nil, err
 	}
 
-	m.echoes.bpm, m.echoes.tickFrames = m.bpm, frame.details.Samples
-	m.publishTick(frame.details.Samples, int(frame.details.SampleRate))
+	if frame.draining {
+		m.publishDrain(frame.details.Samples)
+	} else {
+		m.publishTick(frame.details.Samples, int(frame.details.SampleRate))
+	}
+
 	mixData = m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate, mixData)
 	if mix := m.soundBlaster; mix != nil {
 		mix.SetPlaybackRate(int(frame.details.SampleRate))
@@ -552,15 +557,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DrainVoiceTails(bus *mixing.StereoMixer) {
-	position := &m.echoes.timeline.position
-	if position.Rate > 0 && position.Playing {
-		position.Draining = true
-		position.Frames = len(bus.Frames)
-		m.publish(*position)
-		position.Frame += int64(position.Frames)
-		position.PPQ += float64(position.Frames) * position.Tempo / (60 * float64(position.Rate))
-	}
-
+	m.publishDrain(len(bus.Frames))
 	bus.SetMixProfile(m.us.MixProfile)
 	var counts mixing.VoiceCounts
 	remaining := 0

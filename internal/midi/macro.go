@@ -71,46 +71,30 @@ func Internal(data []byte) bool {
 
 func Messages(data []byte, send func([]byte) error) error {
 	var running byte
+
+nextMessage:
 	for len(data) > 0 {
 		status := data[0]
-		if status == 0xf0 {
-			length := 4
-			internal := Internal(data)
-			if !internal {
-				length = bytes.IndexByte(data, 0xf7) + 1
-				if length == 0 {
-					data = append(data[:len(data):len(data)], 0xf7)
-					length = len(data)
-				}
-			}
-
-			if len(data) < length {
+		if Internal(data) {
+			if len(data) < 4 {
 				break
 			}
 
-			message := data[:length:length]
-			if !internal {
-				var payload []byte
-				for index, value := range message {
-					if value >= 0xf8 {
-						if err := send(message[index : index+1 : index+1]); err != nil {
-							return err
-						}
-
-						if payload == nil {
-							payload = append(make([]byte, 0, length), message[:index]...)
-						}
-					} else if payload != nil {
-						payload = append(payload, value)
-					}
-				}
-
-				if payload != nil {
-					message = payload
-				}
+			if err := send(data[:4:4]); err != nil {
+				return err
 			}
 
-			if err := send(message); err != nil {
+			data = data[4:]
+			continue
+		}
+
+		if status >= 0xf0 && status < 0xf8 {
+			running = 0
+		}
+
+		if status == 0xf0 {
+			length, err := sendSysEx(data, send)
+			if err != nil {
 				return err
 			}
 
@@ -150,6 +134,8 @@ func Messages(data []byte, send func([]byte) error) error {
 				if err := send(data[:1:1]); err != nil {
 					return err
 				}
+			} else if data[0] >= 0x80 {
+				continue nextMessage
 			} else {
 				message[index] = data[0]
 				index++
@@ -164,4 +150,42 @@ func Messages(data []byte, send func([]byte) error) error {
 	}
 
 	return nil
+}
+
+func sendSysEx(data []byte, send func([]byte) error) (int, error) {
+	var payload []byte
+	length := 1
+	for length < len(data) {
+		value := data[length]
+		if value >= 0x80 && value < 0xf8 {
+			break
+		}
+
+		if value >= 0xf8 {
+			if err := send(data[length : length+1 : length+1]); err != nil {
+				return 0, err
+			}
+
+			if payload == nil {
+				payload = bytes.Clone(data[:length])
+			}
+		} else if payload != nil {
+			payload = append(payload, value)
+		}
+
+		length++
+	}
+
+	if length < len(data) && data[length] == 0xf7 {
+		length++
+		if payload == nil {
+			return length, send(data[:length:length])
+		}
+	}
+
+	if payload == nil {
+		payload = data[:length:length]
+	}
+
+	return length, send(append(payload, 0xf7))
 }

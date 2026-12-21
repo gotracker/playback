@@ -15,10 +15,11 @@ type Target interface {
 }
 
 type Context struct {
-	Target     Target
-	TickFrames int
-	Rate       int
-	BPM        int
+	Target      Target
+	TickFrames  int
+	Rate        int
+	BPM         int
+	ExternalBPM float64
 }
 
 type Processor interface {

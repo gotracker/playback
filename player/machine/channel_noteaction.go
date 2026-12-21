@@ -153,6 +153,8 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 			override := m.us.InstrumentRoutes[c.prev.InstrumentNumber]
 			if _, plugin := inst.GetData().(instrument.Plugin); plugin || override != 0 {
 				c.cv.Stop()
+				c.target.Pos.Reset()
+
 				if override == 0 {
 					override = inst.Static.PluginSlot
 				}
@@ -160,7 +162,8 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 				c.pluginSlot = m.echoes.route(int(ch), override)
 				if c.pluginSlot != 0 && !c.cv.IsMuted() {
 					midi := m.MIDIMacroValue(ch, 'c')
-					key := min(byte(c.prev.Semitone), 127)
+					_, mapped := m.songData.GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
+					key := min(byte(mapped), 127)
 					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, 127})
 					c.pluginOff = [3]byte{0x80 | midi, key, 0}
 				}

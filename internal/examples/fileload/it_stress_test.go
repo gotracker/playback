@@ -1440,8 +1440,11 @@ func TestITHostedInstrument(t *testing.T) {
 	data.FilterPlugins = map[int]filter.Info{0: {Saved: saved}}
 	data.Instruments[0].Inst = instrument.Plugin{MIDIChannel: 3}
 	data.Instruments[0].Static.PluginSlot = 1
+	data.InstrumentNoteMap = map[uint8]layout.SemitoneSamples{1: {60: layout.NewSemitoneSample(0, 72)}}
 	data.Patterns[0][0].(layout.Row[period.Linear])[1] = channel.Data[period.Linear]{}
-	data.Patterns[0][1].(layout.Row[period.Linear])[0].Note = 255
+	data.Patterns[0][1].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{}
+	data.Patterns[0][2].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagNote, Note: 255}
+
 	host := &hostedInstrument{}
 	player, err := machine.NewMachine(data, settings.UserSettings{VST2Host: host})
 	if err != nil {
@@ -1449,12 +1452,12 @@ func TestITHostedInstrument(t *testing.T) {
 	}
 
 	out := pullOutput(8000)
-	for tick := range 2 {
+	for tick := range 3 {
 		if err := player.Tick(out); err != nil {
 			t.Fatal(err)
 		}
 
-		if (out.Stereo.Frames[0][0] > 0) != (tick == 0) {
+		if (out.Stereo.Frames[0][0] > 0) != (tick < 2) {
 			t.Fatalf("tick %d: %v events %v",
 				tick,
 				out.Stereo.Frames[0],
@@ -1465,7 +1468,14 @@ func TestITHostedInstrument(t *testing.T) {
 	closer := player.(interface{ Close() error })
 	closer.Close()
 	closer.Close()
-	if host.opened != 1 || host.closed != 1 || len(host.events) != 2 || host.events[0][0] != 0x92 || host.events[1][0] != 0x82 || host.events[0][1] != host.events[1][1] {
+	want := [][3]byte{{0x92, 72, 127}, {0x82, 72, 0}}
+	if !slices.Equal(host.events, want) {
+		t.Fatalf("expected a held remapped note and release: got %x, want %x",
+			host.events,
+			want)
+	}
+
+	if host.opened != 1 || host.closed != 1 {
 		t.Fatalf("host %+v",
 			host)
 	}
