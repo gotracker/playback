@@ -38,6 +38,7 @@ type UserSettings struct {
 	SkipRowText          bool
 	IgnoreUnknownEffect  bool
 	EnableNewNoteActions bool
+	ITAllSubsongs        bool
 	CubicInterpolation   bool
 	Resampler            *sampling.Resampler
 	Paula                sampling.PaulaModel
@@ -95,6 +96,7 @@ func (s *UserSettings) Reset() {
 	s.SkipRowText = false
 	s.IgnoreUnknownEffect = false
 	s.EnableNewNoteActions = true
+	s.ITAllSubsongs = false
 	s.CubicInterpolation = false
 	s.Resampler = nil
 	s.Paula = sampling.PaulaOff

@@ -23,6 +23,25 @@ func (s *testStream) ApplyFilter(x volume.Matrix) volume.Matrix {
 	return x
 }
 
+func TestSampleOffsetsRenderPeriod(t *testing.T) {
+	var offsets SampleOffsets
+	offsets.SetRenderPeriod(4, 2)
+	for _, frame := range []int{0, 1, 5} {
+		offsets.Add(frame, StereoFrame{8.0 / MixScale, -8.0 / MixScale})
+	}
+
+	stem := make(MixBuffer, 8)
+	offsets.MixStem(stem)
+	for frame, units := range []volume.Volume{7, 13, 12, 11, 10, 16, 15, 14} {
+		if stem[frame].Get(0) != units/MixScale || stem[frame].Get(1) != -units/MixScale {
+			t.Fatalf("frame %d: got %v, want +/-%g",
+				frame,
+				stem[frame],
+				units/MixScale)
+		}
+	}
+}
+
 func TestSampleOffsets(t *testing.T) {
 	for _, test := range []struct{ input, want int64 }{
 		{1, 0},
@@ -57,7 +76,7 @@ func TestSampleOffsets(t *testing.T) {
 	for frame, sample := range bus.Frames {
 		var want volume.Volume
 		if frame >= 510 {
-			want = [...]volume.Volume{7, 13, 20, 19}[frame-510] / MixScale
+			want = [...]volume.Volume{7, 13, 19, 17}[frame-510] / MixScale
 		}
 
 		if sample != (StereoFrame{want, -want}) || stem[frame].Channels != 2 || stem[frame].Get(0) != want || stem[frame].Get(1) != -want {
@@ -69,14 +88,14 @@ func TestSampleOffsets(t *testing.T) {
 		}
 	}
 
-	if dry.Pending() != 19 || send.Pending() != 19 {
+	if dry.Pending() != 17 || send.Pending() != 17 {
 		t.Fatalf("pending dry=%d send=%d",
 			dry.Pending(),
 			send.Pending())
 	}
 
-	dry.MixStem(make(MixBuffer, 18))
-	if dry.Pending() != 1 || send.Pending() != 19 {
+	dry.MixStem(make(MixBuffer, 16))
+	if dry.Pending() != 1 || send.Pending() != 17 {
 		t.Fatal("draining dry offsets affected an independent send")
 	}
 

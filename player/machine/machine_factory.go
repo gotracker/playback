@@ -148,9 +148,6 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		m.actualOutputs = make([]render.Channel[TPeriod], channels)
 		if us.SongReverb {
 			m.echoes.enablePlate(us.SongReverbDepth)
-			for idx := range m.channels {
-				m.channels[idx].reverb = true
-			}
 		}
 
 		m.opl2Enabled = songData.IsOPL2Enabled()
@@ -170,107 +167,8 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			return nil, err
 		}
 
-		for i := 0; i < channels; i++ {
-			ch := index.Channel(i)
-			cs := songData.GetChannelSettings(ch)
-
-			rc := &m.actualOutputs[ch]
-			rc.OutputFilter = nil
-
-			if cs.IsDefaultFilterEnabled() {
-				info := cs.GetDefaultFilterInfo()
-				filt, err := ms.GetFilterFactory(info.Name, sys.GetCommonRate(), info.Params)
-				if err != nil {
-					return nil, err
-				}
-
-				rc.OutputFilter = filt
-			}
-
-			rc.GetOPL2Chip = func() *opl2.Chip {
-				return m.opl2
-			}
-
-			initialVolume, err := song.GetChannelInitialVolume[TVolume](cs)
-			if err != nil {
-				return nil, err
-			}
-
-			initialMixing, err := song.GetChannelMixingVolume[TMixingVolume](cs)
-			if err != nil {
-				return nil, err
-			}
-
-			initialPan, err := song.GetChannelInitialPanning[TPanning](cs)
-			if err != nil {
-				return nil, err
-			}
-
-			rc.GlobalVolume = volume.Volume(1)
-
-			c := &m.channels[ch]
-			c.enabled = cs.IsEnabled()
-			c.cv = m.ms.VoiceFactory.NewVoice(voice.VoiceConfig[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]{
-				PC:                 m.ms.PeriodConverter,
-				OPLChannel:         cs.GetOPLChannel(),
-				InitialVolume:      initialVolume,
-				InitialMixing:      initialMixing,
-				PanEnabled:         cs.IsPanEnabled(),
-				InitialPan:         initialPan,
-				Vol0Optimization:   cs.GetVol0OptimizationSettings(),
-				CubicInterpolation: us.CubicInterpolation,
-				IntegerMixer:       m.sampleMix != nil,
-				OriginalMix:        originalMix,
-				Resampler:          resampler,
-				Paula:              m.paula,
-			})
-			c.memory = cs.GetMemory()
-			rc.StartVoice(c.cv, func() {}) // can't remove this channel, as it's hard-wired into actual
-			c.target.ActionTick.Reset()
-
-			c.nna = note.ActionCut
-			if c.osc[OscillatorVibrato], err = m.ms.GetVibratoFactory(); err != nil {
-				return nil, err
-			}
-
-			if c.osc[OscillatorTremolo], err = m.ms.GetTremoloFactory(); err != nil {
-				return nil, err
-			}
-
-			if c.osc[OscillatorPanbrello], err = m.ms.GetPanbrelloFactory(); err != nil {
-				return nil, err
-			}
-
-			cmv, err := song.GetChannelMixingVolume[TMixingVolume](cs)
-			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w",
-					i,
-					err)
-			}
-
-			m.SetChannelMute(ch, cs.IsMuted())
-			m.SetChannelMixingVolume(ch, cmv)
-			cv, err := song.GetChannelInitialVolume[TVolume](cs)
-			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w",
-					i,
-					err)
-			}
-
-			m.SetChannelVolume(ch, cv)
-			cp, err := song.GetChannelInitialPanning[TPanning](cs)
-			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w",
-					i,
-					err)
-			}
-
-			m.SetChannelPan(ch, cp)
-			if initial, ok := cs.(interface{ IsSurround() bool }); ok && initial.IsSurround() {
-				if err := m.SetChannelSurround(ch, true); err != nil {
-					return nil, err
-				}
-			}
+		if err := m.initChannels(resampler, originalMix); err != nil {
+			return nil, err
 		}
 
 		var restart index.Order
@@ -295,8 +193,114 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			return nil, err
 		}
 
+		if us.ITAllSubsongs && us.SongLoopCount == 0 && m.ticker.mode == LoopIT {
+			m.ticker.resetSubsong = func() error {
+				for slot := range m.virtualOutputs {
+					m.virtualOutputs[slot].StopVoice()
+					m.virtualOutputs[slot].BeginNote()
+				}
+
+				for slot := range m.channels {
+					m.channels[slot].releasePlugin(&m.echoes)
+				}
+
+				clear(m.channels)
+				clear(m.pool.slots)
+				m.pastNotes = newPastNotes(len(m.virtualOutputs))
+				m.bpm, m.tempo, m.gv = m.songData.GetInitialBPM(), m.songData.GetInitialTempo(), gv
+				return m.initChannels(resampler, originalMix)
+			}
+		}
+
 		return &m, nil
 	}
 
 	factoryRegistry = append(factoryRegistry, entry)
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) initChannels(resampler *sampling.Resampler, originalMix bool) error {
+	for i := range m.channels {
+		ch := index.Channel(i)
+		cs := m.songData.GetChannelSettings(ch)
+
+		rc := &m.actualOutputs[ch]
+		rc.OutputFilter = nil
+
+		if cs.IsDefaultFilterEnabled() {
+			info := cs.GetDefaultFilterInfo()
+			filt, err := m.ms.GetFilterFactory(info.Name, m.songData.GetSystem().GetCommonRate(), info.Params)
+			if err != nil {
+				return err
+			}
+
+			rc.OutputFilter = filt
+		}
+
+		rc.GetOPL2Chip = func() *opl2.Chip {
+			return m.opl2
+		}
+
+		initialVolume, err := song.GetChannelInitialVolume[TVolume](cs)
+		if err != nil {
+			return err
+		}
+
+		initialMixing, err := song.GetChannelMixingVolume[TMixingVolume](cs)
+		if err != nil {
+			return err
+		}
+
+		initialPan, err := song.GetChannelInitialPanning[TPanning](cs)
+		if err != nil {
+			return err
+		}
+
+		rc.GlobalVolume = volume.Volume(1)
+
+		c := &m.channels[ch]
+		c.enabled = cs.IsEnabled()
+		c.reverb = m.us.SongReverb
+		c.cv = m.ms.VoiceFactory.NewVoice(voice.VoiceConfig[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]{
+			PC:                 m.ms.PeriodConverter,
+			OPLChannel:         cs.GetOPLChannel(),
+			InitialVolume:      initialVolume,
+			InitialMixing:      initialMixing,
+			PanEnabled:         cs.IsPanEnabled(),
+			InitialPan:         initialPan,
+			Vol0Optimization:   cs.GetVol0OptimizationSettings(),
+			CubicInterpolation: m.us.CubicInterpolation,
+			IntegerMixer:       m.sampleMix != nil,
+			OriginalMix:        originalMix,
+			Resampler:          resampler,
+			Paula:              m.paula,
+		})
+		c.memory = cs.GetMemory()
+		rc.StartVoice(c.cv, func() {}) // can't remove this channel, as it's hard-wired into actual
+		c.target.ActionTick.Reset()
+
+		c.nna = note.ActionCut
+		if c.osc[OscillatorVibrato], err = m.ms.GetVibratoFactory(); err != nil {
+			return err
+		}
+
+		if c.osc[OscillatorTremolo], err = m.ms.GetTremoloFactory(); err != nil {
+			return err
+		}
+
+		if c.osc[OscillatorPanbrello], err = m.ms.GetPanbrelloFactory(); err != nil {
+			return err
+		}
+
+		m.SetChannelMute(ch, cs.IsMuted())
+		m.SetChannelMixingVolume(ch, initialMixing)
+		m.SetChannelVolume(ch, initialVolume)
+		m.SetChannelPan(ch, initialPan)
+		if initial, ok := cs.(interface{ IsSurround() bool }); ok && initial.IsSurround() {
+			if err := m.SetChannelSurround(ch, true); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }

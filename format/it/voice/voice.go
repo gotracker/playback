@@ -324,6 +324,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 		}
 
 		sample, _ := v.voicer.(*component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume])
+		wrapped := v.integerMixer && sample != nil && sample.WrappedLoopStart()
 		if sample == nil {
 			sample = new(component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume])
 		} else {
@@ -341,6 +342,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 			WholeLoop:           d.Loop,
 			SustainLoop:         d.SustainLoop,
 		})
+		sample.SetWrappedLoopStart(wrapped)
 		v.voicer = sample
 
 	default:

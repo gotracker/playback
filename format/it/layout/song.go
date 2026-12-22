@@ -41,6 +41,68 @@ func (s *Song[TPeriod]) GetSampleMix() *song.SampleMix {
 	return s.SampleMix
 }
 
+func (s *Song[TPeriod]) VisitBefore(target index.Order, targetRow index.Row, visit func(index.Order, index.Row) bool) {
+	var played [256]bool
+	limit := min(len(s.OrderList), len(played))
+	for start := 0; start <= int(target) && start < limit; start++ {
+		if played[start] || s.OrderList[start] >= index.NextPattern {
+			continue
+		}
+
+		order, row := start, 0
+		for order < limit && s.OrderList[order] != index.InvalidPattern {
+			if s.OrderList[order] == index.NextPattern {
+				order++
+				continue
+			}
+
+			pattern, err := s.GetPatternByOrder(index.Order(order))
+			if err != nil || len(pattern) == 0 {
+				break
+			}
+
+			if row >= len(pattern) {
+				row = 0
+			}
+
+			if order == int(target) && row == int(targetRow) {
+				return
+			}
+
+			if !visit(index.Order(order), index.Row(row)) {
+				break
+			}
+
+			played[order] = true
+			cells, _ := pattern[row].(Row[TPeriod])
+			jump, nextRow := -1, 0
+			for _, cell := range cells {
+				if !cell.What.HasCommand() {
+					continue
+				}
+
+				switch cell.Effect {
+				case 'B' - '@':
+					jump = int(cell.EffectParameter)
+				case 'C' - '@':
+					if jump < 0 {
+						jump = order + 1
+					}
+
+					nextRow = int(cell.EffectParameter)
+				}
+			}
+
+			row++
+			if jump >= 0 {
+				order, row = jump, nextRow
+			} else if row >= len(pattern) {
+				order, row = order+1, 0
+			}
+		}
+	}
+}
+
 func (s *Song[TPeriod]) GetFilterPlugins() (map[int]filter.Info, []uint32) {
 	return s.FilterPlugins, s.ChannelPlugins
 }
@@ -94,13 +156,16 @@ func (s Song[TPeriod]) ForEachChannel(enabledOnly bool, fn func(ch index.Channel
 				continue
 			}
 		}
+
 		cont, err := fn(index.Channel(i))
 		if err != nil {
 			return err
 		}
+
 		if !cont {
 			break
 		}
 	}
+
 	return nil
 }

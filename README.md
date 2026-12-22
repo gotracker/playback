@@ -47,8 +47,11 @@ For optional worker threads with deterministic stereo, bus and premix output, se
 
 ### Tracker audio settings
 
+`player/sampler.Sampler.RenderPeriodFrames` sets the host read period for integer sample-end mixing. Zero leaves the render uninterrupted across host reads. For a 50 ms period, use `SampleRate / 20`. This does not change the number of frames in a tracker tick.
+
 Set these fields on `player/machine/settings.UserSettings` before calling `machine.NewMachine`:
 
+* `ITAllSubsongs` continues IT playback at unplayed orders when `SongLoopCount` is zero. Each subsong starts with fresh channels and the song's initial speed, tempo and global volume. Shared effects and the render period keep running. Leave it false for a single selection. Starting at a later IT order accounts for earlier jumps and pattern breaks when detecting returns; it does not replay earlier audio or restore all effect state.
 * `Resampler` sets the player's fallback PCM interpolation. Leave it nil for linear interpolation or the existing `CubicInterpolation` switch. Set it to `sampling.OpenMPTResampler()` for anti-aliased `SINC8LP`. `sampling.NewResampler` takes `Nearest` (0), `Linear` (1), `Cubic` (2), `SINC8LP` (3) or fixed `SINC8` (4) from `mixing/sampling`. The explicit choice takes precedence over `CubicInterpolation`.
 * `Paula` defaults to `sampling.PaulaOff`. Eligible MODs can use `PaulaA500`, `PaulaA1200` or `PaulaUnfiltered`. `PaulaAuto` and `PaulaDesktop` select A1200. Generic numeric multichannel signatures, notes outside the Amiga range or seven or more LED transitions make a MOD ineligible. Ineligible songs keep the ordinary resampler.
 * `MixProfile` overrides the song's pan law, not its sample preamp. MOD, S3M and native IT default to linear `panning.Compatible`. Legacy ModPlug IT files default to `panning.Original`, and saved OpenMPT mix levels take precedence over writer detection. XM selects by writer: for example, FastTracker II and OpenMPT from 1.22.07.19 use `panning.CompatibleFT2`. Its square-root gains leave 1/16 of the signal on the left at maximum right pan. `panning.SoftBalance` caps both gains at half level. `SoftPanning` only affects the legacy `panning.Original` profile. Use `panning.EqualPower` for the previous sine/cosine curve. These constants are in `mixing/panning`.
@@ -58,7 +61,7 @@ Set these fields on `player/machine/settings.UserSettings` before calling `machi
 * `OpenMPTOPL3` selects 18 two-operator melodic voices with left, center and right routing. Opal runs at 49,716 Hz and the player resamples the stereo mix to the output rate. The default is native mono OPL2 with nine voices.
 * `SongReverb` enables the GM Plate send by default. `SongReverbDepth` accepts 1 through 16; zero selects the default depth of 8. `S98` and `S99` override the send per channel, as do `X98` and `X99` in ModPlug and OpenMPT XM files. An active plugin destination takes priority. This send includes dry sound and is separate from the wet-only `mixing.Reverb` bus effect.
 
-The IT loader applies sample preamp before shared effects. OpenMPT's saved `SPA.` overrides the IT header mixing volume, including when set to zero. `PMM.` selects the mix levels. Original, RC1 and RC2 use OpenMPT's channel-count attenuation at the default global preamp, independent of the number of sounding voices. Original and RC1 apply song global volume to samples; later modes apply it to the master. `SetMixingVolume` controls the output master separately. When consuming a premix, apply `MixerVolume` once and do not reapply the header volume.
+The IT loader applies sample preamp before shared effects. In OpenMPT songs, a saved `SPA.` value overrides the IT header mixing volume, including when set to zero. `PMM.` selects the mix levels. At the default global preamp, Original, RC1 and RC2 attenuate the mix based on the song's channel count, independent of the number of sounding voices. Original and RC1 apply song global volume to samples; later modes apply it to the master. `SetMixingVolume` controls the output master separately. When consuming a premix, apply `MixerVolume` once and do not reapply the header volume.
 
 Master-level IT global volume starts at the first row's value. Later changes ramp after shared effects, with the slower step limit for RC2. A premix fading to zero carries its audible prefix in the stems and uses `MixerVolume` of 1 for that block. The next silent block uses 0. Changing the output master alone does not start a song-volume ramp.
 
@@ -70,7 +73,7 @@ With a tracker pan law, ordinary stereo output ramps left and right gains indepe
 
 Signed 16-bit PCM uses 32768 units per full-scale amplitude, rounds to nearest with ties toward positive infinity and clips to -32768 through 32767. This applies to both direct stereo and premix conversion, across formats.
 
-The GM Plate runs for five seconds after the last active send, even if that send contained silence. It uses OpenMPT's SSE2 rounding on x86 and scalar rounding elsewhere. Both paths are implemented in Go.
+The GM Plate runs for five seconds after the last active send, even if that send contained silence. It uses SSE2 rounding on x86 and scalar rounding elsewhere. Both paths are implemented in Go.
 
 Each PCM voice uses the first available setting: instrument `R...` (stored as `...R`), song `RSMP`, enabled Paula emulation for an eligible song, then the player fallback. The IT and XM loaders recognize these optional OpenMPT extensions, including 16-bit and 32-bit instrument values. Missing properties, mode 5 and invalid values inherit the next setting. Mode 0 explicitly selects nearest. When a new note changes instruments, continuing background notes keep their own interpolation.
 
@@ -113,9 +116,8 @@ OpenMPT MIDI Input Output slots (`VstP` / `MMID`) support saved initialization d
 `UserSettings.SlotHost` may supply approved processors per one-based slot,
 including MIDI-only routes through `plugin.OpenMIDIRoute`. A MIDI-only slot
 processes events and passes incoming audio unchanged to the next slot or
-output. This applies to channel sends and master inserts in both stereo and
-premix playback. Unlike [OpenMPT's MIDI Input Output plugin](https://github.com/OpenMPT/openmpt/blob/76762f7a777b91d7fccdc9cf8cba0a96ae1bef17/mptrack/plugins/MidiInOut.cpp#L359),
-Playback preserves the dry mix even when that plugin is a master insert.
+output. This preserves the dry mix for both channel sends and master inserts
+in stereo and premix playback.
 An explicit `InstrumentRoutes` entry still replaces that instrument's samples
 with MIDI notes.
 `plugin.SavedMIDIConfig` reads a saved MMID configuration without opening a
@@ -143,8 +145,8 @@ is true and PPQ advances by audio frames at the last tempo, not by tracker ticks
 | Tags | Notes |
 |------|-------|
 | `it` | Hardware clock scheduling, device I/O and note cleanup belong to the host. GoTracker offers optional Windows routes. Seeking selects a row without replaying prior instrument and effect state. |
-| `it` | **DMO Compressor:** At 48 kHz, every pre-delay setting from 0 to 4 ms produces the same two-frame delay. Playback keeps [OpenMPT's division of the read offset by 4096](https://github.com/OpenMPT/openmpt/blob/76762f7a777b91d7fccdc9cf8cba0a96ae1bef17/soundlib/plugins/dmo/Compressor.cpp#L88-L90) so transients in existing songs start at the same time as in OpenMPT. |
-| `it` | **DMO WavesReverb:** At high sample rates such as 96 kHz, some reflections arrive earlier than their nominal delays suggest. Playback matches [OpenMPT's fixed buffers](https://github.com/OpenMPT/openmpt/blob/76762f7a777b91d7fccdc9cf8cba0a96ae1bef17/soundlib/plugins/dmo/WavesReverb.h#L42-L44) and [wraps delay indices](https://github.com/OpenMPT/openmpt/blob/76762f7a777b91d7fccdc9cf8cba0a96ae1bef17/soundlib/plugins/dmo/WavesReverb.cpp#L49-L54) at 4096 comb frames and 1024 all-pass frames. Larger buffers would change the sound of existing songs at those rates. |
+| `it` | **DMO Compressor:** At 48 kHz, every pre-delay setting from 0 to 4 ms produces the same two-frame delay. |
+| `it` | **DMO WavesReverb:** At high sample rates such as 96 kHz, some reflections arrive earlier than their nominal delays suggest. The delay indices wrap at 4096 frames for comb filters and 1024 frames for all-pass filters. |
 
 ### Unknown bugs
 

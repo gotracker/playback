@@ -3,8 +3,15 @@ package mixing
 const offsetBlockSize = 512
 
 type SampleOffsets struct {
-	carry offsetPair
-	ends  []sampleEnd
+	carry     offsetPair
+	ends      []sampleEnd
+	period    int
+	remaining int
+}
+
+func (offsets *SampleOffsets) SetRenderPeriod(period, phase int) {
+	offsets.period = period
+	offsets.remaining = period - phase
 }
 
 func (offsets *SampleOffsets) Active() bool {
@@ -44,16 +51,27 @@ func (offsets *SampleOffsets) mix(dst []StereoFrame, stem MixBuffer, integer []m
 	}
 
 	samples := max(len(dst), len(stem))
-	for start := 0; start < samples; start += offsetBlockSize {
+	remaining := offsets.remaining
+	for start := 0; start < samples; {
 		end := min(start+offsetBlockSize, samples)
+		if remaining > 0 {
+			end = start + min(end-start, remaining)
+			remaining -= end - start
+			if remaining == 0 {
+				remaining = offsets.period
+			}
+		}
+
 		offsets.carry.mix(start, end, dst, stem, integer)
 		for _, event := range offsets.ends {
-			if event.frame > start && event.frame <= end {
+			if event.frame >= start && (event.frame < end || end == samples && event.frame == end) {
 				event.value.mix(event.frame, end, dst, stem, integer)
 				offsets.carry[0] += event.value[0]
 				offsets.carry[1] += event.value[1]
 			}
 		}
+
+		start = end
 	}
 
 	offsets.ends = offsets.ends[:0]

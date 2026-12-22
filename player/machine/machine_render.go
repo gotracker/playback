@@ -89,6 +89,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		m.buffers.workerRate = s.SampleRate
 	}
 
+	if m.echoes.periodFrames != s.RenderPeriodFrames {
+		m.echoes.periodFrames = s.RenderPeriodFrames
+		m.echoes.periodPhase = 0
+	}
+
+	m.buffers.swapOffset.SetRenderPeriod(m.echoes.periodFrames, m.echoes.periodPhase)
 	mixData, err := m.renderVoices(frame)
 	if err != nil {
 		return nil, err

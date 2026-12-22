@@ -412,7 +412,9 @@ func TestITPanRampTiming(t *testing.T) {
 	pattern := data.Patterns[0]
 	pattern[1].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagCommand, Effect: 'X' - '@', EffectParameter: 128}
 	pattern[2].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagCommand, Effect: 'P' - '@', EffectParameter: 0x0f}
+	pattern[3].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagNote | itfile.ChannelDataFlagCommand, Note: 255, Effect: 'S' - '@', EffectParameter: 0x8c}
 	payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+	payload.VolEnv = stressEnvelope[itVolume.Volume](64, 64, 64, 64, 64)
 	payload.Sample = pcm.NewSample([]byte{64, 64, 64, 64}, 4, 1, pcm.SampleDataFormat8BitSigned)
 	payload.Loop = &loop.Normal{Settings: loop.Settings{End: 4}}
 	player, err := machine.NewMachine(data, settings.UserSettings{})
@@ -422,7 +424,7 @@ func TestITPanRampTiming(t *testing.T) {
 
 	out := pullOutput(44100)
 	out.StereoSeparation = 1
-	for tick := range 6 {
+	for tick := range 7 {
 		if err := player.Tick(out); err != nil {
 			t.Fatal(err)
 		}
@@ -437,6 +439,11 @@ func TestITPanRampTiming(t *testing.T) {
 		case 5:
 			if frames[128][1] <= frames[16][1] || frames[128][1] >= frames[800][1] || frames[128][0] <= frames[800][0] {
 				t.Fatal("pan slide should continue across blocks")
+			}
+
+		case 6:
+			if frames[14][1] >= frames[15][1] || frames[15][1] <= frames[15][0] || frames[15] != frames[881] {
+				t.Fatal("S8C on key-off should finish panning in 16 frames")
 			}
 		}
 	}
@@ -1137,6 +1144,35 @@ func testITStreamTelemetry(t *testing.T, budget settings.VoiceBudget) {
 
 	if stats.Underruns != misses || out.Stereo.Frames[0] == (mixing.StereoFrame{}) {
 		t.Fatal("playback did not recover cleanly")
+	}
+}
+
+func TestITSubsongVoiceGeneration(t *testing.T) {
+	data := itWorkload{channels: 1, speed: 1, noteRows: 1}.song()
+	data.Patterns[0] = data.Patterns[0][:1]
+	data.OrderList = []index.Pattern{0, index.InvalidPattern, 0}
+	player, err := machine.NewMachine(data, settings.UserSettings{ITAllSubsongs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	controller := player.(machine.VoiceController)
+	out := pullOutput(8000)
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	previous, ok := controller.VoiceAt(0)
+	if !ok {
+		t.Fatal("missing first subsong voice")
+	}
+
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := controller.VoiceAt(0); !ok || controller.ApplyVoiceAction(previous, note.ActionCut) {
+		t.Fatal("expected a fresh foreground voice at the subsong boundary")
 	}
 }
 

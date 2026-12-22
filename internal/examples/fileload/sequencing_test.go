@@ -3618,6 +3618,35 @@ func TestHeaderRestartOrders(t *testing.T) {
 	}
 }
 
+func TestITSubsongReturn(t *testing.T) {
+	var user settings.UserSettings
+	user.Reset()
+	user.Start.Order.Set(2)
+	data := trackerSequence("it", []sequenceCell{{command: 2}, {command: 2}}).(*itLayout.Song[period.Linear])
+	data.InitialTempo = 1
+	data.OrderList = []index.Pattern{0, index.NextPattern, 1}
+	data.Patterns = append(data.Patterns, song.Pattern{itLayout.Row[period.Linear]{{What: itfile.ChannelDataFlagCommand, Effect: 2}}})
+	checkOrders(t, data, settings.UserSettings{}, machine.Position{})
+	checkOrders(t, data, settings.UserSettings{ITAllSubsongs: true}, machine.Position{}, machine.Position{Order: 2})
+	checkOrders(t, data, user, machine.Position{Order: 2})
+	user.Start.Order.Set(1)
+	checkOrders(t, data, user, machine.Position{Order: 2})
+
+	data.ChannelSettings = append(data.ChannelSettings, data.ChannelSettings[0])
+	data.Patterns[1][0] = append(data.Patterns[1][0].(itLayout.Row[period.Linear]), itChannel.Data[period.Linear]{What: itfile.ChannelDataFlagCommand, Effect: 3, EffectParameter: 1})
+	checkOrders(t, data, user, machine.Position{Order: 2}, machine.Position{Row: 1})
+
+	data.Patterns = append(data.Patterns, nil)
+	data.OrderList = []index.Pattern{0, index.InvalidPattern, 2, 3, index.NextPattern, 1}
+	user.Reset()
+	user.ITAllSubsongs = true
+	checkOrders(t, data, user, machine.Position{}, machine.Position{Order: 5}, machine.Position{Row: 1})
+	user.PlayUntil.Order.Set(5)
+	checkOrders(t, data, user, machine.Position{})
+	user.Reset()
+	checkOrders(t, data, user, machine.Position{})
+}
+
 func TestSongRepeatBoundaries(t *testing.T) {
 	var user settings.UserSettings
 	user.Reset()

@@ -18,12 +18,13 @@ import (
 //   - Mixer should be configured before playback starts; do not mutate it while playback or callbacks run.
 //   - External goroutines must not race with Sampler state (SampleRate, StereoSeparation, Mixer).
 type Sampler struct {
-	SampleRate       int
-	BaseClockRate    frequency.Frequency
-	OnGenerate       func(premix *output.PremixData)
-	ReusePremix      bool
-	OnStereo         func(render.RowRender, *mixing.StereoMixer)
-	StereoSeparation float32
+	SampleRate         int
+	RenderPeriodFrames int
+	BaseClockRate      frequency.Frequency
+	OnGenerate         func(premix *output.PremixData)
+	ReusePremix        bool
+	OnStereo           func(render.RowRender, *mixing.StereoMixer)
+	StereoSeparation   float32
 
 	// Stereo opts into direct, built-in stereo mixing. Set OnGenerate to nil
 	// and consume Stereo.Frames before the next Render on this sampler.

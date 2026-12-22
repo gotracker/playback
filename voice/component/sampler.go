@@ -26,6 +26,7 @@ type Sampler[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 	}
 	keyed struct {
 		loopsEnabled bool
+		wrappedStart bool
 	}
 
 	slimKeyModulator
@@ -64,8 +65,24 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Setup(settings SamplerSetting
 	s.Reset()
 }
 
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) WrappedLoopStart() bool {
+	forward, ok := s.activeLoop().(*loop.Normal)
+	if !ok || s.settings.Sample == nil || forward.Length() <= 0 {
+		return false
+	}
+
+	frame, wrapped := forward.CalcPos(s.unkeyed.pos.Pos, s.settings.Sample.Length())
+	return wrapped && frame-forward.Begin < loop.LookaheadFrames
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetWrappedLoopStart(wrapped bool) {
+	bounce, ok := s.settings.WholeLoop.(*loop.PingPong)
+	s.keyed.wrappedStart = wrapped && ok && bounce.Begin == 0 && bounce.End > loop.LookaheadFrames
+}
+
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Reset() {
 	s.keyed.loopsEnabled = false
+	s.keyed.wrappedStart = false
 }
 
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixingVolume, TVolume] {
@@ -153,6 +170,9 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) CanSkipSamples() bool {
 // SetPos sets the current position of the sampler in the pcm data (and loops)
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetPos(pos sampling.Pos) {
 	s.unkeyed.pos = pos
+	if s.keyed.wrappedStart && (pos.Pos >= loop.LookaheadFrames || pos.IsReverse()) {
+		s.keyed.wrappedStart = false
+	}
 }
 
 // GetPos returns the current position of the sampler in the pcm data (and loops)
@@ -242,8 +262,12 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 	}
 
 	mode := s.settings.Resampler.Mode()
-	if _, ok := active.(*loop.PingPong); ok && (s.settings.CubicInterpolation || mode >= sampling.SINC8LP) {
-		pos.Pos, pos.Frac = pos.InterpolationPosition()
+	if bounce, ok := active.(*loop.PingPong); ok {
+		if s.keyed.wrappedStart && bounce == s.settings.WholeLoop && pos.Pos >= 0 && pos.Pos < loop.LookaheadFrames && pos.Pos < bounce.End-loop.LookaheadFrames {
+			pos.Pos += bounce.Length()
+		} else if s.settings.CubicInterpolation || mode >= sampling.SINC8LP {
+			pos.Pos, pos.Frac = pos.InterpolationPosition()
+		}
 	}
 
 	read := func(delta int) volume.Matrix {

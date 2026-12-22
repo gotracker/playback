@@ -259,7 +259,8 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if panMod, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 			orig := panMod.GetPan()
 			traceChannelValueChangeWithComment(m, ch, "pan", orig, pan, "SetChannelPan")
-			if m.ticker.mode == LoopIT && !c.cv.IsDone() && !c.newNote.ActionTick.IsSet() {
+			action, pending := c.newNote.ActionTick.Get()
+			if m.ticker.mode == LoopIT && !c.cv.IsDone() && (!pending || action.Action == note.ActionRelease) {
 				if ramp, ok := c.cv.(interface{ FastVolumeRamp() }); ok {
 					ramp.FastVolumeRamp()
 				}
@@ -277,7 +278,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 				}
 			}
 
-			if m.ticker.mode == LoopIT && (c.newNote.Pan.IsSet() || c.newNote.ActionTick.IsSet()) {
+			if m.ticker.mode == LoopIT && (c.newNote.Pan.IsSet() || pending) {
 				c.newNote.Pan.Set(pan)
 				return nil
 			}

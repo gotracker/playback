@@ -39,14 +39,16 @@ type echoPath struct {
 }
 
 type echoSlots struct {
-	masterDelay frameDelay
-	stemDelays  []stemDelay
-	timeline    timeline
-	tickFrames  int
-	bpm         int
-	channels    []uint32
-	slots       []*echoSlot
-	rate        frequency.Frequency
+	masterDelay  frameDelay
+	stemDelays   []stemDelay
+	timeline     timeline
+	tickFrames   int
+	periodFrames int
+	periodPhase  int
+	bpm          int
+	channels     []uint32
+	slots        []*echoSlot
+	rate         frequency.Frequency
 }
 
 func (rack *echoSlots) setup(data any, missing func(filter.PluginID), host plugin.VST2Host, overrides plugin.SlotHost) error {
@@ -459,9 +461,14 @@ func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequen
 			}
 
 			if path.active {
+				path.swapOffset.SetRenderPeriod(rack.periodFrames, rack.periodPhase)
 				path.bus.FinishIntegerMix(&path.swapOffset)
 			}
 		}
+	}
+
+	if rack.periodFrames > 0 {
+		rack.periodPhase = (rack.periodPhase + samples) % rack.periodFrames
 	}
 
 	if len(rack.slots) > 0 {

@@ -602,6 +602,58 @@ func TestOneFrameLoopLookahead(t *testing.T) {
 	}
 }
 
+func TestWrappedAttackPingPong(t *testing.T) {
+	raw := make([]byte, 64)
+	for frame := range raw {
+		raw[frame] = byte(frame)
+	}
+
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	forward := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{Begin: 4, End: 52}}, nil)
+	for _, frame := range []int{4, 51, 52, 67, 68, 104} {
+		forward.SetPos(sampling.Pos{Pos: frame})
+		if forward.WrappedLoopStart() != (frame == 52 || frame == 67 || frame == 104) {
+			t.Fatalf("unexpected wrap at %d",
+				frame)
+		}
+	}
+
+	empty := makePCMSampler(nil, &loop.Normal{Settings: loop.Settings{End: 52}}, nil)
+	if empty.WrappedLoopStart() {
+		t.Fatal("missing sample carried a loop")
+	}
+
+	for _, it := range []bool{false, true} {
+		bounce := makePCMSampler(sample, &loop.PingPong{Settings: loop.Settings{End: len(raw)}, IT: it}, nil)
+		bounce.unkeyed.mixVol = 1
+		bounce.SetWrappedLoopStart(forward.WrappedLoopStart())
+		var block [18]volume.Volume
+		end := bounce.RenderMono(block[:], bounce.GetPos(), 1)
+		for frame, got := range block {
+			want := frame
+			if frame < 16 {
+				want = 63 - frame
+				if it {
+					want--
+				}
+			}
+
+			if got != volume.Volume(want)/128 || bounce.GetSample(sampling.Pos{Pos: frame}).Get(0) != got {
+				t.Fatalf("IT=%t frame=%d got=%g want=%d/128",
+					it,
+					frame,
+					got,
+					want)
+			}
+		}
+
+		bounce.SetPos(end)
+		if bounce.GetSample(sampling.Pos{}).Get(0) != 0 {
+			t.Fatal("wrapped attack survived leaving the lookahead window")
+		}
+	}
+}
+
 func TestPingPongPadding(t *testing.T) {
 	raw := []byte{0, 0, 0, 0, 96, 0, 0, 32, 64, 0, 0, 80, 48, 0, 0, 16}
 	resident := pcm.NewSample(raw, 8, 2, pcm.SampleDataFormat8BitSigned)
