@@ -200,6 +200,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Seek
 
 		clock := &m.echoes.timeline
 		m.NotifyTransport(plugin.Pause)
+		m.buffers.workerRate = 0
 		clock.position.Transition = plugin.Seek
 		clock.fraction = float64(remaining%measure) / float64(beat)
 		clock.bar, clock.residual = ppq-clock.fraction, 0

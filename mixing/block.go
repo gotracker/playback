@@ -104,6 +104,7 @@ func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos
 		return pos, false
 	}
 
+	skipChannel := voiceStage.After == nil && channelStage == (BlockStage{Gain: 1})
 	return scratch.render(source, pos, step, frames, stats, func(offset, size int, lanes blockBuffer) {
 		if offset == 0 {
 			recordBlockLayout(out, len(lanes))
@@ -112,7 +113,9 @@ func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos
 		for lane := range lanes {
 			buf := lanes[lane][:size:size]
 			voiceStage.process(lane, buf)
-			channelStage.process(lane, buf)
+			if !skipChannel {
+				channelStage.process(lane, buf)
+			}
 		}
 
 		write(offset, size, lanes)
@@ -227,6 +230,17 @@ func (m *Mixer) mixBlocks(dst MixBuffer, pan panning.PanMixer, src sampling.Samp
 func (m *StereoMixer) addBlock(offset, size int, lanes blockBuffer, route StereoMatrix) {
 	center := m.center
 	diagonal := route[0][1] == 0 && route[1][0] == 0
+	if len(lanes) == 2 && diagonal && center == (StereoFrame{1, 1}) {
+		left, right := lanes[0][:size], lanes[1][:size]
+		for index := range m.Frames[offset : offset+size] {
+			frame := &m.Frames[offset+index]
+			frame[0] += left[index].ApplySingle(1).ApplySingle(route[0][0])
+			frame[1] += right[index].ApplySingle(1).ApplySingle(route[1][1])
+		}
+
+		return
+	}
+
 	for idx := range size {
 		left, right := lanes[0][idx].ApplySingle(1), lanes[1][idx].ApplySingle(1)
 		if len(lanes) == 4 {

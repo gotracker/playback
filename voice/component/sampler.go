@@ -92,6 +92,25 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixin
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Underruns() uint64 { return s.misses }
 
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) InterpolationCost() int {
+	switch {
+	case s.paula != nil || s.settings.Resampler.Mode() >= sampling.SINC8LP:
+		return 4
+	case s.settings.CubicInterpolation:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func InterpolationCost(source any) int {
+	if sampler, ok := source.(interface{ InterpolationCost() int }); ok {
+		return sampler.InterpolationCost()
+	}
+
+	return 1
+}
+
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SampleEnd() int {
 	if s.settings.Sample == nil || s.canLoop() {
 		return 0

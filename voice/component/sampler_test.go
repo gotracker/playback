@@ -375,6 +375,66 @@ func TestFixedLoopPhase(t *testing.T) {
 	}
 }
 
+func TestLinearBlockPhase(t *testing.T) {
+	const frames = 509
+	step := sampling.NewIncrement(44100.0 / 48000)
+	for _, channels := range []int{1, 2} {
+		raw := make([]byte, channels*frames)
+		for index := range raw {
+			raw[index] = byte(37*index + index/7)
+		}
+
+		sample := pcm.NewSample(raw, frames, channels, pcm.SampleDataFormat8BitSigned)
+		native, err := pcm.DecodeNative(sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, source := range []pcm.Sample{sample, native} {
+			whole := &loop.Normal{Settings: loop.Settings{Begin: 11, End: frames - 1}}
+			current := makePCMSampler(source, whole, nil)
+			pos := sampling.Pos{Pos: 3}
+			pos.SetPhase(0xffffffa7)
+			var data [2][257]volume.Volume
+			for block, size := range []int{128, 257, 1, 256, 129, 127, 257, 4} {
+				switch block {
+				case 5:
+					pos.SetReverse(true)
+				case 7:
+					pos = sampling.Pos{Pos: math.MaxInt - 1, Frac: 0.5}
+				}
+
+				dst := [4][]volume.Volume{data[0][:size], data[1][:size]}
+				next := current.RenderFixed(pos, step, dst)
+				for frame := range size {
+					want := current.GetSample(pos)
+					for channel := range channels {
+						if got := dst[channel][frame]; math.Float32bits(float32(got)) != math.Float32bits(float32(want.Get(channel))) {
+							t.Fatalf("%T block %d frame %d channel %d: got %v, want %v",
+								source,
+								block,
+								frame,
+								channel,
+								got,
+								want.Get(channel))
+						}
+					}
+
+					pos.Advance(step)
+				}
+
+				if next != pos {
+					t.Fatalf("%T block %d: cursor %v, want %v",
+						source,
+						block,
+						next,
+						pos)
+				}
+			}
+		}
+	}
+}
+
 func TestLoopLookahead(t *testing.T) {
 	for _, span := range []int{4, 16, 17, 42} {
 		raw := make([]byte, span+10)

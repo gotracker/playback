@@ -19,6 +19,8 @@ type VoiceJob struct {
 	Increment sampling.Increment
 	Pan       panning.Position
 	Stem      MixBuffer
+	Send      *StereoMixer
+	Weight    uint8
 
 	insert   filter.Filter
 	amiga    filter.AmigaLPF
@@ -31,6 +33,14 @@ func (job *VoiceJob) increment() sampling.Increment {
 	}
 
 	return sampling.NewIncrement(float64(job.Step))
+}
+
+func (job *VoiceJob) destination(stereo *StereoMixer) *StereoMixer {
+	if job.Send != nil {
+		return job.Send
+	}
+
+	return stereo
 }
 
 func (job *VoiceJob) SaveInsert(insert filter.Filter) bool {
@@ -58,10 +68,11 @@ func (job *VoiceJob) RestoreInsert() {
 }
 
 type VoiceWorkers struct {
-	workers   []voiceWorker
+	helpers   []voiceWorker
 	jobs      []VoiceJob
 	frames    []StereoFrame
 	maxFrames int
+	schedule  workerSchedule
 	ready     sync.WaitGroup
 	stopped   sync.WaitGroup
 }
@@ -80,36 +91,34 @@ func NewVoiceWorkers(count, maxVoices, maxFrames int) (*VoiceWorkers, error) {
 		return nil, errors.New("invalid voice worker count or capacity")
 	}
 
+	caller := (maxVoices + count - 1) / count
 	pool := &VoiceWorkers{
-		workers:   make([]voiceWorker, count),
+		helpers:   make([]voiceWorker, count-1),
 		jobs:      make([]VoiceJob, maxVoices),
-		frames:    make([]StereoFrame, maxVoices*maxFrames),
+		frames:    make([]StereoFrame, (maxVoices-caller)*maxFrames),
 		maxFrames: maxFrames,
 	}
 
-	pool.stopped.Add(count - 1)
-	for index := range pool.workers {
-		worker := &pool.workers[index]
+	pool.stopped.Add(len(pool.helpers))
+	for index := range pool.helpers {
+		worker := &pool.helpers[index]
 		worker.stereo.multi = make(blockBuffer, 4)
 		worker.premix.scratch = &mixerScratch{multi: worker.stereo.multi}
-		if index < count-1 {
-			worker.start = make(chan []VoiceJob, 1)
-			go worker.run(pool)
-		}
+		worker.start = make(chan []VoiceJob, 1)
+		go worker.run(pool)
 	}
 
 	return pool, nil
 }
 
 func (pool *VoiceWorkers) Close() {
-	for index := range pool.workers {
-		if start := pool.workers[index].start; start != nil {
-			close(start)
-		}
+	for index := range pool.helpers {
+		close(pool.helpers[index].start)
 	}
 
 	pool.stopped.Wait()
-	pool.workers, pool.jobs, pool.frames = nil, nil, nil
+	pool.helpers, pool.jobs, pool.frames = nil, nil, nil
+	pool.schedule = workerSchedule{}
 }
 
 func (pool *VoiceWorkers) Jobs(frames int) []VoiceJob {
@@ -146,23 +155,95 @@ func (worker *voiceWorker) render(jobs []VoiceJob) {
 	worker.center = nil
 }
 
+const monoWeight = 2
+
+func (job *VoiceJob) weight() int {
+	if job.Weight == 0 {
+		return monoWeight
+	}
+
+	return int(job.Weight)
+}
+
+func (pool *VoiceWorkers) width(count, frames, work int) int {
+	const framesPerWorker = 512
+	if work < 4*monoWeight {
+		return 1
+	}
+
+	limit := work * min(frames, framesPerWorker) / (framesPerWorker * monoWeight)
+	if pool.schedule.queuedFrames != nil {
+		limit = min(limit, pool.schedule.width)
+	}
+
+	return max(1, min(count, len(pool.helpers)+1, limit))
+}
+
+func partition(jobs []VoiceJob, work, parts, minimum int) (int, int) {
+	if parts == 1 {
+		return len(jobs), work
+	}
+
+	target := (work + parts - 1) / parts
+	count, used := 0, 0
+	for count < len(jobs)-parts+1 {
+		weight := jobs[count].weight()
+		if count >= minimum && used+weight-target >= target-used {
+			break
+		}
+
+		used += weight
+		count++
+	}
+
+	return count, used
+}
+
 func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, center panning.PanMixer) {
 	if count == 0 {
 		return
 	}
 
 	var stats *Telemetry
+	var frames int
 	if stereo != nil {
 		stats = stereo.Telemetry
+		frames = len(stereo.Frames)
 	} else {
 		stats = premix.Telemetry
+		frames = len(pool.jobs[0].Stem)
 	}
 
-	active := min(count, len(pool.workers))
-	pool.ready.Add(active - 1)
-	for index := range active {
-		worker := &pool.workers[index]
-		first, end := index*count/active, (index+1)*count/active
+	work := 0
+	for index := range count {
+		work += pool.jobs[index].weight()
+	}
+
+	active := pool.width(count, frames, work)
+	minimum := 1
+	if stereo != nil && active > 1 {
+		minimum = max(1, count-len(pool.frames)/frames)
+	}
+
+	caller, used := partition(pool.jobs[:count], work, active, minimum)
+	work -= used
+	helpers := pool.helpers[:active-1]
+	if stats != nil {
+		stats.WorkerVoices += uint64(count)
+		stats.BackgroundVoices += uint64(count - caller)
+	}
+
+	if len(helpers) != 0 {
+		pool.ready.Add(len(helpers))
+	}
+
+	first := caller
+	for index := range helpers {
+		worker := &helpers[index]
+		jobs, cost := partition(pool.jobs[first:count], work, len(helpers)-index, 1)
+		work -= cost
+		end := first + jobs
+
 		var local *Telemetry
 		if stats != nil {
 			worker.stats.VoiceBlocks.count = 0
@@ -171,8 +252,8 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 		}
 
 		if stereo != nil {
-			size := len(stereo.Frames)
-			worker.frames = pool.frames[first*size : end*size : end*size]
+			start, stop := (first-caller)*frames, (end-caller)*frames
+			worker.frames = pool.frames[start:stop:stop]
 			worker.stereo.center = stereo.center
 			worker.stereo.profile = stereo.profile
 			worker.stereo.Telemetry = local
@@ -183,20 +264,29 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 			worker.center = center
 		}
 
-		jobs := pool.jobs[first:end:end]
-		if index == active-1 {
-			worker.render(jobs)
+		worker.start <- pool.jobs[first:end:end]
+		first = end
+	}
+
+	for index := range caller {
+		job := &pool.jobs[index]
+		if stereo != nil {
+			bus := job.destination(stereo)
+			job.Pos = bus.MixVoiceFixed(job.Slot, job.Pan, job.Source, job.Filter, job.Pos, job.increment())
 		} else {
-			worker.start <- jobs
+			job.Pos = premix.MixVoiceFixed(job.Stem, center, job.Source, job.Filter, job.Pos, job.increment())
 		}
+	}
+
+	if len(helpers) == 0 {
+		return
 	}
 
 	pool.ready.Wait()
 
 	if stats != nil {
-		stats.WorkerVoices += uint64(count)
-		for index := range active {
-			local := &pool.workers[index].stats
+		for index := range helpers {
+			local := &helpers[index].stats
 			stats.VoiceBlocks.appendTimes(&local.VoiceBlocks)
 			for reason, fallbacks := range local.Fallbacks {
 				stats.Fallbacks[reason] += fallbacks
@@ -206,10 +296,11 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 
 	if stereo != nil {
 		size := len(stereo.Frames)
-		for index := range count {
-			job := &pool.jobs[index]
+		for index := range count - caller {
+			job := &pool.jobs[caller+index]
+			bus := job.destination(stereo)
 			frames := pool.frames[index*size : (index+1)*size]
-			if graph := stereo.Graph; graph != nil && graph.sources != nil {
+			if graph := bus.Graph; graph != nil && graph.sources != nil {
 				if taps, ok := graph.sources.lookup(job.Slot, job.Source); ok {
 					graph.sendVoice(taps, frames)
 					continue
@@ -217,8 +308,8 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 			}
 
 			for frame, sample := range frames {
-				stereo.Frames[frame][0] += sample[0]
-				stereo.Frames[frame][1] += sample[1]
+				bus.Frames[frame][0] += sample[0]
+				bus.Frames[frame][1] += sample[1]
 			}
 		}
 	}

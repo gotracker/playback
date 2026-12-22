@@ -2,6 +2,7 @@ package mixing
 
 import (
 	"testing"
+	"time"
 
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
@@ -30,18 +31,171 @@ func TestVoiceWorkersIncludeCaller(t *testing.T) {
 		}
 
 		t.Cleanup(pool.Close)
-		background := 0
-		for index := range pool.workers {
-			if pool.workers[index].start != nil {
-				background++
-			}
+		if len(pool.helpers) != count-1 || len(pool.frames) != 4-4/count {
+			t.Fatalf("width %d: got %d helpers and %d scratch frames",
+				count,
+				len(pool.helpers),
+				len(pool.frames))
+		}
+	}
+}
+
+func TestAdaptiveVoiceWorkers(t *testing.T) {
+	pool, err := NewVoiceWorkers(4, 11, 960)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer pool.Close()
+	var stats Telemetry
+	bus := StereoMixer{Telemetry: &stats}
+	var reference StereoMixer
+	for _, test := range []struct {
+		voices, frames, background int
+	}{
+		{3, 960, 0},
+		{6, 160, 0},
+		{8, 160, 4},
+		{11, 160, 7},
+		{11, 960, 8},
+		{1, 960, 0},
+	} {
+		bus.Begin(test.frames, 1)
+		reference.Begin(test.frames, 1)
+		bus.Frames[0] = StereoFrame{0.75, -0.2}
+		reference.Frames[0] = bus.Frames[0]
+		jobs := pool.Jobs(test.frames)[:test.voices]
+		for slot := range jobs {
+			source := &testStream{value: volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{volume.Volume(slot-4) / 11}}}
+			jobs[slot] = VoiceJob{Slot: slot, Source: source, Filter: source, Step: 1, Pan: panning.CenterAhead}
+			reference.MixVoice(slot, panning.CenterAhead, source, source, sampling.Pos{}, 1)
 		}
 
-		if len(pool.workers) != count || background != count-1 {
-			t.Fatalf("width %d: got %d renderers and %d background workers",
-				count,
-				len(pool.workers),
-				background)
+		before := stats.BackgroundVoices
+		pool.Render(test.voices, &bus, nil, nil)
+		if got := stats.BackgroundVoices - before; got != uint64(test.background) {
+			t.Fatalf("%d voices, %d frames: got %d background jobs, want %d",
+				test.voices,
+				test.frames,
+				got,
+				test.background)
+		}
+
+		for index, frame := range reference.Frames {
+			if bus.Frames[index] != frame {
+				t.Fatalf("%d voices, frame %d: got %v, want %v",
+					test.voices,
+					index,
+					bus.Frames[index],
+					frame)
+			}
+		}
+	}
+}
+
+func TestWorkerSchedule(t *testing.T) {
+	pool, err := NewVoiceWorkers(4, 8, 960)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer pool.Close()
+	budget := 20 * time.Millisecond
+	var queued int64
+	pool.SetPlaybackQueue(func() int64 { return queued })
+	check := func(ahead int64, elapsed time.Duration, want int) {
+		t.Helper()
+		queued = ahead
+		pool.BeginTick(960, false)
+		if got := pool.width(8, 960, 8); got != want {
+			t.Fatalf("queued %d last %.2f average %.2f: width %d, want %d",
+				queued,
+				pool.schedule.last,
+				pool.schedule.average,
+				got,
+				want)
+		}
+
+		pool.schedule.observe(elapsed, budget)
+	}
+
+	check(4000, time.Millisecond, 1)
+	check(480, time.Millisecond, 2)
+	check(0, time.Millisecond, 4)
+	if pool.width(2, 160, 2) != 1 {
+		t.Fatal("queue pressure dispatched a tiny batch")
+	}
+
+	for _, width := range []int{4, 3, 2} {
+		for range 3 {
+			check(960, time.Millisecond, width)
+		}
+
+		check(960, time.Millisecond, width-1)
+	}
+
+	check(4000, 4*time.Millisecond, 1)
+	budget = 3 * time.Millisecond
+	check(4000, time.Millisecond, 1)
+	budget = 20 * time.Millisecond
+	check(4000, 16*time.Millisecond, 1)
+	check(4000, 21*time.Millisecond, 2)
+	check(4000, time.Millisecond, 4)
+	pool.SetPlaybackQueue(func() int64 { return queued })
+	check(4000, 13*time.Millisecond, 1)
+	check(4000, 13*time.Millisecond, 2)
+	check(4000, 13*time.Millisecond, 3)
+	check(4000, 13*time.Millisecond, 4)
+	pool.SetPlaybackQueue(nil)
+	if pool.width(8, 960, 8) != 4 {
+		t.Fatal("offline rendering inherited the live limit")
+	}
+}
+
+func TestWeightedVoiceWorkers(t *testing.T) {
+	pool, err := NewVoiceWorkers(2, 6, 960)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer pool.Close()
+	var stats Telemetry
+	bus := StereoMixer{Telemetry: &stats}
+	for _, test := range []struct {
+		weights []uint8
+		frames  int
+		helpers uint64
+	}{
+		{[]uint8{1, 1}, 480, 0},
+		{[]uint8{3, 3, 3, 3}, 160, 0},
+		{[]uint8{7, 7}, 160, 1},
+		{[]uint8{5, 5}, 480, 1},
+		{[]uint8{5, 1, 1, 1, 1, 1}, 480, 5},
+		{[]uint8{1, 1, 1, 1, 1, 5}, 480, 1},
+		{[]uint8{5, 1, 1, 1, 1, 1}, 960, 3},
+	} {
+		bus.Begin(test.frames, 1)
+		jobs := pool.Jobs(test.frames)[:len(test.weights)]
+		for index, weight := range test.weights {
+			source := &testStream{value: volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{1}}}
+			jobs[index] = VoiceJob{Slot: index, Source: source, Filter: source, Weight: weight, Step: 1, Pan: panning.CenterAhead}
+		}
+
+		before := stats.BackgroundVoices
+		pool.Render(len(jobs), &bus, nil, nil)
+		if got := stats.BackgroundVoices - before; got != test.helpers {
+			t.Fatalf("weights %v at %d frames: got %d background voices, want %d",
+				test.weights,
+				test.frames,
+				got,
+				test.helpers)
+		}
+
+		for index := range jobs {
+			if jobs[index].Pos.Pos != test.frames {
+				t.Fatalf("voice %d did not render exactly once",
+					index)
+			}
 		}
 	}
 }

@@ -79,6 +79,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		stats.BufferGrowth++
 	}
 
+	if s.Workers != nil && !frame.draining {
+		if !s.Workers.BeginTick(frame.details.Samples, m.buffers.workerRate != s.SampleRate) {
+			frame.workers = nil
+		}
+
+		m.buffers.workerRate = s.SampleRate
+	}
+
 	mixData, err := m.renderVoices(frame)
 	if err != nil {
 		return nil, err
@@ -98,26 +106,29 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 
 	if frame.stereo != nil {
 		frame.stereo.ApplyMaster(frame.premix.MixerVolume)
-		if stats != nil {
-			stats.OutputBlocks.Record(time.Since(start))
+	} else {
+		m.normalizePremix(&frame)
+		for _, group := range frame.premix.Data {
+			for idx := range group {
+				group[idx].SetOutputSeparation(s.StereoSeparation)
+			}
 		}
+	}
 
+	if s.Workers != nil && !frame.draining {
+		s.Workers.EndTick(frame.details.Duration)
+	}
+
+	if stats != nil {
+		stats.OutputBlocks.Record(time.Since(start))
+	}
+
+	if frame.stereo != nil {
 		if s.OnStereo != nil {
 			s.OnStereo(frame.renderRow, frame.stereo)
 		}
 
 		return nil, nil
-	}
-
-	m.normalizePremix(&frame)
-	for _, group := range frame.premix.Data {
-		for idx := range group {
-			group[idx].SetOutputSeparation(s.StereoSeparation)
-		}
-	}
-
-	if stats != nil {
-		stats.OutputBlocks.Record(time.Since(start))
 	}
 
 	if frame.buffers != nil {
@@ -130,12 +141,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 }
 
 type renderBuffers struct {
-	lastGain volume.Volume
-	row      render.RowRender
-	result   output.PremixData
-	center   mixing.PanBuffer
-	slots    []mixer.Buffer
-	data     mixing.ChannelData
+	workerRate int
+	lastGain   volume.Volume
+	row        render.RowRender
+	result     output.PremixData
+	center     mixing.PanBuffer
+	slots      []mixer.Buffer
+	data       mixing.ChannelData
 }
 
 func (buf *renderBuffers) prepare(slots int) {
@@ -367,7 +379,7 @@ func (batch *voiceBatch[TPeriod]) flush(frame *renderFrame) error {
 	return err
 }
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queueVoice(batch *voiceBatch[TPeriod], frame *renderFrame, slot int, mixData []mixing.Data) (bool, error) {
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queueVoice(batch *voiceBatch[TPeriod], frame *renderFrame, slot int, mixData []mixing.Data, send *mixing.StereoMixer) (bool, error) {
 	channel := m.voiceChannel(slot)
 	job := &batch.jobs[batch.queued]
 	source := channel.PrepareParallel(job)
@@ -396,6 +408,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queu
 
 	job.Slot, job.Source, job.Filter = slot, source, channel
 	job.Pos, job.Increment, job.Pan = pos, step, source.GetFinalPan()
+	job.Send = send
 	if frame.stereo == nil {
 		mixData[slot] = *frame.details.PrepareVoiceData(job.Pan)
 		job.Stem = mixData[slot].Data
@@ -478,9 +491,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 				v.DumpState(index.Channel(slot), m.us.Tracer)
 			}
 
-			send := m.echoSend(slot, frame.stereo, false)
-			if len(batch.jobs) > 0 && !virtual && send == nil {
-				queued, err := m.queueVoice(&batch, &frame, slot, mixData)
+			var sendBus *mixing.StereoMixer
+			if send := m.echoSend(slot, frame.stereo, false); send != nil && !virtual {
+				send.begin(frame.details.Samples, frame.details.SampleRate, frame.details.StereoSeparation, frame.stereo)
+				send.bus.SetMixProfile(m.us.MixProfile)
+				sendBus = &send.bus
+			}
+
+			if len(batch.jobs) > 0 && !virtual && (sendBus == nil || frame.stereo != nil) {
+				queued, err := m.queueVoice(&batch, &frame, slot, mixData, sendBus)
 				if err != nil {
 					return nil, err
 				}
@@ -498,10 +517,8 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 			switch {
 			case virtual:
 				err = voice.AdvanceAndTick(v, m.ms.PeriodConverter, frame.details)
-			case send != nil:
-				send.begin(frame.details.Samples, frame.details.SampleRate, frame.details.StereoSeparation, frame.stereo)
-				send.bus.SetMixProfile(m.us.MixProfile)
-				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, &send.bus, slot)
+			case sendBus != nil:
+				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, sendBus, slot)
 			case frame.stereo != nil:
 				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, frame.stereo, slot)
 			default:

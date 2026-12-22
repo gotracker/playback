@@ -90,6 +90,7 @@ func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, p
 		recordBlockLayout(out, 1)
 	}
 
+	skipChannel := voiceStage.After == nil && channelStage == (MonoStage{Gain: 1})
 	for offset := 0; offset < frames; {
 		start := stats.startBlock()
 		size := min(frames-offset, len(scratch))
@@ -101,7 +102,10 @@ func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, p
 		}
 
 		voiceStage.process(buf)
-		channelStage.process(buf)
+		if !skipChannel {
+			channelStage.process(buf)
+		}
+
 		write(offset, buf)
 		stats.finishBlock(start)
 		offset += size

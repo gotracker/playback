@@ -22,6 +22,8 @@ func (v *itVoice[TPeriod]) InstrumentNumber() int { return v.inst.InstrumentNumb
 
 func (v *itVoice[TPeriod]) SampleEnd() int { return component.SampleEnd(v.voicer) }
 
+func (v *itVoice[TPeriod]) InterpolationCost() int { return component.InterpolationCost(v.voicer) }
+
 func (v *itVoice[TPeriod]) PostInsertGain() volume.Volume { return v.GetFinalVolume() }
 
 func (v *itVoice[TPeriod]) VirtualSample() (int, filter.Filter) {

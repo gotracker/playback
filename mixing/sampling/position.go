@@ -1,5 +1,7 @@
 package sampling
 
+import "math"
+
 type Increment int64
 
 const unit = 1 << 32
@@ -101,6 +103,16 @@ func (p Pos) InterpolationPosition() (int, float32) {
 // Add increments the internal position values by the specified amount
 func (p *Pos) Add(amt float32) {
 	p.Advance(NewIncrement(float64(amt)))
+}
+
+func (p Pos) ForwardSpan(step Increment, frames int) (Pos, bool) {
+	if frames <= 0 || p.reverse || p.turnEnd > p.turnStart || step < 0 || step > math.MaxInt64/Increment(frames) {
+		return p, false
+	}
+
+	start := p.Pos
+	p.Advance(step * Increment(frames))
+	return p, p.Pos >= start
 }
 
 func (p *Pos) Advance(amt Increment) {

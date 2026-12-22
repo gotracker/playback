@@ -110,10 +110,25 @@ func (f *ResonantFilter) ProcessMono(buf []volume.Volume) {
 }
 
 func (f *ResonantFilter) ProcessChannel(channel int, buf []volume.Volume) {
-	state := &f.channels[channel]
-	for idx, sample := range buf {
-		buf[idx] = f.process(state, sample)
+	if !f.enabled {
+		return
 	}
+
+	state := f.channels[channel]
+	previous := min(max(state.ynz2, -2), 2)
+	for idx, sample := range buf {
+		current := min(max(state.ynz1, -2), 2)
+		wet := sample*f.a0 + current*f.b0 + previous*f.b1
+		previous = current
+		state.ynz2, state.ynz1 = state.ynz1, wet
+		if f.subtractInput {
+			state.ynz1 -= sample
+		}
+
+		buf[idx] = wet
+	}
+
+	f.channels[channel] = state
 }
 
 func (f *ResonantFilter) process(state *itResonantFilterChannelData, sample volume.Volume) volume.Volume {

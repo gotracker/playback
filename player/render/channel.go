@@ -9,6 +9,7 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice"
+	"github.com/gotracker/playback/voice/component"
 	"github.com/gotracker/playback/voice/mixer"
 )
 
@@ -130,11 +131,18 @@ func (c *Channel[TPeriod]) PrepareParallel(job *mixing.VoiceJob) voice.RenderSam
 		return nil
 	}
 
-	_, insert := source.VirtualSample()
+	channels, insert := source.VirtualSample()
 	if !job.SaveInsert(insert) {
 		return nil
 	}
 
+	const cursorCost = 1
+	laneCost := 2*min(4, max(1, component.InterpolationCost(source))) - cursorCost
+	if insert != nil {
+		laneCost += 2
+	}
+
+	job.Weight = uint8(cursorCost + min(4, max(1, channels))*laneCost)
 	return source
 }
 

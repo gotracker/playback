@@ -368,7 +368,11 @@ func TestVoiceTailLayout(t *testing.T) {
 				}
 
 				if (stats.VoiceBlocks.Count() == 0) != scalar {
-					t.Fatalf("channels=%d direct=%v scalar=%v: unexpected block count %d", channels, direct, scalar, stats.VoiceBlocks.Count())
+					t.Fatalf("channels=%d direct=%v scalar=%v: unexpected block count %d",
+						channels,
+						direct,
+						scalar,
+						stats.VoiceBlocks.Count())
 				}
 
 				stage.channels = 0
@@ -446,15 +450,15 @@ func TestWorkerError(t *testing.T) {
 		}
 	}
 
-	pool, err := mixing.NewVoiceWorkers(2, 3, 4)
+	pool, err := mixing.NewVoiceWorkers(2, 4, 256)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	defer pool.Close()
-	engine := premixFixture(2)
+	engine := premixFixture(3)
 	var order, commits []int
-	var voices [3]workerErrorVoice
+	var voices [4]workerErrorVoice
 	for slot := range voices {
 		current := &voices[slot]
 		current.slot, current.order, current.commits = slot, &order, &commits
@@ -465,7 +469,7 @@ func TestWorkerError(t *testing.T) {
 		engine.voiceChannel(slot).StartVoice(current, nil)
 	}
 
-	out := sampler.NewSampler(4, 2, 1, nil)
+	out := sampler.NewSampler(256, 2, 1, nil)
 	out.Stereo = &mixing.StereoMixer{Telemetry: &mixing.Telemetry{}}
 	out.Workers = pool
 	prepareErr := errors.New("invalid period")
@@ -478,7 +482,7 @@ func TestWorkerError(t *testing.T) {
 		wantJobs    uint64
 	}{
 		{"Prepare", prepareErr, nil, []int{0}, 1},
-		{"SetPos", commitErr, nil, []int{0, 1}, 3},
+		{"SetPos", commitErr, nil, []int{0, 1}, 4},
 		{"SetPosBeforePrepare", commitErr, prepareErr, []int{0, 1}, 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -501,14 +505,14 @@ func TestWorkerError(t *testing.T) {
 					out.Stereo.Telemetry.WorkerVoices-before)
 			}
 
-			for _, job := range pool.Jobs(4) {
-				if job.Source != nil || job.Filter != nil || job.Stem != nil {
+			for _, job := range pool.Jobs(256) {
+				if job.Source != nil || job.Filter != nil || job.Stem != nil || job.Send != nil {
 					t.Fatal("failed batch retained a voice or buffer")
 				}
 			}
 
 			order, commits = nil, nil
-			if err := engine.Render(out); err != nil || !slices.Equal(commits, []int{0, 1, 2}) || !slices.Equal(order, commits) || out.Stereo.Telemetry.WorkerVoices-before != test.wantJobs+3 {
+			if err := engine.Render(out); err != nil || !slices.Equal(commits, []int{0, 1, 2, 3}) || !slices.Equal(order, commits) || out.Stereo.Telemetry.WorkerVoices-before != test.wantJobs+4 {
 				t.Fatal("pool did not recover after the error", err, commits, order)
 			}
 		})
@@ -532,15 +536,15 @@ func TestWorkerError(t *testing.T) {
 					voices[slot].insert = test.insert.Clone()
 				}
 
-				before := out.Stereo.Telemetry.WorkerVoices
+				before := out.Stereo.Telemetry.BackgroundVoices
 				voices[1].setPosErr = commitErr
 				if err := engine.Render(out); err != commitErr {
 					t.Fatal("unexpected cursor error", err)
 				}
 
 				voices[1].setPosErr = nil
-				if workers != nil && out.Stereo.Telemetry.WorkerVoices-before != 3 {
-					t.Fatal("expected all three filtered voices to render in the failed batch")
+				if workers != nil && out.Stereo.Telemetry.BackgroundVoices-before != 2 {
+					t.Fatal("expected both later filtered voices on a helper before the commit error")
 				}
 
 				if err := engine.Render(out); err != nil {
@@ -552,19 +556,23 @@ func TestWorkerError(t *testing.T) {
 
 			want, got := retry(nil), retry(pool)
 			if !slices.Equal(got, want) {
-				t.Fatalf("filtered retry differs: got %v, want %v", got, want)
+				t.Fatalf("filtered retry differs: got %v, want %v",
+					got,
+					want)
 			}
 		})
 	}
 }
 
 func TestWorkerReuse(t *testing.T) {
-	pool, err := mixing.NewVoiceWorkers(2, 3, 129)
+	const frames = 257
+	pool, err := mixing.NewVoiceWorkers(2, 6, frames)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	defer pool.Close()
+	pool.SetPlaybackQueue(func() int64 { return 0 })
 	engine := premixFixture(5)
 	engine.ms.PeriodConverter = budgetPeriod{}
 	order := make([]int, 0, engine.VoiceSlots())
@@ -586,7 +594,7 @@ func TestWorkerReuse(t *testing.T) {
 	}
 
 	var stats mixing.Telemetry
-	out := sampler.NewSampler(129, 2, 0.5, nil)
+	out := sampler.NewSampler(frames, 2, 0.5, nil)
 	out.Workers = pool
 	out.ReusePremix = true
 	out.Mixer().Telemetry = &stats
@@ -608,18 +616,19 @@ func TestWorkerReuse(t *testing.T) {
 
 		renderTick()
 		before := stats.WorkerVoices
+		background := stats.BackgroundVoices
 		if allocs := testing.AllocsPerRun(100, renderTick); allocs != 0 {
 			t.Fatalf("direct=%v: %g allocations per warmed render",
 				direct,
 				allocs)
 		}
 
-		if stats.WorkerVoices-before != 101*6 {
-			t.Fatal("expected six parallel jobs per tick including warm-up")
+		if stats.WorkerVoices-before != 101*6 || stats.BackgroundVoices-background != 101*3 {
+			t.Fatal("expected six jobs per tick, three on the helper, including warm-up")
 		}
 	}
 
-	shared := filter.NewAmigaLPF(129)
+	shared := filter.NewAmigaLPF(frames)
 	engine.voiceChannel(1).OutputFilter = shared
 	engine.voiceChannel(4).PluginFilter = shared
 	hardware := &stubHardwareSynth{}
@@ -634,9 +643,9 @@ func TestWorkerReuse(t *testing.T) {
 	out.Stereo.DisableBlockVoices = true
 	renderTick()
 	out.Stereo.DisableBlockVoices = false
-	out.SampleRate = 130
+	out.SampleRate = frames + 1
 	renderTick()
-	out.SampleRate = 129
+	out.SampleRate = frames
 	var routes []int
 	out.Stereo.Route = func(slot int, matrix mixing.StereoMatrix) mixing.StereoMatrix {
 		routes = append(routes, slot)

@@ -22,6 +22,8 @@ func (v *xmVoice[TPeriod]) InstrumentNumber() int { return v.inst.InstrumentNumb
 
 func (v *xmVoice[TPeriod]) SampleEnd() int { return component.SampleEnd(v.voicer) }
 
+func (v *xmVoice[TPeriod]) InterpolationCost() int { return component.InterpolationCost(v.voicer) }
+
 func (v *xmVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
 	if _, ok := v.voicer.(voicerPos); !ok {
 		return 0, nil

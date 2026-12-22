@@ -142,6 +142,8 @@ func (v *s3mVoice) SampleEnd() int {
 	return component.SampleEnd(v.voicer)
 }
 
+func (v *s3mVoice) InterpolationCost() int { return component.InterpolationCost(v.voicer) }
+
 func (v *s3mVoice) VirtualSample() (int, filter.Filter) {
 	if _, ok := v.voicer.(voicerPos); !ok {
 		return 0, nil

@@ -79,13 +79,13 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos,
 	active := s.activeLoop()
 
 	length := s.settings.Sample.Length()
+	if !s.settings.CubicInterpolation {
+		return fillLinear(lanes, pos, step, &view, length, active, s.unkeyed.mixVol)
+	}
+
 	next := pos
 	for channel, dst := range lanes {
-		if s.settings.CubicInterpolation {
-			next = fillCubicLane(dst, pos, step, &view, length, active, s.unkeyed.mixVol, channel, len(lanes))
-		} else {
-			next = fillLane(dst, pos, step, &view, length, active, s.unkeyed.mixVol, channel, len(lanes))
-		}
+		next = fillCubicLane(dst, pos, step, &view, length, active, s.unkeyed.mixVol, channel, len(lanes))
 	}
 
 	return next
@@ -122,43 +122,100 @@ func fillCubicLane(dst []volume.Volume, pos sampling.Pos, step sampling.Incremen
 	return pos
 }
 
-func fillLane(dst []volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
-	length int, active loop.Loop, gain volume.Volume, channel, stride int) sampling.Pos {
+func fillLinear(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
+	length int, active loop.Loop, gain volume.Volume) sampling.Pos {
 	end := length
+	first := pos.Pos
 	switch current := active.(type) {
 	case *loop.Normal:
 		end = current.End
+		if first >= end {
+			first, _ = current.CalcPos(first, length)
+		}
+
 	case *loop.PingPong:
 		end = current.End
 	}
 
-	last := (length-1)*stride + channel
-	for idx := range dst {
-		frame := pos.Pos
-		var value volume.Volume
-		switch {
-		case end > 0 && uint(frame) < uint(end-1):
-			base := frame*stride + channel
-			value = src.At(base)
-			if pos.Frac > 0 {
-				value += volume.Volume(pos.Frac) * (src.At(base+stride) - value)
-			}
+	stride := len(lanes)
+	if stride <= 2 && first >= 0 && first < end-1 {
+		next, ok := pos.ForwardSpan(step, len(lanes[0]))
+		if ok && next.Pos-pos.Pos < end-1-first {
+			fillSpan(lanes, pos, step, src, first, gain)
+			return next
+		}
+	}
 
-		case active != nil:
-			mapped := loop.Tap(active, frame, 0, length)
-			value = src.At(mapped*stride + channel)
-			if pos.Frac > 0 {
-				next := loop.Tap(active, frame, 1, length)
+	for idx := range lanes[0] {
+		frame := pos.Pos
+		next := frame + 1
+		if frame < 0 || frame >= end-1 {
+			switch {
+			case active != nil:
+				if pos.Frac > 0 {
+					next = loop.Tap(active, frame, 1, length)
+				}
+
+				frame = loop.Tap(active, frame, 0, length)
+			case length > 0 && frame == length-1:
+				next = frame
+			default:
+				for _, dst := range lanes {
+					dst[idx] = 0
+				}
+
+				pos.Advance(step)
+				continue
+			}
+		}
+
+		for channel, dst := range lanes {
+			value := src.At(frame*stride + channel)
+			if pos.Frac > 0 && next != frame {
 				value += volume.Volume(pos.Frac) * (src.At(next*stride+channel) - value)
 			}
 
-		case length > 0 && frame == length-1:
-			value = src.At(last)
+			dst[idx] = gain.ApplySingle(value)
 		}
 
-		dst[idx] = gain.ApplySingle(value)
 		pos.Advance(step)
 	}
 
 	return pos
+}
+
+func fillSpan(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
+	first int, gain volume.Volume) {
+	phase := uint64(pos.Phase())
+	left := lanes[0]
+	if len(lanes) == 1 {
+		for index := range left {
+			frame := first + int(phase>>32)
+			value := src.At(frame)
+			if pos.Frac > 0 {
+				value += volume.Volume(pos.Frac) * (src.At(frame+1) - value)
+			}
+
+			left[index] = gain.ApplySingle(value)
+			phase += uint64(step)
+			pos.SetPhase(uint32(phase))
+		}
+
+		return
+	}
+
+	right := lanes[1]
+	for index := range left {
+		base := (first + int(phase>>32)) * 2
+		leftValue, rightValue := src.At(base), src.At(base+1)
+		if pos.Frac > 0 {
+			leftValue += volume.Volume(pos.Frac) * (src.At(base+2) - leftValue)
+			rightValue += volume.Volume(pos.Frac) * (src.At(base+3) - rightValue)
+		}
+
+		left[index] = gain.ApplySingle(leftValue)
+		right[index] = gain.ApplySingle(rightValue)
+		phase += uint64(step)
+		pos.SetPhase(uint32(phase))
+	}
 }
