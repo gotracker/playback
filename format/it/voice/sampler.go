@@ -50,7 +50,7 @@ func (v *itVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
 
 func (v *itVoice[TPeriod]) CanRenderParallel() bool {
 	source, ok := v.voicer.(mixing.BlockSource)
-	return ok && source.BlockChannels() > 0
+	return ok && !v.gain.skipSilent && source.BlockChannels() > 0
 }
 
 func (v *itVoice[TPeriod]) CanSkipSamples() bool {
@@ -68,8 +68,11 @@ func (v *itVoice[TPeriod]) Underruns() uint64 {
 
 func (v *itVoice[TPeriod]) GetPos() (sampling.Pos, error) {
 	if vp, ok := v.voicer.(voicerPos); ok {
-		return vp.GetPos(), nil
+		pos := vp.GetPos()
+		pos.NearestAtUnity = v.integerMixer && !v.vibrato && !v.autoVibrato.IsAutoVibratoEnabled()
+		return pos, nil
 	}
+
 	return sampling.Pos{}, nil
 }
 
@@ -77,16 +80,17 @@ func (v *itVoice[TPeriod]) SetPos(pos sampling.Pos) error {
 	if vp, ok := v.voicer.(voicerPos); ok {
 		vp.SetPos(pos)
 	}
+
 	return nil
 }
 
 func (v *itVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
-	if v.cutRamp && v.gain.useStereo && v.gain.cutPending == 0 {
-		if v.gain.cutLeft == 0 {
+	if v.gain.skipSilent {
+		if v.gain.audibleLeft == 0 {
 			return volume.Matrix{Channels: v.voicer.GetNumChannels()}
 		}
 
-		v.gain.cutLeft--
+		v.gain.audibleLeft--
 	}
 
 	var samp volume.Matrix
@@ -114,7 +118,7 @@ func (v itVoice[TPeriod]) GetSampleRate() frequency.Frequency {
 
 func (v *itVoice[TPeriod]) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoStage, bool) {
 	source, ok := v.voicer.(mixing.MonoSource)
-	if !ok {
+	if !ok || v.gain.skipSilent {
 		return nil, mixing.MonoStage{}, false
 	}
 
@@ -128,7 +132,7 @@ func (v *itVoice[TPeriod]) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoSta
 
 func (v *itVoice[TPeriod]) PrepareBlockVoice() (mixing.BlockSource, mixing.BlockStage, bool) {
 	source, ok := v.voicer.(mixing.BlockSource)
-	if !ok {
+	if !ok || v.gain.skipSilent {
 		return nil, mixing.BlockStage{}, false
 	}
 

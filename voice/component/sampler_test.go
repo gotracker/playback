@@ -368,6 +368,31 @@ func TestSamplerIntegerLinear(t *testing.T) {
 	}
 }
 
+func TestUnityNearestPhase(t *testing.T) {
+	raw := []byte{0, 16, 32, 64}
+	current := makePCMSampler(pcm.NewSample(raw, 4, 1, pcm.SampleDataFormat8BitSigned), &loop.Normal{Settings: loop.Settings{End: 4}}, nil)
+	current.unkeyed.mixVol = 1
+	current.settings.IntegerLinear = true
+	step := sampling.NewIncrement(1)
+	for _, nearest := range []bool{true, false} {
+		pos := sampling.Pos{Pos: 2, Frac: 0.5, NearestAtUnity: nearest}
+		var dst [2]volume.Volume
+		next := current.RenderFixed(pos, step, [4][]volume.Volume{dst[:]})
+		want := [2]volume.Volume{0.375, 0.25}
+		if nearest {
+			want = [2]volume.Volume{0.5, 0}
+		}
+
+		if dst != want || current.GetSample(pos.WithIncrement(step)).Get(0) != want[0] || next.Phase() != 1<<31 {
+			t.Fatalf("nearest %t: %v, cursor %+v, want %v",
+				nearest,
+				dst,
+				next,
+				want)
+		}
+	}
+}
+
 func TestFixedLoopPhase(t *testing.T) {
 	raw := []byte{0, 0, 16, 32, 64, 96, 112, 0}
 	active := &loop.Normal{Settings: loop.Settings{Begin: 2, End: 6}}

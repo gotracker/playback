@@ -2705,8 +2705,18 @@ func TestWorkerPremix(t *testing.T) {
 
 func TestITSteadyTickAllocations(t *testing.T) {
 	work := itWorkload{channels: 8, speed: 128, noteRows: 4, envelopes: true}
-	for _, queued := range []int64{0, 4800} {
+	for _, mode := range []struct {
+		queued int64
+		premix bool
+	}{
+		{0, false},
+		{4800, false},
+		{0, true},
+	} {
 		data := work.song()
+		profile := *data.MS
+		profile.MaxMixChannels = 256
+		data.MS = &profile
 		data.SampleMix = &song.SampleMix{PreAmp: 0.375}
 		data.MixProfile = panning.Compatible
 		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true})
@@ -2715,8 +2725,14 @@ func TestITSteadyTickAllocations(t *testing.T) {
 		}
 
 		out := pullOutput(48000)
-		out.Workers = voiceWorkers(t, 4, 8, 960)
-		out.Workers.SetPlaybackQueue(func() int64 { return queued })
+		if mode.premix {
+			out = sampler.NewSampler(48000, 2, 1, func(*output.PremixData) {})
+			out.ReusePremix = true
+		} else {
+			out.Workers = voiceWorkers(t, 4, 8, 960)
+			out.Workers.SetPlaybackQueue(func() int64 { return mode.queued })
+		}
+
 		tick := func() {
 			if err := player.Tick(out); err != nil {
 				t.Fatal(err)
@@ -2725,8 +2741,8 @@ func TestITSteadyTickAllocations(t *testing.T) {
 
 		tick()
 		if allocs := testing.AllocsPerRun(100, tick); allocs != 0 {
-			t.Fatalf("queued=%d: %g allocations per steady tick",
-				queued,
+			t.Fatalf("mode=%+v: %g allocations per steady tick",
+				mode,
 				allocs)
 		}
 	}

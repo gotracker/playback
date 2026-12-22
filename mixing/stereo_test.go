@@ -225,6 +225,25 @@ func TestQuadSeparationAfterSumming(t *testing.T) {
 	}
 }
 
+func TestOriginalRampPrecision(t *testing.T) {
+	pan := panning.MakeStereoPosition(126, 0, 256)
+	for _, original := range []bool{true, false} {
+		ramp := StereoRamp{OriginalMix: original}
+		ramp.Prepare(44100, 861, false, 100.0/16384, 168.0/512, pan, panning.Compatible)
+		want := volume.Volume(3.0 / 4096)
+		if original {
+			want = 4.0 / 4096
+		}
+
+		if got := ramp.Target()[1]; got != want {
+			t.Fatalf("original %t: right gain %g, want %g",
+				original,
+				got,
+				want)
+		}
+	}
+}
+
 func TestStereoRamp(t *testing.T) {
 	var ramp StereoRamp
 	center, right := panning.CenterAhead, panning.MakeStereoPosition(1, 0, 1)

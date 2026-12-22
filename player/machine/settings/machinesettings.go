@@ -26,6 +26,7 @@ type MachineSettings[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	OPL2Enabled          bool
 	ModLimits            bool
 	ContinuousDelayTicks bool
+	MaxMixChannels       int
 	Quirks               MachineQuirks
 }
 

@@ -17,9 +17,11 @@ func RampSamples(rate int, rising bool) int {
 }
 
 type StereoRamp struct {
+	OriginalMix bool
 	start, step [2]int
 	target      StereoFrame
 	destination StereoFrame
+	last        StereoFrame
 	length      int
 	pending     int
 }
@@ -27,6 +29,8 @@ type StereoRamp struct {
 func (r *StereoRamp) Length() int { return r.length }
 
 func (r *StereoRamp) Target() StereoFrame { return r.target }
+
+func (r *StereoRamp) LastFrame() StereoFrame { return r.last }
 
 func (r *StereoRamp) FinishAt(frames int) StereoRamp {
 	r.target = r.at(frames - 1)
@@ -52,15 +56,25 @@ func (r *StereoRamp) ApplyStem(data *Data, unity panning.PanMixer) {
 		sample.StaticMatrix[0] = sample.StaticMatrix[0].ApplySingle(gain[0])
 		sample.StaticMatrix[1] = sample.StaticMatrix[1].ApplySingle(gain[1])
 	}
+
+	if size := len(data.Data); size != 0 {
+		last := data.Data[size-1].StaticMatrix
+		r.last = StereoFrame{last[0], last[1]}
+	}
 }
 
 func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Volume, pan panning.Position, profile panning.MixProfile) {
 	levels := stereoLevels(pan, profile)
 	voice := int(gain * 16384)
-	combined := int(volume.Volume(voice) * preamp / 2)
+	attenuation := 2
+	if r.OriginalMix {
+		attenuation = 16
+	}
+
+	combined := int(volume.Volume(voice) * preamp * volume.Volume(attenuation) / 4)
 	var target StereoFrame
 	for lane, level := range levels {
-		target[lane] = volume.Volume(int(volume.Volume(combined)*level)/2) / rampUnit
+		target[lane] = volume.Volume(int(volume.Volume(combined)*level)/attenuation) / rampUnit
 	}
 
 	if r.pending > 0 && target == r.destination {

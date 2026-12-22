@@ -57,6 +57,42 @@ func NewProtrackerOscillator() oscillator.Oscillator {
 	return &protrackerOscillator{}
 }
 
+type modPlugVibrato struct {
+	protrackerOscillator
+	oldEffects bool
+}
+
+func NewModPlugVibrato(oldEffects bool) oscillator.Oscillator {
+	wave := &modPlugVibrato{oldEffects: oldEffects}
+	wave.HardReset()
+	return wave
+}
+
+func (wave modPlugVibrato) Clone() oscillator.Oscillator { return &wave }
+
+func (wave *modPlugVibrato) Reset() {
+	if wave.Table <= WaveTableSelectRandomRetrigger {
+		wave.HardReset()
+	}
+}
+
+func (wave *modPlugVibrato) HardReset() {
+	wave.Pos = 16
+	if wave.oldEffects {
+		wave.Pos = 0
+	}
+}
+
+func (wave *modPlugVibrato) NextWave(speed int, depth float32) float32 {
+	if !wave.oldEffects {
+		depth = -depth
+	}
+
+	value := wave.GetWave(127) * depth / 128
+	wave.Advance(speed)
+	return value
+}
+
 type protrackerPanbrello struct {
 	protrackerOscillator
 }

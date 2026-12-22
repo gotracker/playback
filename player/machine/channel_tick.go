@@ -158,6 +158,17 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 			}
 
 			orig := ampMod.GetVolume()
+			if action, set := info.ActionTick.Get(); info.explicitVolume && set && action.Action == note.ActionRetrigger && c.target.Inst != nil && c.target.Inst.Static.LegacySwing {
+				if swing, ok := c.cv.(interface{ PrepareVolumeSwing(TVolume) }); ok {
+					base := orig
+					if info.NewNoteAction.IsSet() {
+						base = c.target.Inst.GetDefaultVolume()
+					}
+
+					swing.PrepareVolumeSwing(base)
+				}
+			}
+
 			traceChannelValueChangeWithComment(m, ch, "vol", orig, vol, "channel.RowStart")
 			ampMod.SetVolume(vol)
 			if info.explicitVolume {

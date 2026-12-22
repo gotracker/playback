@@ -77,6 +77,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			us.MixProfile = provider.GetMixProfile()
 		}
 
+		originalMix := us.MixProfile == panning.Original
 		us.MixProfile = us.MixProfile.Resolve(us.SoftPanning)
 		m.us = us
 		var resampler *sampling.Resampler
@@ -172,7 +173,12 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 
 		mpnpc := sys.GetMaxPastNotesPerChannel()
 		if mpnpc > 0 {
-			m.virtualOutputs = make([]render.Channel[TPeriod], channels*mpnpc)
+			past := channels * mpnpc
+			if us.EnableNewNoteActions && m.ms.MaxMixChannels > 0 {
+				past = max(0, m.ms.MaxMixChannels-channels)
+			}
+
+			m.virtualOutputs = make([]render.Channel[TPeriod], past)
 			m.pastNotes = newPastNotes(len(m.virtualOutputs))
 		}
 
@@ -230,6 +236,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 				Vol0Optimization:   cs.GetVol0OptimizationSettings(),
 				CubicInterpolation: us.CubicInterpolation,
 				IntegerMixer:       m.sampleMix != nil,
+				OriginalMix:        originalMix,
 				Resampler:          resampler,
 				Paula:              m.paula,
 			})
@@ -238,15 +245,15 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			c.target.ActionTick.Reset()
 
 			c.nna = note.ActionCut
-			if c.osc[OscillatorVibrato], err = ms.GetVibratoFactory(); err != nil {
+			if c.osc[OscillatorVibrato], err = m.ms.GetVibratoFactory(); err != nil {
 				return nil, err
 			}
 
-			if c.osc[OscillatorTremolo], err = ms.GetTremoloFactory(); err != nil {
+			if c.osc[OscillatorTremolo], err = m.ms.GetTremoloFactory(); err != nil {
 				return nil, err
 			}
 
-			if c.osc[OscillatorPanbrello], err = ms.GetPanbrelloFactory(); err != nil {
+			if c.osc[OscillatorPanbrello], err = m.ms.GetPanbrelloFactory(); err != nil {
 				return nil, err
 			}
 

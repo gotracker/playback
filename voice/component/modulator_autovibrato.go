@@ -45,7 +45,7 @@ func (f AutoVibratoModulator[TPeriod]) Clone() AutoVibratoModulator[TPeriod] {
 
 func (f *AutoVibratoModulator[TPeriod]) Reset() error {
 	f.autoVibrato = nil
-	if f.unkeyed.enabled && f.settings.Mode != autovibrato.FastTracker2 {
+	if f.unkeyed.enabled && f.settings.Mode != autovibrato.FastTracker2 && f.settings.Mode != autovibrato.ModPlug {
 		config := f.settings.AutoVibratoConfig
 		if f.settings.Mode == autovibrato.ImpulseTracker {
 			config.FactoryName = "autovibrato"
@@ -99,6 +99,10 @@ func (f *AutoVibratoModulator[TPeriod]) prepare() {
 		f.keyed.depth = min(f.keyed.depth+f.settings.Sweep, limit)
 		f.keyed.wave = int(f.autoVibrato.GetWave(64))
 		f.autoVibrato.Advance(f.settings.Rate)
+	case autovibrato.ModPlug:
+		f.keyed.depth = min(f.keyed.depth+2*f.settings.Sweep, int(f.settings.Depth)*256)
+		f.keyed.phase += uint8(f.settings.Rate)
+		f.keyed.wave, f.keyed.phase = waves.FT2AutoWave(f.settings.WaveformSelection, f.keyed.phase)
 	case autovibrato.FastTracker2:
 		limit := int(f.settings.Depth) * 256
 		if f.settings.Sweep == 0 {
@@ -144,6 +148,12 @@ func itAutoSlide(base int64, delta int) int64 {
 }
 
 func (f *AutoVibratoModulator[TPeriod]) AdjustITPitch(in TPeriod) (TPeriod, float64, error) {
+	if f.settings.Mode == autovibrato.ModPlug && f.unkeyed.enabled && !in.IsInvalid() {
+		if pitch, ok := any(in).(period.Amiga); ok && pitch != 0 && f.settings.SampleRate > 0 {
+			return in, modPlugPitchRatio(pitch, int64(f.settings.SampleRate), f.keyed.wave*f.keyed.depth/256), nil
+		}
+	}
+
 	delta := f.keyed.wave * (f.keyed.depth / 256) / 64
 	if !f.unkeyed.enabled || delta == 0 || f.settings.PC == nil || in.IsInvalid() {
 		return in, 1, nil
@@ -165,13 +175,32 @@ func (f *AutoVibratoModulator[TPeriod]) AdjustITPitch(in TPeriod) (TPeriod, floa
 	return adjusted, ratio / math.Exp2(float64(delta)/768), err
 }
 
+func modPlugPitchRatio(pitch period.Amiga, rate int64, delta int) float64 {
+	base := rate * 1712 * 16
+	if delta == 0 || base < int64(pitch) {
+		return 1
+	}
+
+	direction := -1
+	if delta < 0 {
+		delta, direction = -delta, 1
+	}
+
+	steps := delta >> 8
+	first := int64(math.Round(65536 * math.Exp2(float64(direction*steps)/192)))
+	second := int64(math.Round(65536 * math.Exp2(float64(direction*(steps+1))/192)))
+	scale := first + (second-first)*int64((delta>>2)&63)/64
+	fixed := max(1, int64(pitch)*scale/256)
+	return float64(base*256/fixed) / float64(base/int64(pitch))
+}
+
 func (f *AutoVibratoModulator[TPeriod]) GetAdjustedPeriod(in TPeriod) (TPeriod, error) {
 	if !f.unkeyed.enabled || f.settings.PC == nil {
 		return in, nil
 	}
 
 	switch f.settings.Mode {
-	case autovibrato.ImpulseTracker:
+	case autovibrato.ImpulseTracker, autovibrato.ModPlug:
 		pitch, _, err := f.AdjustITPitch(in)
 		return pitch, err
 	case autovibrato.FastTracker2:

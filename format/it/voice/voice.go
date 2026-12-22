@@ -9,6 +9,7 @@ import (
 	itFilter "github.com/gotracker/playback/format/it/filter"
 	itOscillator "github.com/gotracker/playback/format/it/oscillator"
 	itPanning "github.com/gotracker/playback/format/it/panning"
+	itPeriod "github.com/gotracker/playback/format/it/period"
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/instrument"
@@ -21,6 +22,7 @@ import (
 	"github.com/gotracker/playback/voice/component"
 	"github.com/gotracker/playback/voice/fadeout"
 	"github.com/gotracker/playback/voice/types"
+	"github.com/heucuva/optional"
 )
 
 type Period interface {
@@ -38,6 +40,7 @@ type itVoice[TPeriod Period] struct {
 	pitchAndFilterEnvShared bool
 	filterEnvActive         bool // if pitchAndFilterEnvShared is true, this dictates which is active initially - true=filter, false=pitch
 	instrumentGain          volume.Volume
+	swingBase               optional.Value[itVolume.Volume]
 	volumeSwing             volume.Volume
 	panSwing                types.PanDelta
 	panEnabled              bool
@@ -65,6 +68,7 @@ type itVoice[TPeriod Period] struct {
 	localFilters       bool
 	cubicInterpolation bool
 	integerMixer       bool
+	originalMix        bool
 	resampler          *sampling.Resampler
 
 	// finals
@@ -73,6 +77,7 @@ type itVoice[TPeriod Period] struct {
 	finalVol    volume.Volume
 	finalPeriod TPeriod
 	pitchRatio  float64
+	vibrato     bool
 	finalPan    panning.Position
 	surround    bool
 }
@@ -94,6 +99,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 	v := &itVoice[TPeriod]{
 		cubicInterpolation:      config.CubicInterpolation,
 		integerMixer:            config.IntegerMixer,
+		originalMix:             config.OriginalMix,
 		resampler:               config.Resampler,
 		pitchAndFilterEnvShared: true,
 		panEnabled:              config.PanEnabled,
@@ -134,12 +140,21 @@ func (v *itVoice[TPeriod]) bindCallbacks() {
 }
 
 func (v *itVoice[TPeriod]) PrepareEnvelopeCarry() {
+	if v.inst != nil && v.inst.Static.ResetCarryOnRelease && (!v.IsKeyOn() || v.IsKeyFadeout()) {
+		v.carry = envelopePositions{}
+		return
+	}
+
 	v.carry = envelopePositions{
 		volume: v.volEnv.GetEnvelopePosition(),
 		pan:    v.panEnv.GetEnvelopePosition(),
 		pitch:  v.pitchEnv.GetEnvelopePosition(),
 		filter: v.filterEnv.GetEnvelopePosition(),
 	}
+}
+
+func (v *itVoice[TPeriod]) PrepareVolumeSwing(level itVolume.Volume) {
+	v.swingBase.Set(level)
 }
 
 func (v *itVoice[TPeriod]) randomizeNote() {
@@ -151,8 +166,21 @@ func (v *itVoice[TPeriod]) randomizeNote() {
 	if amount := int(v.inst.Static.VolumeVariation); amount != 0 {
 		draw := int(int8(v.random.Uint64() >> 56))
 		base := int(v.instrumentGain * 64)
+		if v.inst.Static.LegacySwing {
+			level, set := v.swingBase.Get()
+			if !set {
+				level = v.amp.GetVolume()
+			}
+
+			base = int(level.ToVolume() * 128)
+		}
+
 		delta := (draw*amount/64 + 1) * base / 199
-		v.volumeSwing = volume.Volume(min(max(base+delta, 0), 64))/64 - v.instrumentGain
+		if v.inst.Static.LegacySwing {
+			v.volumeSwing = volume.Volume(delta) / 256
+		} else {
+			v.volumeSwing = volume.Volume(min(max(base+delta, 0), 64))/64 - v.instrumentGain
+		}
 	}
 
 	if amount := int(v.inst.Static.PanVariation); v.panEnabled && amount != 0 {
@@ -167,6 +195,7 @@ func (v *itVoice[TPeriod]) doAttack() {
 	v.vol0Opt.Reset()
 	v.autoVibrato.ResetAutoVibrato()
 	v.randomizeNote()
+	v.swingBase.Reset()
 
 	v.fadeout.Reset()
 	v.volEnv.AttackAt(v.carry.volume)
@@ -321,9 +350,15 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 		return errors.New("instrument is nil")
 	}
 
+	mode := autovibrato.ImpulseTracker
+	if legacy, ok := any(inst.Static.PC).(itPeriod.LegacyLinearConverter); ok && legacy.ModPlug {
+		mode = autovibrato.ModPlug
+	}
+
 	v.autoVibrato.Setup(autovibrato.AutoVibratoSettings[TPeriod]{
 		AutoVibratoConfig: inst.Static.AutoVibrato,
-		Mode:              autovibrato.ImpulseTracker,
+		Mode:              mode,
+		SampleRate:        inst.SampleRate,
 		Factory:           itOscillator.OscillatorFactory,
 	})
 
@@ -472,6 +507,8 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		fadeoutActive:           dst.fadeoutActive,
 		cubicInterpolation:      v.cubicInterpolation,
 		integerMixer:            v.integerMixer,
+		originalMix:             v.originalMix,
+		vibrato:                 v.vibrato,
 		resampler:               v.resampler,
 		inst:                    v.inst,
 		background:              background,
@@ -540,8 +577,17 @@ func (v *itVoice[TPeriod]) updateFinal() error {
 	vol := v.amp.GetFinalVolume()
 	volEnv := volume.Volume(v.volEnv.AppliedValue(256)) / 256
 	fadeVol := v.fadeout.GetFinalVolume()
+	if v.integerMixer && v.fadeout.IsActive() {
+		fadeVol = v.fadeout.NextVolume()
+	}
 
-	v.finalVol = vol * (v.instrumentGain + v.volumeSwing) * volEnv * fadeVol
+	instrumentGain := v.instrumentGain + v.volumeSwing
+	if v.volumeSwing != 0 && v.inst != nil && v.inst.Static.LegacySwing {
+		vol = v.amp.GetVolumeWithOffset(v.volumeSwing)
+		instrumentGain = v.instrumentGain
+	}
+
+	v.finalVol = vol * instrumentGain * volEnv * fadeVol
 
 	// period
 	p, err := v.freq.GetFinalPeriod()
@@ -563,8 +609,17 @@ func (v *itVoice[TPeriod]) updateFinal() error {
 }
 
 func (v *itVoice[TPeriod]) updateFinalPan() {
-	pan := v.pitchPan.GetSeparatedPan(v.pan.GetPan())
+	pan := v.pan.GetPan()
+	legacy := v.inst != nil && v.inst.Static.LegacyPitchPan
+	if !legacy {
+		pan = v.pitchPan.GetSeparatedPan(pan)
+	}
+
 	pan = pan.AddDelta(v.panSwing)
 	pan = component.RelativePan(pan, v.GetCurrentPanEnvelope())
+	if legacy && v.pitchPan.IsPitchPanEnabled() {
+		pan = pan.AddDelta(types.PanDelta(int(v.pitchPan.GetPanSeparation())))
+	}
+
 	v.finalPan = types.AddPanningDelta(pan, v.pan.GetPanDelta()).ToPosition()
 }

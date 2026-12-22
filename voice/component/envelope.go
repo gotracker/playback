@@ -136,6 +136,10 @@ func (e baseEnvelope[TIn, TOut]) CanLoop() bool {
 	return e.settings.Loop != nil && e.settings.Loop.Enabled()
 }
 
+func (e *baseEnvelope[TIn, TOut]) AtFinalTick() bool {
+	return e.keyed.active && !e.keyed.done && e.keyed.pos == e.settings.Length && !e.CanLoop() && !(e.keyOn && e.HasSustain())
+}
+
 func (e baseEnvelope[TIn, TOut]) HasSustain() bool {
 	return e.settings.Sustain != nil && e.settings.Sustain.Enabled()
 }

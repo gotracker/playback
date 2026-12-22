@@ -122,6 +122,18 @@ func (m *StereoMixer) MixVoiceFixed(slot int, pan panning.Position, src sampling
 
 func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step sampling.Increment) sampling.Pos {
 	ramp := VoiceRamp(src)
+	if ramp != nil && len(m.Frames) > 0 {
+		last := &m.Frames[len(m.Frames)-1]
+		before := *last
+		next := m.mixSamples(a, src, filter, pos, step, ramp)
+		ramp.last = StereoFrame{last[0] - before[0], last[1] - before[1]}
+		return next
+	}
+
+	return m.mixSamples(a, src, filter, pos, step, ramp)
+}
+
+func (m *StereoMixer) mixSamples(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step sampling.Increment, ramp *StereoRamp) sampling.Pos {
 	if ramp != nil && ramp.length == 0 {
 		a = StereoMatrix{{ramp.target[0], 0}, {0, ramp.target[1]}}
 		ramp = nil

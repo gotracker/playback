@@ -131,22 +131,13 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	}
 
 	switch na.Action {
-	case note.ActionCut, note.ActionRelease, note.ActionFadeout, note.ActionRetrigger:
+	case note.ActionCut:
+		return m.ChannelStop(ch)
+	case note.ActionRelease, note.ActionFadeout, note.ActionRetrigger:
 		c.releasePlugin(&m.echoes)
 	}
 
 	switch na.Action {
-	case note.ActionCut:
-		m.actualOutputs[ch].CancelSampleEnd()
-		if m.sampleMix != nil && !c.volumeGated && !c.cv.IsDone() {
-			if source, ok := c.cv.(interface{ BeginCutRamp() bool }); ok && source.BeginCutRamp() {
-				return nil
-			}
-		}
-
-		c.cv.Stop()
-		return nil
-
 	case note.ActionRelease:
 		c.cv.Release()
 
@@ -154,6 +145,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 		c.cv.Fadeout()
 
 	case note.ActionRetrigger:
+		if m.ticker.mode == LoopIT {
+			m.transferOffset(int(ch), m.actualOutputs[ch].TakeStereoOffset())
+		}
+
 		c.cv.Release()
 		if inst := c.target.Inst; inst != nil {
 			override := m.us.InstrumentRoutes[c.prev.InstrumentNumber]

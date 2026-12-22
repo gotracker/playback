@@ -7,7 +7,8 @@ package loop
 //	|-------------|loopBegin>----------------------end| <= on playthrough 2+, the loop ends and playback continues to end, if !keyOn
 type PingPong struct {
 	Settings
-	IT bool
+	IT        bool
+	Imprecise bool
 }
 
 // Enabled returns true if the loop is enabled

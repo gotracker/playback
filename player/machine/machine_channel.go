@@ -8,6 +8,7 @@ import (
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
@@ -166,8 +167,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			pd := freqMod.GetPeriodDelta()
 			traceChannelValueChangeWithComment(m, ch, "pd", pd, d, "SetChannelPeriodDelta")
+			if vibrato, ok := c.cv.(interface{ SetVibratoDelta(period.Delta) error }); ok {
+				return vibrato.SetVibratoDelta(d)
+			}
+
 			freqMod.SetPeriodDelta(d)
 		}
+
 		return nil
 	})
 }
@@ -248,7 +254,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if panMod, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 			orig := panMod.GetPan()
 			traceChannelValueChangeWithComment(m, ch, "pan", orig, pan, "SetChannelPan")
-			if m.ticker.mode == LoopIT && orig != pan && !c.cv.IsDone() {
+			if m.ticker.mode == LoopIT && !c.cv.IsDone() && !c.newNote.ActionTick.IsSet() {
 				if ramp, ok := c.cv.(interface{ FastVolumeRamp() }); ok {
 					ramp.FastVolumeRamp()
 				}
@@ -264,6 +270,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 				if err := panMod.SetPanDelta(0); err != nil {
 					return err
 				}
+			}
+
+			if m.ticker.mode == LoopIT && (c.newNote.Pan.IsSet() || c.newNote.ActionTick.IsSet()) {
+				c.newNote.Pan.Set(pan)
+				return nil
 			}
 
 			return panMod.SetPan(pan)
@@ -346,6 +357,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Chan
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		traceChannel(m, ch, "ChannelStop")
 		c.releasePlugin(&m.echoes)
+		m.actualOutputs[ch].CancelSampleEnd()
+		if m.sampleMix != nil && !c.volumeGated && !c.cv.IsDone() {
+			if source, ok := c.cv.(interface{ BeginCutRamp() bool }); ok && source.BeginCutRamp() {
+				return nil
+			}
+		}
+
 		c.cv.Stop()
 		return nil
 	})
@@ -508,6 +526,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Star
 		}
 
 		c.target.PortaActive = true
+		if action, set := c.newNote.ActionTick.Get(); set && m.ticker.mode == LoopIT && action.Action != note.ActionRetrigger {
+			return nil
+		}
+
 		if incoming, set := c.newNote.Inst.Get(); set && c.target.Inst != nil {
 			switch m.ticker.mode {
 			case LoopIT:
@@ -529,12 +551,18 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Star
 						c.newNote.Inst.Set(c.target.Inst)
 						_, key := m.songData.GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
 						c.newNote.Period.Set(m.periodAtRate(note.Normal(key), c.target.Inst.SampleRate))
-					} else if restart {
-						return nil
 					} else {
+						if ramp := mixing.VoiceRamp(c.cv); ramp != nil && m.actualOutputs[ch].TailFrames() == 0 {
+							m.transferOffset(int(ch), ramp.LastFrame())
+						}
+
+						c.target.TriggerNNA = false
+						if restart {
+							return nil
+						}
+
 						c.target.PortaPeriod, _ = c.newNote.Period.Get()
 						c.newNote.Period.Reset()
-						c.target.TriggerNNA = false
 						c.newNote.Pos.Set(sampling.Pos{})
 						if pan, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 							return pan.SetPanDelta(0)
@@ -569,6 +597,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Star
 		}
 
 		if action, set := c.newNote.ActionTick.Get(); set && action.Action == note.ActionRetrigger && m.ticker.mode == LoopIT {
+			if c.target.Inst != nil && c.target.Inst.Static.LegacyPitchPan {
+				if pitchPan, ok := c.cv.(voice.PitchPanModulator[TPanning]); ok && pitchPan.IsPitchPanEnabled() {
+					if err := pitchPan.SetPitchPanNote(c.prev.Semitone); err != nil {
+						return err
+					}
+				}
+			}
+
 			if pan, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 				if err := pan.SetPanDelta(0); err != nil {
 					return err

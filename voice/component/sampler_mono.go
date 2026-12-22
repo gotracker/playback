@@ -79,6 +79,23 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos,
 	active := s.activeLoop()
 
 	length := s.settings.Sample.Length()
+	if pos.WithIncrement(step).UseNearest() {
+		for idx := range lanes[0] {
+			frame := loop.Tap(active, pos.Pos, int(pos.Phase()>>31), length)
+			for channel, dst := range lanes {
+				if active == nil && (pos.Pos < 0 || pos.Pos >= length) {
+					dst[idx] = 0
+				} else {
+					dst[idx] = s.unkeyed.mixVol.ApplySingle(view.At(frame*len(lanes) + channel))
+				}
+			}
+
+			pos.Advance(step)
+		}
+
+		return pos
+	}
+
 	if !s.settings.CubicInterpolation {
 		return fillLinear(lanes, pos, step, &view, length, active, s.unkeyed.mixVol, s.settings.IntegerLinear)
 	}

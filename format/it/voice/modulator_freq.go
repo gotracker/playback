@@ -18,6 +18,12 @@ func (v itVoice[TPeriod]) GetPeriod() TPeriod {
 }
 
 func (v *itVoice[TPeriod]) SetPeriodDelta(delta period.Delta) error {
+	v.vibrato = false
+	return v.freq.SetPeriodDelta(delta)
+}
+
+func (v *itVoice[TPeriod]) SetVibratoDelta(delta period.Delta) error {
+	v.vibrato = true
 	return v.freq.SetPeriodDelta(delta)
 }
 

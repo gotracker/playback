@@ -15,11 +15,18 @@ type gainRamp struct {
 	stereo              mixing.StereoRamp
 	useStereo           bool
 	preamp              volume.Volume
-	cutLeft             int
+	audibleLeft         int
+	skipSilent          bool
 	cutPending          int
 }
 
-func (v *itVoice[TPeriod]) CutFrame() int { return v.gain.cutLeft }
+func (v *itVoice[TPeriod]) CutFrame() int {
+	if v.cutRamp {
+		return v.gain.audibleLeft
+	}
+
+	return 0
+}
 
 func (v *itVoice[TPeriod]) CanCutRamp() bool {
 	return v.gain.target != 0 && !v.IsMuted() && v.IsActive()
@@ -56,14 +63,26 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 
 	fast := v.gain.fast
 	if profile.Tracker() && !v.surround && v.voicer.GetNumChannels() <= 2 {
+		if !v.cutRamp && v.finalVol == 0 && v.volEnv.AtFinalTick() && v.volEnv.GetCurrentValue() == 0 {
+			v.BeginCutRamp()
+		}
+
+		v.gain.stereo.OriginalMix = v.originalMix
 		v.gain.stereo.Prepare(int(rate), frames, fast, v.finalVol, preamp, v.finalPan, profile)
 		v.gain.useStereo, v.gain.preamp = true, preamp
 		v.gain.fast, v.gain.length, v.gain.target = false, 0, v.finalVol
+		length := v.gain.stereo.Length()
+		v.gain.skipSilent = false
+		v.gain.audibleLeft = 0
 		if v.cutRamp {
-			v.gain.cutPending = max(0, v.gain.stereo.Length()-frames)
-			if v.gain.cutPending == 0 {
-				v.gain.cutLeft = v.gain.stereo.Length()
-			}
+			v.gain.cutPending = max(0, length-frames)
+			v.gain.skipSilent = v.gain.cutPending == 0
+		} else if length > 0 && length < frames && v.gain.stereo.Target() == (mixing.StereoFrame{}) && v.voiceFilter != nil {
+			v.gain.skipSilent = v.CanSkipSamples()
+		}
+
+		if v.gain.skipSilent {
+			v.gain.audibleLeft = length
 		}
 
 		return true

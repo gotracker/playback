@@ -156,7 +156,8 @@ func TestLegacyLinearSlides(t *testing.T) {
 		{1712, 67, 1616, 1814},
 		{1712, 768, 856, 3424},
 		{1, 1, 1, 2},
-		{65535, 768, 32768, 65535},
+		{65535, 768, 32768, 131070},
+		{math.MaxInt32, 768, 1 << 30, math.MaxInt32},
 	} {
 		up, _ := converter.PortaUp(test.start, test.delta)
 		down, _ := converter.PortaDown(test.start, test.delta)

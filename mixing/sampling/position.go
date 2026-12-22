@@ -19,19 +19,25 @@ type Pos struct {
 	Pos  int
 	Frac float32
 
-	increment Increment
-	low       uint8
-	turnStart int
-	turnEnd   int
-	itTurn    bool
-	reverse   bool
-	wrapped   bool
-	lowHold   uint32
+	increment      Increment
+	low            uint8
+	turnStart      int
+	turnEnd        int
+	itTurn         bool
+	imprecise      bool
+	NearestAtUnity bool
+	reverse        bool
+	wrapped        bool
+	lowHold        uint32
 }
 
 func (p Pos) WithIncrement(step Increment) Pos {
 	p.increment = step
 	return p
+}
+
+func (p Pos) UseNearest() bool {
+	return p.NearestAtUnity && p.increment == unit
 }
 
 func (p Pos) IsReverse() bool { return p.reverse }
@@ -42,8 +48,13 @@ func (p *Pos) SetReverse(reverse bool) {
 }
 
 func (p *Pos) SetPingPong(begin, end int, it bool) {
-	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn {
+	p.SetPingPongMode(begin, end, it, false)
+}
+
+func (p *Pos) SetPingPongMode(begin, end int, it, imprecise bool) {
+	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn || imprecise != p.imprecise {
 		p.turnStart, p.turnEnd, p.itTurn, p.reverse = begin, end, it, false
+		p.imprecise = imprecise
 		p.wrapped = false
 		p.lowHold = 0
 	}
@@ -136,6 +147,11 @@ func (p *Pos) Advance(amt Increment) {
 		return
 	}
 
+	if p.imprecise {
+		p.modPlugTurn()
+		return
+	}
+
 	p.wrapped = true
 	returnFrame, cycle := p.pingPongCycle()
 	if p.reverse {
@@ -158,4 +174,33 @@ func (p *Pos) Advance(amt Increment) {
 			p.reflect(2*p.turnStart + returnFrame)
 		}
 	}
+}
+
+func (p *Pos) modPlugTurn() {
+	if p.Pos < p.turnStart {
+		p.reflect(2 * p.turnStart)
+		if p.Pos >= (p.turnStart+p.turnEnd)/2 {
+			p.Pos = p.turnStart
+			p.SetPhase(0)
+		}
+
+		p.reverse = false
+		return
+	}
+
+	phase := p.Phase()
+	p.Pos = 2*p.turnEnd - p.Pos
+	if phase == 0 {
+		p.Pos--
+	}
+
+	p.SetPhase(-phase)
+	if p.Pos <= p.turnStart || p.Pos >= p.turnEnd {
+		p.Pos = p.turnEnd - 1
+		if p.itTurn {
+			p.Pos--
+		}
+	}
+
+	p.reverse = true
 }

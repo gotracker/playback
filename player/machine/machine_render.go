@@ -221,13 +221,84 @@ func applyPremixRamp(block *output.PremixData, prefix []volume.Volume) {
 
 type renderBuffers struct {
 	global     globalRamp
+	swapOffset swapOffset
+	swapStem   mixing.MixBuffer
 	workerRate int
 	lastGain   volume.Volume
 	row        render.RowRender
 	result     output.PremixData
 	center     mixing.PanBuffer
+	unity      volume.Matrix
 	slots      []mixer.Buffer
 	data       mixing.ChannelData
+}
+
+type swapOffset mixing.StereoFrame
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) transferOffset(slot int, last mixing.StereoFrame) {
+	if last == (mixing.StereoFrame{}) {
+		return
+	}
+
+	offset := &m.buffers.swapOffset
+	if send := m.echoSend(slot, nil, false); send != nil {
+		offset = &send.swapOffset
+	}
+
+	for lane, value := range last {
+		offset[lane] += value
+	}
+}
+
+func (offset *swapOffset) decay() {
+	for lane, value := range offset {
+		value -= value / 256
+		if value > -1.0/(1<<20) && value < 1.0/(1<<20) {
+			value = 0
+		}
+
+		offset[lane] = value
+	}
+}
+
+func (offset *swapOffset) mix(frames []mixing.StereoFrame) {
+	for index := range frames {
+		offset.decay()
+		frames[index][0] += offset[0]
+		frames[index][1] += offset[1]
+	}
+}
+
+func (buf *renderBuffers) mixSwapOffset(frame renderFrame, stems mixing.ChannelData) mixing.ChannelData {
+	if frame.stereo != nil {
+		buf.swapOffset.mix(frame.stereo.Frames)
+		return stems
+	}
+
+	var stem mixing.MixBuffer
+	if frame.buffers != nil {
+		stem = buf.swapStem
+	}
+
+	stem.Reset(frame.details.Samples)
+	if frame.buffers != nil {
+		buf.swapStem = stem
+	}
+
+	for index := range stem {
+		buf.swapOffset.decay()
+		stem[index] = volume.Matrix{
+			Channels:     2,
+			StaticMatrix: volume.StaticMatrix{buf.swapOffset[0], buf.swapOffset[1]},
+		}
+	}
+
+	return append(stems, mixing.Data{
+		Data:       stem,
+		PanMatrix:  frame.centerAheadPan,
+		Volume:     1,
+		SamplesLen: len(stem),
+	})
 }
 
 func (buf *renderBuffers) prepare(slots int) {
@@ -394,7 +465,17 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 
 func (frame *renderFrame) centerPan(profile panning.MixProfile) panning.PanMixer {
 	if profile.Tracker() && frame.details.Panmixer.NumChannels() <= 2 {
-		return volume.Matrix{Channels: frame.details.Panmixer.NumChannels(), StaticMatrix: volume.StaticMatrix{1, 1}}
+		unity := volume.Matrix{
+			Channels:     frame.details.Panmixer.NumChannels(),
+			StaticMatrix: volume.StaticMatrix{1, 1},
+		}
+
+		if frame.buffers != nil {
+			frame.buffers.unity = unity
+			return &frame.buffers.unity
+		}
+
+		return unity
 	}
 
 	if frame.buffers != nil {
@@ -596,6 +677,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 
 					if source.PrepareVolumeRamp(frame.details.SampleRate, frame.details.Samples, rc.GlobalVolume, profile) {
 						rc.GlobalVolume = 1
+						if ramp := mixing.VoiceRamp(v); ramp != nil && ramp.Length() == 0 && ramp.Target() == (mixing.StereoFrame{}) && rc.TailFrames() == 0 {
+							if sample, ok := v.(interface{ CanSkipSamples() bool }); ok && sample.CanSkipSamples() {
+								virtual = true
+							}
+						}
 					}
 				}
 			}
@@ -668,6 +754,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		m.publishDrain(frame.details.Samples)
 	} else {
 		m.publishTick(frame.details.Samples, int(frame.details.SampleRate))
+	}
+
+	if m.buffers.swapOffset != (swapOffset{}) {
+		mixData = m.buffers.mixSwapOffset(frame, mixData)
 	}
 
 	mixData = m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate, mixData)

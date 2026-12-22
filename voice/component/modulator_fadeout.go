@@ -74,10 +74,14 @@ func (a FadeoutModulator) GetFinalVolume() volume.Volume {
 	return a.keyed.vol
 }
 
+func (a FadeoutModulator) NextVolume() volume.Volume {
+	return min(max(a.keyed.vol-a.settings.Amount, 0), 1)
+}
+
 // Advance advances the fadeout value by 1 tick
 func (a *FadeoutModulator) Advance() {
 	if a.IsActive() && a.keyed.vol > 0 {
-		a.keyed.vol = min(max(a.keyed.vol-a.settings.Amount, 0), 1)
+		a.keyed.vol = a.NextVolume()
 	}
 }
 

@@ -247,7 +247,19 @@ func TestITFadeActivation(t *testing.T) {
 
 		current.Attack()
 		past := current.Clone(true).(*itVoice[period.Linear])
+		past.integerMixer = true
 		past.Fadeout()
+		if err := past.RefreshFinal(); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, want := past.GetFinalVolume(), current.GetFinalVolume()*0.875; got != want || past.GetFadeoutVolume() != 1 {
+			t.Fatalf("%s: first fade gain %g, want %g before cursor advance",
+				test.name,
+				got,
+				want)
+		}
+
 		if err := past.Tick(); err != nil {
 			t.Fatal(err)
 		}
@@ -774,6 +786,51 @@ func TestITIndependentCarry(t *testing.T) {
 	}
 }
 
+func TestITModPlugNoteVariation(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.Static.LegacySwing, inst.Static.VolumeVariation = true, 50
+	current := makeVoice().(*itVoice[period.Linear])
+	current.random = *rand.NewPCG(11, 12)
+	control := rand.NewPCG(11, 12)
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	for trigger := range 16 {
+		base := 32
+		if trigger%2 == 0 {
+			base = 64
+			current.PrepareVolumeSwing(itVolume.Volume(base))
+		}
+
+		current.Attack()
+		draw := int(int8(control.Uint64() >> 56))
+		delta := (draw*50/64 + 1) * (base * 2) / 199
+		for _, level := range []itVolume.Volume{32, 64, 1} {
+			if err := current.SetVolume(level); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := current.updateFinal(); err != nil {
+				t.Fatal(err)
+			}
+
+			want := volume.Volume(min(max(int(level)*4+delta, 0), 256)) / 256 * current.instrumentGain * current.GetMixingVolume().ToVolume()
+			if current.finalVol != want {
+				t.Fatalf("trigger %d level %d: %g, want %g",
+					trigger,
+					level,
+					current.finalVol,
+					want)
+			}
+		}
+
+		if err := current.SetVolume(32); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestITNoteVariation(t *testing.T) {
 	for _, amounts := range [][2]uint8{{}, {100, 0}, {0, 64}, {100, 64}, {40, 12}} {
 		inst := makeTestInstrument()
@@ -934,6 +991,52 @@ func TestITInsertTailGain(t *testing.T) {
 					want)
 			}
 		}
+	}
+}
+
+func TestITFilterRampToSilence(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.Static.VoiceFilter = filter.Info{Name: "itresonant", Params: filter.ITResonantFilterParams{Cutoff: 0x98, Resonance: 0xa0}}
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	if err := current.SetPlaybackRate(44100); err != nil {
+		t.Fatal(err)
+	}
+
+	level := current.finalVol
+	current.PrepareVolumeRamp(44100, 128, 1, panning.Compatible)
+	current.finalVol = 0
+	current.PrepareVolumeRamp(44100, 128, 1, panning.Compatible)
+	if current.CutFrame() != 0 || current.CanRenderParallel() {
+		t.Fatal("temporary silence must not retire the voice or bypass the filter cutoff frame")
+	}
+
+	ref := current.voiceFilter.Clone()
+	dry := current.voicer.(voicerSampler).GetSample(sampling.Pos{})
+	for frame := range 128 {
+		want := volume.Matrix{Channels: dry.Channels}
+		if frame < 42 {
+			want = ref.Filter(dry)
+		}
+
+		if got := current.GetSample(sampling.Pos{}); got != want {
+			t.Fatalf("frame %d: got %v, want %v",
+				frame,
+				got,
+				want)
+		}
+	}
+
+	current.finalVol = level
+	current.PrepareVolumeRamp(44100, 128, 1, panning.Compatible)
+	if got, want := current.GetSample(sampling.Pos{}), ref.Filter(dry); got != want {
+		t.Fatalf("first audible sample: got %v, want %v",
+			got,
+			want)
 	}
 }
 

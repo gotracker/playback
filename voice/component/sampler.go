@@ -164,7 +164,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetPos(pos sampling.Pos) {
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetPos() sampling.Pos {
 	pos := s.unkeyed.pos
 	if bounce, ok := s.activeLoop().(*loop.PingPong); ok {
-		pos.SetPingPong(bounce.Begin, bounce.End, bounce.IT)
+		pos.SetPingPongMode(bounce.Begin, bounce.End, bounce.IT, bounce.Imprecise)
 	} else {
 		pos.SetPingPong(0, 0, false)
 	}
@@ -248,6 +248,10 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 
 	read := func(delta int) volume.Matrix {
 		return s.getConvertedSample(loop.Tap(active, pos.Pos, delta, s.settings.Sample.Length()))
+	}
+
+	if pos.UseNearest() && s.paula == nil {
+		return read(int(pos.Phase() >> 31)).Apply(s.unkeyed.mixVol)
 	}
 
 	if s.paula != nil {

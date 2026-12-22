@@ -41,6 +41,10 @@ type convertITInstrumentSettings struct {
 	extendedFilterRange   bool
 	useHighPassFilter     bool
 	bypassOpenCutoff      bool
+	legacyPingPong        bool
+	imprecisePingPong     bool
+	version               uint32
+	foundSwing            bool
 }
 
 func convertITInstrumentOldToInstrument[TPeriod period.Period](inst *itfile.IMPIInstrumentOld, pc period.PeriodConverter[TPeriod], sampData []itfile.FullSample, convSettings convertITInstrumentSettings, features []feature.Feature) (map[int]*convInst[TPeriod], error) {
@@ -168,6 +172,17 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 		return outInsts, nil
 	}
 
+	separation := int(inst.PitchPanSeparation)
+	version := convSettings.version
+	upgrade := version != 0 && version < 0x01200000 && !convSettings.foundSwing
+	if upgrade && version < 0x01180000 {
+		separation = halvePitchPan(separation)
+	}
+
+	if version != 0 && version < 0x01260000 {
+		separation = halvePitchPan(separation)
+	}
+
 	for i, ci := range outInsts {
 		id := instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			FadeOut: fadeout.Settings{
@@ -177,20 +192,22 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 			PitchPan: pitchpan.PitchPan{
 				Enabled:    inst.PitchPanSeparation != 0,
 				Center:     note.Semitone(inst.PitchPanCenter),
-				Separation: float32(inst.PitchPanSeparation) / 2,
+				Separation: float32(separation) / 2,
 			},
 		}
 
 		ii := instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			Static: instrument.StaticValues[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
-				PC:              pc,
-				VoiceFilter:     voiceFilter,
-				PluginSlot:      pluginSlot,
-				MIDIChannel:     inst.MidiChannel,
-				MIDIProgram:     inst.MidiProgram,
-				MIDIBank:        inst.MidiBank,
-				VolumeVariation: min(uint8(inst.RandomVolumeVariation), 100),
-				PanVariation:    min(uint8(inst.RandomPanVariation), 64),
+				PC:                  pc,
+				VoiceFilter:         voiceFilter,
+				PluginSlot:          pluginSlot,
+				MIDIChannel:         inst.MidiChannel,
+				MIDIProgram:         inst.MidiProgram,
+				MIDIBank:            inst.MidiBank,
+				VolumeVariation:     min(uint8(inst.RandomVolumeVariation), 100),
+				PanVariation:        min(uint8(inst.RandomPanVariation), 64),
+				LegacyPitchPan:      version != 0 && version < 0x01300053,
+				ResetCarryOnRelease: version != 0 && version < 0x01320040,
 			},
 			Inst: &id,
 		}
@@ -240,6 +257,18 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 
 		if err := convertEnvelope(&id.PanEnv, &inst.PanningEnvelope, convertPanEnvValue); err != nil {
 			return nil, err
+		}
+
+		if upgrade {
+			ii.Static.VolumeVariation = uint8(min(int(ii.Static.VolumeVariation)*100/64, 100))
+		}
+
+		if version != 0 && version < 0x01170250 {
+			ii.Static.LegacySwing = true
+			ii.Static.PanVariation = (ii.Static.PanVariation + 3) / 4
+			if id.PanEnv.Enabled {
+				ii.Static.PanVariation = 0
+			}
 		}
 
 		id.PitchFiltMode = (inst.PitchEnvelope.Flags & 0x80) != 0 // special flag (IT format changes pitch to resonant filter cutoff envelope)
@@ -324,15 +353,26 @@ func getSampleFormat(is16Bit bool, isSigned bool, isBigEndian bool) pcm.SampleDa
 			if isBigEndian {
 				return pcm.SampleDataFormat16BitBESigned
 			}
+
 			return pcm.SampleDataFormat16BitLESigned
 		} else if isBigEndian {
 			return pcm.SampleDataFormat16BitBEUnsigned
 		}
+
 		return pcm.SampleDataFormat16BitLEUnsigned
 	} else if isSigned {
 		return pcm.SampleDataFormat8BitSigned
 	}
+
 	return pcm.SampleDataFormat8BitUnsigned
+}
+
+func halvePitchPan(separation int) int {
+	if separation < 0 {
+		return (separation - 1) / 2
+	}
+
+	return (separation + 1) / 2
 }
 
 func itAutoVibratoWSToProtrackerWS(vibtype uint8) uint8 {
@@ -369,9 +409,14 @@ func addSampleInfoToConvertedInstrument[TPeriod period.Period](ii *instrument.In
 		End:   int(min(si.Header.SustainLoopEnd, si.Header.Length)),
 	}
 
+	bounce := loop.ModeITPingPong
+	if convSettings.legacyPingPong {
+		bounce = loop.ModePingPong
+	}
+
 	if si.Header.Flags.IsLoopEnabled() && loopSettings.Begin < loopSettings.End {
 		if si.Header.Flags.IsLoopPingPong() {
-			loopMode = loop.ModeITPingPong
+			loopMode = bounce
 		} else {
 			loopMode = loop.ModeNormal
 		}
@@ -379,7 +424,7 @@ func addSampleInfoToConvertedInstrument[TPeriod period.Period](ii *instrument.In
 
 	if si.Header.Flags.IsSustainLoopEnabled() && sustainSettings.Begin < sustainSettings.End {
 		if si.Header.Flags.IsSustainLoopPingPong() {
-			sustainMode = loop.ModeITPingPong
+			sustainMode = bounce
 		} else {
 			sustainMode = loop.ModeNormal
 		}
@@ -387,6 +432,13 @@ func addSampleInfoToConvertedInstrument[TPeriod period.Period](ii *instrument.In
 
 	id.Loop = loop.NewLoop(loopMode, loopSettings)
 	id.SustainLoop = loop.NewLoop(sustainMode, sustainSettings)
+	if convSettings.imprecisePingPong {
+		for _, candidate := range []loop.Loop{id.Loop, id.SustainLoop} {
+			if pingPong, ok := candidate.(*loop.PingPong); ok {
+				pingPong.Imprecise = true
+			}
+		}
+	}
 
 	if si.Header.Flags.IsStereo() {
 		numChannels = 2

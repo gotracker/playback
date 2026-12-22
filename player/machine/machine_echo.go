@@ -23,6 +23,7 @@ type echoSlot struct {
 }
 
 type echoPath struct {
+	swapOffset                        swapOffset
 	inputDelay, outputDelay, dryDelay frameDelay
 	processor                         plugin.Processor
 	processed                         []mixing.StereoFrame
@@ -326,7 +327,7 @@ func (slot *echoSlot) path(route mixing.SourceRoute) *echoPath {
 			return path
 		}
 
-		if !path.active && path.pending() == 0 {
+		if !path.active && path.pending() == 0 && path.swapOffset == (swapOffset{}) {
 			idle = path
 		}
 	}
@@ -488,6 +489,11 @@ func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequen
 		}
 
 		for _, path := range slot.paths {
+			if path.swapOffset != (swapOffset{}) {
+				path.begin(samples, rate, path.separation, output)
+				path.swapOffset.mix(path.bus.Frames)
+			}
+
 			if !path.active && path.pending() == 0 {
 				continue
 			}

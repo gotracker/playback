@@ -45,14 +45,27 @@ func offsetDuration(last volume.Matrix) int {
 }
 
 func (tail *voiceTail) offsetDuration() int {
-	last := tail.offset
 	if tail.stereoGain {
-		levels := tail.gainRamp.Target()
-		pan := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{levels[0], levels[1]}}
-		last = pan.ApplyToMatrix(last)
+		return offsetDuration(tail.stereoOffset())
 	}
 
-	return offsetDuration(last)
+	return offsetDuration(tail.offset)
+}
+
+func (tail *voiceTail) stereoOffset() volume.Matrix {
+	levels := tail.gainRamp.Target()
+	pan := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{levels[0], levels[1]}}
+	return pan.ApplyToMatrix(tail.offset)
+}
+
+func (c *Channel[TPeriod]) TakeStereoOffset() mixing.StereoFrame {
+	if !c.tail.stereoGain || c.tail.offsetFrames == 0 {
+		return mixing.StereoFrame{}
+	}
+
+	last := c.tail.stereoOffset()
+	c.CancelSampleEnd()
+	return mixing.StereoFrame{last.Get(0), last.Get(1)}
 }
 
 func (tail *voiceTail) startOffset(last volume.Matrix) {

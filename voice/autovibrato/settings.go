@@ -1,6 +1,7 @@
 package autovibrato
 
 import (
+	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/voice/oscillator"
 	"github.com/gotracker/playback/voice/types"
 )
@@ -11,10 +12,12 @@ const (
 	Default Mode = iota
 	ImpulseTracker
 	FastTracker2
+	ModPlug
 )
 
 type AutoVibratoSettings[TPeriod types.Period] struct {
 	AutoVibratoConfig[TPeriod]
-	Mode    Mode
-	Factory func(string) (oscillator.Oscillator, error)
+	SampleRate frequency.Frequency
+	Mode       Mode
+	Factory    func(string) (oscillator.Oscillator, error)
 }

@@ -31,6 +31,7 @@ type ResonantFilter struct {
 	cutoff              optional.Value[uint8]
 	highpass            bool
 	extendedFilterRange bool
+	legacyCutoff        bool
 
 	modifier     int
 	playbackRate frequency.Frequency
@@ -75,6 +76,7 @@ func (f *ResonantFilter) IsCutoffOpen() bool {
 func (f *ResonantFilter) ApplyControls(params ITResonantFilterParams) {
 	f.suspended = false
 	f.extendedFilterRange = params.ExtendedFilterRange
+	f.legacyCutoff = params.BypassOpenCutoff
 	if params.Resonance&0x80 != 0 {
 		f.resonance.Set(params.Resonance & 0x7f)
 	}
@@ -212,7 +214,7 @@ func (f *ResonantFilter) recalculate(trigger bool) {
 
 	resonance, _ := f.resonance.Get()
 	scaled := int(cutoff) * (f.modifier + 256)
-	if scaled == 127*512 && resonance == 0 {
+	if !f.legacyCutoff && scaled == 127*512 && resonance == 0 {
 		if trigger {
 			f.enabled = false
 		}

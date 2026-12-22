@@ -10,7 +10,9 @@ import (
 	"github.com/gotracker/playback/system"
 )
 
-type LegacyLinearConverter struct{}
+type LegacyLinearConverter struct {
+	ModPlug bool
+}
 
 func (LegacyLinearConverter) GetSystem() system.System {
 	return itSystem.ITSystem
@@ -63,7 +65,7 @@ func (LegacyLinearConverter) PortaToNote(pitch period.Amiga, delta period.Delta,
 }
 
 func slideLegacyLinear(pitch period.Amiga, delta int64) period.Amiga {
-	return period.Amiga(slideLinear(int64(pitch), -delta, math.MaxUint16))
+	return period.Amiga(slideLinear(int64(pitch), -delta, math.MaxInt32))
 }
 
 func slideLinear(pitch, delta, limit int64) int64 {

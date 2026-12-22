@@ -23,10 +23,12 @@ import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/note"
+	waves "github.com/gotracker/playback/oscillator"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
+	"github.com/gotracker/playback/voice/oscillator"
 )
 
 func moduleHeaderToHeader(fh *itfile.ModuleHeader, linearSlides bool) (*layout.Header, error) {
@@ -126,18 +128,34 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	stereoMode := f.Head.Flags.IsStereo()
 	vol0Enabled := f.Head.Flags.IsVol0Optimizations()
 
+	version := savedVersion(f)
+	legacyVibrato := version != 0 && version < 0x01170302
+	mptInstruments := version != 0 && f.Head.Flags.IsUseInstruments()
 	ms := settings.GetMachineSettings[TPeriod]()
+	if legacyVibrato || mptInstruments || linearFrequencySlides {
+		local := *ms
+		ms = &local
+	}
+
+	if mptInstruments {
+		ms.MaxMixChannels = 256
+	}
+
+	if legacyVibrato {
+		ms.GetVibratoFactory = func() (oscillator.Oscillator, error) {
+			return waves.NewModPlugVibrato(oldEffectMode), nil
+		}
+	}
+
 	if linearFrequencySlides {
 		var pitch TPeriod
 		var converter any = itPeriod.LinearHertzConverter{}
 		if _, legacy := any(pitch).(period.Amiga); legacy {
-			converter = itPeriod.LegacyLinearConverter{}
+			converter = itPeriod.LegacyLinearConverter{ModPlug: legacyVibrato}
 		}
 
 		if typed, ok := converter.(period.PeriodConverter[TPeriod]); ok {
-			linear := *ms
-			linear.PeriodConverter = typed
-			ms = &linear
+			ms.PeriodConverter = typed
 		}
 	}
 
@@ -158,8 +176,6 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		InstrumentNoteMap: make(map[uint8]layout.SemitoneSamples),
 		FilterPlugins:     make(map[int]filter.Info),
 	}
-
-	version := savedVersion(f)
 
 	for _, block := range f.Blocks {
 		switch t := block.(type) {
@@ -207,6 +223,9 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		extendedFilterRange:   (f.Head.Flags & openMPTFlagExtendedFilterRange) != 0,
 		useHighPassFilter:     false,
 		bypassOpenCutoff:      version != 0 && version < 0x01200035,
+		legacyPingPong:        version != 0 && version < 0x01190021,
+		imprecisePingPong:     version != 0 && version < 0x01300054,
+		version:               version,
 	}
 
 	var props common.OpenMPTProperties
@@ -239,6 +258,10 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 				instMap, err := convertITInstrumentToInstrument(ii, ms.PeriodConverter, f.Samples, convSettings, songData.FilterPlugins, features)
 				if err != nil {
 					return nil, err
+				}
+
+				if version != 0 && version < 0x01170250 && (ii.RandomVolumeVariation != 0 || ii.RandomPanVariation != 0) {
+					convSettings.foundSwing = true
 				}
 
 				for slot, ci := range instMap {

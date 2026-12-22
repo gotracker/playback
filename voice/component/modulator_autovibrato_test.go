@@ -68,6 +68,35 @@ func TestITAutoVibratoWaves(t *testing.T) {
 	}
 }
 
+func TestModPlugAutoVibrato(t *testing.T) {
+	var current AutoVibratoModulator[period.Amiga]
+	current.Setup(autovibrato.AutoVibratoSettings[period.Amiga]{
+		AutoVibratoConfig: autovibrato.AutoVibratoConfig[period.Amiga]{
+			PC:      itPeriod.LegacyLinearConverter{ModPlug: true},
+			Enabled: true,
+			Rate:    64,
+			Depth:   4,
+			Sweep:   128,
+		},
+		Mode: autovibrato.ModPlug, SampleRate: 35000,
+	})
+	for tick, scale := range []int64{65595, 65536, 65359, 65536, 65773, 65536, 65300} {
+		base, ratio, err := current.AdjustITPitch(1712)
+		fixed := 1712 * scale / 256
+		want := float64(35000*1712*16*256/fixed) / (35000 * 16)
+		if err != nil || base != 1712 || ratio != want || current.keyed.depth != min(tick+1, 4)*256 {
+			t.Fatalf("tick %d: pitch %d ratio %g, want %g, err %v",
+				tick,
+				base,
+				ratio,
+				want,
+				err)
+		}
+
+		current.Advance()
+	}
+}
+
 func TestITAutoVibratoSweep(t *testing.T) {
 	base := period.Linear{Finetune: 4096}
 	for _, test := range []struct{ rate, sweep int }{{1, 53}, {1, 0}, {0, 53}} {
