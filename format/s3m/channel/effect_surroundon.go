@@ -18,8 +18,11 @@ func (e SurroundOn) String() string {
 }
 
 func (e SurroundOn) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
-	// TODO: support for surround function
-	return nil
+	if e&1 != 0 {
+		return m.SetChannelPan(ch, s3mPanning.Surround)
+	}
+
+	return m.SetChannelPan(ch, s3mPanning.FromColumn(160))
 }
 
 func (e SurroundOn) TraceData() string {

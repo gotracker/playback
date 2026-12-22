@@ -28,7 +28,7 @@ func (c Command) ToRune() rune {
 	case c >= 10 && c < 36:
 		return 'A' + rune(c-10)
 	default:
-		panic("effect out of range")
+		return '?'
 	}
 }
 
@@ -43,6 +43,10 @@ type Data[TPeriod period.Period] struct {
 	Volume          xmVolume.VolEffect
 	Effect          Command
 	EffectParameter DataEffect
+}
+
+func (d Data[TPeriod]) IgnoreNoteAndInstrument() bool {
+	return d.What.HasEffect() && d.Effect == 0x14 && d.EffectParameter == 0
 }
 
 // HasNote returns true if there exists a note on the channel

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 	itblock "github.com/gotracker/goaudiofile/music/tracked/it/block"
@@ -20,9 +21,11 @@ import (
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/feature"
+	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
 )
 
@@ -89,10 +92,10 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 	return pat, int(maxCh), nil
 }
 
-func convertItFileToSong(f *itfile.File, features []feature.Feature) (song.Data, error) {
+func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *channel.MacroTable, extensions ...common.OpenMPTProperties) (song.Data, error) {
 	linearSlides := common.ResolveLinearSlides(f.Head.Flags.IsLinearSlides(), features)
 	if linearSlides {
-		return convertItFileToTypedSong[period.Linear](f, features, linearSlides)
+		return convertItFileToTypedSong[period.Linear](f, features, linearSlides, macros, extensions...)
 	}
 
 	version := savedVersion(f)
@@ -102,13 +105,13 @@ func convertItFileToSong(f *itfile.File, features []feature.Feature) (song.Data,
 	}
 
 	if legacy {
-		return convertItFileToTypedSong[period.Amiga](f, features, false)
+		return convertItFileToTypedSong[period.Amiga](f, features, false, macros, extensions...)
 	}
 
-	return convertItFileToTypedSong[period.Hertz](f, features, false)
+	return convertItFileToTypedSong[period.Hertz](f, features, false, macros, extensions...)
 }
 
-func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool) (*layout.Song[TPeriod], error) {
+func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool, macros *channel.MacroTable, extensions ...common.OpenMPTProperties) (*layout.Song[TPeriod], error) {
 	h, err := moduleHeaderToHeader(&f.Head, linearFrequencySlides)
 	if err != nil {
 		return nil, err
@@ -124,6 +127,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	songData := &layout.Song[TPeriod]{
 		BaseSong: common.BaseSong[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			System:       itSystem.ITSystem,
+			MixProfile:   panning.Compatible,
 			MS:           ms,
 			Name:         h.Name,
 			InitialBPM:   h.InitialTempo,
@@ -147,9 +151,30 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 			songData.ChannelPlugins = t.ChannelPlugins()
 		case *itblock.FX:
 			if slot, ok := pluginSlot(t.Identifier); ok {
-				if info, err := decodeFilter(t, version); err == nil {
-					songData.FilterPlugins[slot] = info
+				info, err := decodeFilter(t, version)
+				if err != nil {
+					info.Name = "unavailable"
 				}
+
+				info.Slot = slotRouting(t)
+				info.Saved = &filter.SavedPlugin{
+					PluginID: filter.PluginID{
+						Type:   t.PluginType,
+						Unique: t.UniqueID,
+					},
+					Shell:   binary.LittleEndian.Uint32(t.Reserved10[:4]),
+					Version: version,
+					Name:    t.UserPluginName,
+					Library: t.LibraryName,
+					Program: -1,
+					Data:    bytes.Clone(t.Data),
+				}
+
+				if name := plugin.BuiltinName(info.Saved); name != "" {
+					info.Name = name
+				}
+
+				songData.FilterPlugins[slot] = info
 			}
 		}
 	}
@@ -167,8 +192,15 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		useHighPassFilter:     false,
 	}
 
+	var props common.OpenMPTProperties
+	if len(extensions) != 0 {
+		props = extensions[0]
+		songData.Resampler = props.SongResampler
+	}
+
 	if f.Head.Flags.IsUseInstruments() {
 		for instNum, inst := range f.Instruments {
+			first := len(songData.Instruments)
 			songData.InstrumentNoteMap[uint8(instNum+1)] = layout.SemitoneSamples{}
 			switch ii := inst.(type) {
 			case *itfile.IMPIInstrumentOld:
@@ -177,18 +209,29 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 					return nil, err
 				}
 
-				for _, ci := range instMap {
-					addSampleWithNoteMapToSong(songData, instNum, ci.Inst, ci.NR)
+				for slot, ci := range instMap {
+					addSampleWithNoteMapToSong(songData, instNum, slot, ci.Inst, ci.NR)
 				}
 
 			case *itfile.IMPIInstrument:
+				convSettings.pluginSlot.Reset()
+				if instNum < len(props.PluginSlots) {
+					convSettings.pluginSlot.Set(props.PluginSlots[instNum])
+				}
+
 				instMap, err := convertITInstrumentToInstrument(ii, ms.PeriodConverter, f.Samples, convSettings, songData.FilterPlugins, features)
 				if err != nil {
 					return nil, err
 				}
 
-				for _, ci := range instMap {
-					addSampleWithNoteMapToSong(songData, instNum, ci.Inst, ci.NR)
+				for slot, ci := range instMap {
+					addSampleWithNoteMapToSong(songData, instNum, slot, ci.Inst, ci.NR)
+				}
+			}
+
+			if instNum < len(props.InstrumentResamplers) {
+				for _, sample := range songData.Instruments[first:] {
+					sample.Static.Resampler = props.InstrumentResamplers[instNum]
 				}
 			}
 		}
@@ -223,6 +266,8 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	sharedMem := channel.SharedMemory{
+		Macros:                     macros,
+		ExtendedFilterRange:        convSettings.extendedFilterRange,
 		CompatibleGxx:              f.Head.Flags.IsEFGLinking(),
 		RestartPortaSample:         version != 0 && version < 0x01210125,
 		LegacyMultiSample:          version != 0 && version < 0x01270027,
@@ -257,6 +302,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 			ChannelVolume:    min(itVolume.FineVolume(f.Head.ChannelVol[chNum]*2), itVolume.MaxItFineVolume),
 			PanEnabled:       stereoMode,
 			InitialPanning:   pan,
+			Surround:         panByte&0x7f == 100,
 			Memory: channel.Memory{
 				Shared: &sharedMem,
 			},
@@ -303,6 +349,15 @@ func openMPTVersion(head itfile.ModuleHeader) uint32 {
 	return version
 }
 
+func slotRouting(slot *itblock.FX) filter.SlotMix {
+	return filter.SlotMix{
+		Flags:  slot.RoutingFlags,
+		Mode:   slot.MixMode,
+		Gain:   uint8(slot.GainFactor),
+		Output: slot.OutputRouting,
+	}
+}
+
 func decodeFilter(slot *itblock.FX, version uint32) (filter.Info, error) {
 	if slot.PluginType != itblock.PluginTypeDMO || binary.LittleEndian.Uint32(slot.UniqueID[:]) != 0xef3e932c {
 		return filter.Info{}, fmt.Errorf("unsupported effect %x:%x",
@@ -324,7 +379,7 @@ func decodeFilter(slot *itblock.FX, version uint32) (filter.Info, error) {
 		echo.RightDelay = min(max((echo.RightDelay*2000-1)/1999, 0), 1)
 	}
 
-	return filter.Info{Name: "echo", Params: echo.EchoFilterSettings}, nil
+	return filter.Info{Name: "echo", Params: echo.EchoFilterSettings, Slot: slotRouting(slot)}, nil
 }
 
 type noteRemap struct {
@@ -332,7 +387,7 @@ type noteRemap struct {
 	Remap note.Semitone
 }
 
-func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod], instNum int, sample *instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], sts []noteRemap) {
+func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod], instNum, slot int, sample *instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], sts []noteRemap) {
 	if sample == nil {
 		return
 	}
@@ -342,7 +397,7 @@ func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod
 
 	id := channel.SampleID{
 		InstID: uint8(instNum + 1),
-		SampID: uint8(idx),
+		SampID: uint8(slot),
 	}
 	sample.Static.ID = id
 
@@ -355,10 +410,188 @@ func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod
 }
 
 func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
-	f, err := itfile.Read(r)
+	var source io.ReaderAt
+	if input, ok := r.(interface {
+		io.ReaderAt
+		io.Seeker
+	}); ok {
+		if base, err := input.Seek(0, io.SeekCurrent); err == nil && base >= 0 {
+			source = io.NewSectionReader(input, base, math.MaxInt64-base)
+		}
+	}
+
+	var prefix bytes.Buffer
+	head, err := itfile.ReadModuleHeader(io.TeeReader(r, &prefix))
 	if err != nil {
 		return nil, err
 	}
 
-	return convertItFileToSong(f, features)
+	var metadata bytes.Buffer
+	start := prefix.Len() + int(head.OrderCount) + 4*(int(head.InstrumentCount)+int(head.SampleCount)+int(head.PatternCount))
+	pointerStart := prefix.Len() + int(head.OrderCount)
+	if _, err := io.CopyN(&prefix, r, int64(start-prefix.Len())); err != nil {
+		return nil, err
+	}
+
+	end := start + 8<<20
+	for offset := pointerStart; offset < start; offset += 4 {
+		if ptr := int(binary.LittleEndian.Uint32(prefix.Bytes()[offset:])); ptr >= start {
+			end = min(end, ptr)
+		}
+	}
+
+	if head.SpecialFlags.IsMessageAttached() && head.MessageLength != 0 && head.MessageOffset.Offset() >= start {
+		end = min(end, head.MessageOffset.Offset())
+	}
+
+	r = io.MultiReader(io.TeeReader(io.LimitReader(r, int64(end-start)), &metadata), r)
+
+	stream := io.MultiReader(&prefix, r)
+	var raw bytes.Buffer
+	if source == nil {
+		stream = io.TeeReader(stream, &raw)
+	}
+
+	file, err := itfile.Read(stream)
+	if err != nil {
+		return nil, err
+	}
+
+	if source == nil {
+		source = bytes.NewReader(raw.Bytes())
+	}
+
+	var macros *channel.MacroTable
+	if head.Flags.IsReqEmbedMidi() || head.SpecialFlags.IsEmbedMidi() {
+		macros = embeddedMacros(file, start, metadata.Bytes())
+	}
+
+	props := itProperties(file, source, start, metadata.Bytes(), macros != nil)
+	data, err := convertItFileToSong(file, features, macros, props)
+	if err != nil {
+		return nil, err
+	}
+
+	if provider, ok := data.(interface {
+		GetFilterPlugins() (map[int]filter.Info, []uint32)
+	}); ok {
+		plugins, _ := provider.GetFilterPlugins()
+		if len(plugins) != 0 {
+			readSlotMix(file, metadata.Bytes(), macros != nil, plugins)
+		}
+	}
+
+	return data, nil
+}
+
+func readSlotMix(file *itfile.File, data []byte, midi bool, plugins map[int]filter.Info) {
+	if file.Head.SpecialFlags.IsHistoryIncluded() && len(data) >= 2 {
+		if size := 2 + int(binary.LittleEndian.Uint16(data))*8; size <= len(data) {
+			data = data[size:]
+		}
+	}
+
+	if midi {
+		data = data[(9+16+128)*32:]
+	}
+
+	for _, entry := range file.Blocks {
+		size := entry.Length()
+		if size < 8 || size > len(data) {
+			break
+		}
+
+		payload := data[8:size]
+		data = data[size:]
+		fx, ok := entry.(*itblock.FX)
+		if !ok || len(payload) < 136+len(fx.Data) {
+			continue
+		}
+
+		slot, valid := pluginSlot(fx.Identifier)
+		info, found := plugins[slot]
+		if valid && found {
+			info.Slot.DryRatio = slotMixState(payload[132+len(fx.Data):], info.Saved)
+			plugins[slot] = info
+		}
+	}
+}
+
+func slotDryRatio(data []byte) float32 {
+	return slotMixState(data, nil)
+}
+
+func slotMixState(data []byte, saved *filter.SavedPlugin) float32 {
+	var dry float32
+	if len(data) < 4 || uint64(binary.LittleEndian.Uint32(data)) > uint64(len(data)-4) {
+		return 0
+	}
+
+	data = data[4 : 4+int(binary.LittleEndian.Uint32(data))]
+	for len(data) >= 8 {
+		switch string(data[:4]) {
+		case "DWRT":
+			value := math.Float32frombits(binary.LittleEndian.Uint32(data[4:]))
+			if value > 0 {
+				dry = min(value, 1)
+			}
+
+			data = data[8:]
+		case "PROG":
+			if saved != nil {
+				saved.Program = int32(binary.LittleEndian.Uint32(data[4:]))
+			}
+
+			data = data[8:]
+		default:
+			size := binary.LittleEndian.Uint32(data[4:])
+			if uint64(size) > uint64(len(data)-8) {
+				return 0
+			}
+
+			data = data[8+int(size):]
+		}
+	}
+
+	return dry
+}
+
+func embeddedMacros(file *itfile.File, start int, data []byte) *channel.MacroTable {
+	const globalSize = 9 * 32
+	const tableSize = globalSize + (16+128)*32
+	if len(data) < tableSize {
+		return nil
+	}
+
+	end := start + len(data)
+	if file.Head.SpecialFlags.IsMessageAttached() && file.Head.MessageLength != 0 && file.Head.MessageOffset.Offset() >= start {
+		end = min(end, file.Head.MessageOffset.Offset())
+	}
+
+	for _, pointers := range [][]itfile.ParaPointer32{file.InstrumentPointers, file.SamplePointers, file.PatternPointers} {
+		for _, ptr := range pointers {
+			if ptr != 0 {
+				end = min(end, ptr.Offset())
+			}
+		}
+	}
+
+	if end-start < tableSize {
+		return nil
+	}
+
+	data = data[:end-start]
+	if file.Head.SpecialFlags.IsHistoryIncluded() {
+		history := 2 + 8*int(binary.LittleEndian.Uint16(data))
+		if history <= len(data) {
+			data = data[history:]
+		}
+	}
+
+	var table channel.MacroTable
+	if len(data) < tableSize || binary.Read(bytes.NewReader(data[globalSize:]), binary.LittleEndian, &table) != nil {
+		return nil
+	}
+
+	return &table
 }

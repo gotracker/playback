@@ -19,6 +19,7 @@ type ChannelSetting struct {
 	ChannelVolume    itVolume.FineVolume
 	PanEnabled       bool
 	InitialPanning   itPanning.Panning
+	Surround         bool
 	Memory           channel.Memory
 	Vol0OptEnabled   bool
 }
@@ -44,6 +45,8 @@ func (c ChannelSetting) GetInitialVolume() itVolume.Volume {
 func (c ChannelSetting) GetMixingVolume() itVolume.FineVolume {
 	return c.ChannelVolume
 }
+
+func (c ChannelSetting) IsSurround() bool { return c.PanEnabled && c.Surround }
 
 func (c ChannelSetting) GetInitialPanning() itPanning.Panning {
 	if c.PanEnabled {

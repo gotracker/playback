@@ -1,0 +1,87 @@
+package modconv
+
+import (
+	"encoding/binary"
+	"errors"
+	"io"
+
+	modfile "github.com/gotracker/goaudiofile/music/tracked/mod"
+)
+
+func Channels(sig string) int {
+	if len(sig) != 4 {
+		return 0
+	}
+	switch sig {
+	case "M.K.", "M!K!", "FLT4", "EXO4":
+		return 4
+	case "FLT8", "EXO8":
+		return 8
+	}
+
+	if sig[:3] == "TDZ" && sig[3] >= '1' && sig[3] <= '9' {
+		return int(sig[3] - '0')
+	}
+
+	if sig[0] >= '1' && sig[0] <= '9' {
+		if sig[1:] == "CHN" {
+			return int(sig[0] - '0')
+		}
+
+		if sig[1] >= '0' && sig[1] <= '9' && (sig[2:] == "CH" || sig[2:] == "CN") {
+			return int(sig[0]-'0')*10 + int(sig[1]-'0')
+		}
+	}
+
+	return 0
+}
+
+func ReadSource(reader io.Reader) (*modfile.File, error) {
+	var file modfile.File
+	if err := binary.Read(reader, binary.LittleEndian, &file.Head); err != nil {
+		return nil, err
+	}
+
+	sig := string(file.Head.Sig[:])
+	channels := Channels(sig)
+	if channels == 0 || int(file.Head.SongLen) > len(file.Head.Order) {
+		return nil, errors.New("invalid MOD header")
+	}
+
+	width := channels
+	if sig == "FLT8" || sig == "EXO8" {
+		width = 4
+		for idx := range file.Head.Order {
+			file.Head.Order[idx] /= 2
+		}
+	}
+
+	count := 0
+	for _, order := range file.Head.Order {
+		count = max(count, int(order)+1)
+	}
+
+	file.Patterns = make([]modfile.Pattern, count)
+	for idx := range file.Patterns {
+		pattern := modfile.NewPattern(channels)
+		for first := 0; first < channels; first += width {
+			for _, row := range pattern {
+				if err := binary.Read(reader, binary.BigEndian, row[first:first+width]); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		file.Patterns[idx] = pattern
+	}
+
+	file.Samples = make([]modfile.SampleData, len(file.Head.Instrument))
+	for idx, header := range file.Head.Instrument {
+		file.Samples[idx] = make(modfile.SampleData, header.Len.Value())
+		if _, err := io.ReadFull(reader, file.Samples[idx]); err != nil {
+			return nil, err
+		}
+	}
+
+	return &file, nil
+}

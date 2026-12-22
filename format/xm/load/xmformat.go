@@ -19,6 +19,7 @@ import (
 	xmVolume "github.com/gotracker/playback/format/xm/volume"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/oscillator"
@@ -234,26 +235,41 @@ func conventionalArpeggio(name string) bool {
 	return false
 }
 
-func fullFinetune(writer string) bool {
-	if strings.HasPrefix(writer, "ModPlug Tracker") {
-		return true
-	}
-
+func openMPTVersion(writer string) (uint32, bool) {
 	var major, minor, patch, build uint8
 	count, _ := fmt.Sscanf(writer, "OpenMPT %x.%x.%x.%x", &major, &minor, &patch, &build)
 	version := uint32(major)<<24 | uint32(minor)<<16 | uint32(patch)<<8 | uint32(build)
-	return count == 4 && version < 0x01220719
+	return version, count == 4
 }
 
-func convertXmFileToSong(f *xmfile.File, features []feature.Feature) (song.Data, error) {
+func fullFinetune(writer string) bool {
+	version, ok := openMPTVersion(writer)
+	return strings.HasPrefix(writer, "ModPlug Tracker") || ok && version < 0x01220719
+}
+
+func xmMixProfile(writer string) panning.MixProfile {
+	writer = strings.TrimRight(writer, " \x00")
+	version, ok := openMPTVersion(writer)
+	switch {
+	case writer == "FastTracker v2.00", writer == "Fasttracker II clone", strings.HasPrefix(writer, "MilkyTracker "), ok && version >= 0x01220719:
+		return panning.CompatibleFT2
+	case writer == "FastTracker v 2.00", strings.HasPrefix(writer, "ModPlug Tracker"):
+		return panning.Original
+	default:
+		return panning.Compatible
+	}
+}
+
+func convertXmFileToSong(f *xmfile.File, features []feature.Feature, extensions ...common.OpenMPTProperties) (song.Data, error) {
 	linearSlides := common.ResolveLinearSlides(f.Head.Flags.IsLinearSlides(), features)
 	if linearSlides {
-		return convertXmFileToTypedSong[period.Linear](f, features, linearSlides)
+		return convertXmFileToTypedSong[period.Linear](f, features, linearSlides, extensions...)
 	}
-	return convertXmFileToTypedSong[period.Amiga](f, features, linearSlides)
+
+	return convertXmFileToTypedSong[period.Amiga](f, features, linearSlides, extensions...)
 }
 
-func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []feature.Feature, linearFrequencySlides bool) (*xmLayout.Song[TPeriod], error) {
+func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []feature.Feature, linearFrequencySlides bool, extensions ...common.OpenMPTProperties) (*xmLayout.Song[TPeriod], error) {
 	h, err := moduleHeaderToHeader(&f.Head, linearFrequencySlides)
 	if err != nil {
 		return nil, err
@@ -265,6 +281,7 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 	s := xmLayout.Song[TPeriod]{
 		BaseSong: common.BaseSong[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
 			System:       xmSystem.XMSystem,
+			MixProfile:   xmMixProfile(string(f.Head.TrackerName[:])),
 			MS:           &ms,
 			Name:         h.Name,
 			InitialBPM:   h.InitialTempo,
@@ -287,6 +304,12 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 		s.OrderList[i] = index.Pattern(f.Head.OrderTable[i])
 	}
 
+	var props common.OpenMPTProperties
+	if len(extensions) != 0 {
+		props = extensions[0]
+		s.Resampler = props.SongResampler
+	}
+
 	for instNum, ih := range f.Instruments {
 		samples, noteMap, err := convertXMInstrumentToInstrument(&ih, ms.PeriodConverter, linearFrequencySlides, features)
 		if err != nil {
@@ -300,6 +323,10 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 
 		for slot, sample := range samples {
 			sample.Static.ID = xmChannel.SampleID{InstID: uint8(instNum + 1), SampID: uint8(slot)}
+			if instNum < len(props.InstrumentResamplers) {
+				sample.Static.Resampler = props.InstrumentResamplers[instNum]
+			}
+
 			if slot == 0 {
 				s.Instruments[instNum] = sample
 				continue
@@ -317,19 +344,24 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 		}
 	}
 
-	lastEnabledChannel := 0
+	lastEnabledChannel := max(0, int(f.Head.NumChannels)-1)
 	for patNum, pkt := range f.Patterns {
 		pat, maxCh := convertXmPattern[TPeriod](pkt)
 		if pat == nil {
 			continue
 		}
+
 		if lastEnabledChannel < maxCh {
 			lastEnabledChannel = maxCh
 		}
+
 		s.Patterns[patNum] = pat
 	}
 
+	writer := string(f.Head.TrackerName[:])
 	sharedMem := xmChannel.SharedMemory{
+		ModPlugExtensions:          strings.HasPrefix(writer, "ModPlug Tracker") || strings.HasPrefix(writer, "OpenMPT"),
+		RestrictXCommand:           !strings.HasPrefix(writer, "ModPlug Tracker") && !strings.HasPrefix(writer, "OpenMPT"),
 		ConventionalArpeggio:       conventionalArpeggio(string(f.Head.TrackerName[:])),
 		LinearFreqSlides:           linearFrequencySlides,
 		ResetMemoryAtStartOfOrder0: true,
@@ -356,10 +388,10 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 }
 
 func readXM(r io.Reader, features []feature.Feature) (song.Data, error) {
-	f, err := xmfile.Read(r)
+	f, err := readXMFile(r)
 	if err != nil {
 		return nil, err
 	}
 
-	return convertXmFileToSong(f, features)
+	return convertXmFileToSong(f, features, readXMProperties(r, len(f.Instruments)))
 }

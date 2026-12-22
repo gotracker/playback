@@ -4,6 +4,7 @@ import (
 	"github.com/gotracker/opl2"
 
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice/types"
 	"github.com/gotracker/playback/voice/vol0optimization"
@@ -25,4 +26,6 @@ type VoiceConfig[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, T
 	InitialPan         TPanning
 	Vol0Optimization   vol0optimization.Vol0OptimizationSettings
 	CubicInterpolation bool
+	Resampler          *sampling.Resampler
+	Paula              *sampling.PaulaSettings
 }

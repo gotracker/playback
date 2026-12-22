@@ -2,6 +2,7 @@ package voice
 
 import (
 	"math"
+	"math/rand/v2"
 	"sync"
 	"testing"
 
@@ -596,6 +597,107 @@ func TestITRefreshFinal(t *testing.T) {
 	check(current.SetPanDelta(0))
 	check(current.RefreshFinal())
 	assertOutput(4096, 0.1875, 128)
+}
+
+func TestITIndependentCarry(t *testing.T) {
+	for mask := range 8 {
+		for _, filterMode := range []bool{false, true} {
+			inst := makeTestInstrument()
+			data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+			data.VolEnv = envelope.Envelope[itVolume.Volume]{Enabled: true, Carry: mask&1 != 0, Length: 8, Values: []envelope.Point[itVolume.Volume]{{Y: 64, Length: 8}, {Pos: 8, Y: 32}}}
+			data.PanEnv = envelope.Envelope[itPanning.Panning]{Enabled: true, Carry: mask&2 != 0, Length: 8, Values: []envelope.Point[itPanning.Panning]{{Y: 128, Length: 8}, {Pos: 8, Y: 192}}}
+			data.PitchFiltMode = filterMode
+			data.PitchFiltEnv = envelope.Envelope[int8]{Enabled: true, Carry: mask&4 != 0, Length: 8, Values: []envelope.Point[int8]{{Length: 8}, {Pos: 8, Y: 8}}}
+			current := makeVoice().(*itVoice[period.Linear])
+			if err := current.Setup(&inst); err != nil {
+				t.Fatal(err)
+			}
+
+			current.Attack()
+			for range 3 {
+				if err := current.Tick(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			current.PrepareEnvelopeCarry()
+			current.Release()
+			if err := current.Reset(); err != nil {
+				t.Fatal(err)
+			}
+
+			current.Attack()
+			got := [4]int{current.GetVolumeEnvelopePosition(), current.GetPanEnvelopePosition(), current.GetPitchEnvelopePosition(), current.GetFilterEnvelopePosition()}
+			want := [4]int{3 * (mask & 1), 3 * ((mask >> 1) & 1)}
+			if filterMode {
+				want[3] = 3 * (mask >> 2)
+			} else {
+				want[2] = 3 * (mask >> 2)
+			}
+
+			if got != want || current.volEnv.AppliedValue(0) != 256-16*want[0] || int(current.GetCurrentPanEnvelope()) != 128+8*want[1] || current.pitchEnv.AppliedValue(0) != 8*want[2] || current.filterEnv.AppliedValue(0) != 8*want[3] {
+				t.Fatalf("mask %d filter %t: got %v, want %v or incorrect carried value",
+					mask,
+					filterMode,
+					got,
+					want)
+			}
+		}
+	}
+}
+
+func TestITNoteVariation(t *testing.T) {
+	for _, amounts := range [][2]uint8{{}, {100, 0}, {0, 64}, {100, 64}, {40, 12}} {
+		inst := makeTestInstrument()
+		inst.Static.VolumeVariation, inst.Static.PanVariation = amounts[0], amounts[1]
+		data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+		data.MixingVolume.Set(96)
+		current := makeVoice().(*itVoice[period.Linear])
+		current.random = *rand.NewPCG(11, 12)
+		control := rand.NewPCG(11, 12)
+		if err := current.Setup(&inst); err != nil {
+			t.Fatal(err)
+		}
+
+		for trigger := range 64 {
+			gain, pan := 48, 128
+			if amounts[0] != 0 {
+				draw := int(int8(control.Uint64() >> 56))
+				gain = min(max(48+(draw*int(amounts[0])/64+1)*48/199, 0), 64)
+			}
+
+			if amounts[1] != 0 {
+				draw := int(int8(control.Uint64() >> 56))
+				pan = min(max(128+draw*int(amounts[1])/32, 0), 255)
+			}
+
+			current.Attack()
+			past := current.Clone(true).(*itVoice[period.Linear])
+			for tick := range 4 {
+				for _, source := range []*itVoice[period.Linear]{current, past} {
+					if source.GetPan() != 128 || source.GetVolume() != 32 || source.GetFinalPan() != itPanning.Panning(pan).ToPosition() || source.GetFinalVolume() != source.amp.GetFinalVolume()*volume.Volume(gain)/64 {
+						t.Fatalf("variation %v, trigger %d tick %d: gain %g pan %v, want %d/64 and %d",
+							amounts,
+							trigger,
+							tick,
+							source.GetFinalVolume(),
+							source.GetFinalPan(),
+							gain,
+							pan)
+					}
+
+					if err := source.Tick(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+
+		if current.random.Uint64() != control.Uint64() {
+			t.Fatalf("variation %v consumed extra random values",
+				amounts)
+		}
+	}
 }
 
 func TestITEnvelopePrecision(t *testing.T) {

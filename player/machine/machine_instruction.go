@@ -38,6 +38,11 @@ type instructionTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	Tick(ch index.Channel, m Machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], tick int) error
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) TicksLeftOnRow() int {
+	cycle := max(m.tempo+m.extraTicks, 1)
+	return cycle - m.ticker.current.Tick%cycle
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoInstructionTick(ch index.Channel, i instruction.Instruction) error {
 	ii, ok := i.(instructionTick[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning])
 	if !ok {

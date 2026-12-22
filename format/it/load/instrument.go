@@ -37,6 +37,7 @@ type convInst[TPeriod period.Period] struct {
 }
 
 type convertITInstrumentSettings struct {
+	pluginSlot            optional.Value[uint32]
 	linearFrequencySlides bool
 	extendedFilterRange   bool
 	useHighPassFilter     bool
@@ -82,6 +83,11 @@ func convertITInstrumentOldToInstrument[TPeriod period.Period](inst *itfile.IMPI
 			},
 		}
 
+		if inst.DuplicateNoteCheck == itfile.DuplicateNoteCheckOn {
+			ii.Static.DuplicateCheck = instrument.DuplicateNote
+			ii.Static.DuplicateAction = note.ActionCut
+		}
+
 		switch inst.NewNoteAction {
 		case itfile.NewNoteActionCut:
 			ii.Static.NewNoteAction = note.ActionCut
@@ -124,10 +130,41 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 		}
 	}
 
-	if inst.MidiChannel >= 0x81 {
-		if _, ok := pluginFilters[int(inst.MidiChannel)-0x81]; ok {
-			pluginSlot = uint32(inst.MidiChannel) - 0x80
+	if override, set := convSettings.pluginSlot.Get(); set {
+		pluginSlot = override
+	} else if inst.MidiChannel >= 0x80 {
+		pluginSlot = uint32(inst.MidiChannel) - 0x80
+	}
+
+	if pluginSlot != 0 && len(outInsts) == 0 {
+		channel := inst.MidiChannel
+		if channel >= 128 {
+			channel = 0
 		}
+
+		plugin := &convInst[TPeriod]{Inst: &instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
+			Inst: instrument.Plugin{MIDIChannel: channel}, SampleRate: 8363,
+			Static: instrument.StaticValues[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
+				PC:          pc,
+				PluginSlot:  pluginSlot,
+				MIDIChannel: channel,
+				MIDIProgram: inst.MidiProgram,
+				MIDIBank:    inst.MidiBank,
+				Volume:      64,
+				Name:        inst.GetName(),
+			},
+		}}
+		for key, mapping := range inst.NoteSampleKeyboard {
+			if mapping.Note < 120 {
+				plugin.NR = append(plugin.NR, noteRemap{
+					Orig:  note.Semitone(key),
+					Remap: note.Semitone(mapping.Note),
+				})
+			}
+		}
+
+		outInsts[0] = plugin
+		return outInsts, nil
 	}
 
 	for i, ci := range outInsts {
@@ -145,11 +182,26 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 
 		ii := instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			Static: instrument.StaticValues[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
-				PC:          pc,
-				VoiceFilter: voiceFilter,
-				PluginSlot:  pluginSlot,
+				PC:              pc,
+				VoiceFilter:     voiceFilter,
+				PluginSlot:      pluginSlot,
+				MIDIChannel:     inst.MidiChannel,
+				MIDIProgram:     inst.MidiProgram,
+				MIDIBank:        inst.MidiBank,
+				VolumeVariation: min(uint8(inst.RandomVolumeVariation), 100),
+				PanVariation:    min(uint8(inst.RandomPanVariation), 64),
 			},
 			Inst: &id,
+		}
+
+		ii.Static.DuplicateCheck = instrument.DuplicateCheck(inst.DuplicateCheckType)
+		switch inst.DuplicateCheckAction {
+		case itfile.DuplicateCheckActionOff:
+			ii.Static.DuplicateAction = note.ActionRelease
+		case itfile.DuplicateCheckActionFade:
+			ii.Static.DuplicateAction = note.ActionFadeout
+		default:
+			ii.Static.DuplicateAction = note.ActionCut
 		}
 
 		switch inst.NewNoteAction {
@@ -218,6 +270,7 @@ func convertPitchEnvValue(v int8) types.PitchFiltValue {
 
 func convertEnvelope[T any](outEnv *envelope.Envelope[T], inEnv *itfile.Envelope, convert func(int8) T) error {
 	outEnv.Enabled = (inEnv.Flags & itfile.EnvelopeFlagEnvelopeOn) != 0
+	outEnv.Carry = inEnv.Flags&0x08 != 0
 
 	outEnv.Values = make([]envelope.Point[T], min(int(inEnv.Count), len(inEnv.NodePoints)))
 	for i := range outEnv.Values {

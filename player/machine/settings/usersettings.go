@@ -3,7 +3,11 @@ package settings
 import (
 	"github.com/heucuva/optional"
 
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/tracing"
 )
 
@@ -34,7 +38,29 @@ type UserSettings struct {
 	IgnoreUnknownEffect  bool
 	EnableNewNoteActions bool
 	CubicInterpolation   bool
+	Resampler            *sampling.Resampler
+	Paula                sampling.PaulaModel
+	MixProfile           panning.MixProfile
+	SoftPanning          bool
+	RawMODPeriods        bool
+	SoundBlasterFilter   bool
+	SongReverb           bool
+	SongReverbDepth      uint8
+	OpenMPTOPL3          bool
+	OPL2Rhythm           bool
 	VoiceBudget          VoiceBudget
+	MissingPlugin        func(filter.PluginID)
+	VST2Host             plugin.VST2Host
+	SlotHost             plugin.SlotHost
+	InstrumentRoutes     map[int]uint32
+	Transport            TransportSettings
+}
+
+type TransportSettings struct {
+	QueuedFrames                func() int64
+	RowsPerBeat, RowsPerMeasure int
+	LegacyPPQ                   bool
+	Observer                    plugin.TransportReceiver
 }
 
 type QuirkOverride[T any] = optional.Value[T]
@@ -68,7 +94,19 @@ func (s *UserSettings) Reset() {
 	s.IgnoreUnknownEffect = false
 	s.EnableNewNoteActions = true
 	s.CubicInterpolation = false
+	s.Resampler = nil
+	s.Paula = sampling.PaulaOff
+	s.MixProfile, s.SoftPanning = panning.Default, false
+	s.RawMODPeriods = false
+	s.SoundBlasterFilter = false
+	s.SongReverb, s.SongReverbDepth = false, 0
+	s.OpenMPTOPL3 = false
+	s.OPL2Rhythm = false
 	s.VoiceBudget = VoiceBudget{}
+	s.MissingPlugin = nil
+	s.VST2Host = nil
+	s.SlotHost, s.InstrumentRoutes = nil, nil
+	s.Transport = TransportSettings{}
 }
 
 func (s *UserSettings) SetupTracingWithFilename(filename string) error {

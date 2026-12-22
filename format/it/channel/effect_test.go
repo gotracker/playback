@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"slices"
 	"testing"
 
 	itPanning "github.com/gotracker/playback/format/it/panning"
@@ -55,6 +56,142 @@ func (m *slideMachine[TPeriod]) DoInstructionTick(ch index.Channel, effect instr
 	return effect.(interface {
 		Tick(index.Channel, machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], int) error
 	}).Tick(ch, m, m.tick)
+}
+
+type macroMachine struct {
+	slideMachine[period.Linear]
+	channels  [2]Memory
+	changes   [][3]byte
+	messages  []string
+	params    []int
+	ticksLeft int
+}
+
+func (m *macroMachine) TicksLeftOnRow() int {
+	return m.ticksLeft
+}
+
+func (m *macroMachine) GetChannelMemory(ch index.Channel) (song.ChannelMemory, error) {
+	return &m.channels[ch], nil
+}
+
+func (m *macroMachine) SetChannelITFilter(ch index.Channel, cutoff, resonance uint8, extended bool) error {
+	m.changes = append(m.changes, [3]byte{byte(ch), cutoff, resonance})
+	return nil
+}
+
+func (m *macroMachine) SendChannelMIDI(ch index.Channel, message []byte) error {
+	m.messages = append(m.messages, string(message))
+	return nil
+}
+
+func (m *macroMachine) SetChannelPluginParameter(ch index.Channel, parameter int, value float32) error {
+	m.params = append(m.params, parameter)
+	return nil
+}
+
+func TestITMacroSysEx(t *testing.T) {
+	var player macroMachine
+	var table MacroTable
+	copy(table.Parameterized[0][:], "B001z02zF04110421240007Fzs")
+	copy(table.Parameterized[1][:], "F04110004212010203sF7F07DhF7")
+	copy(table.Fixed[0][:], "F0F00020F0F08140F0F1027FF07D01")
+	copy(table.Fixed[1][:], "F0F1")
+	for _, test := range [][2]byte{
+		{0, 3},
+		{1, 4},
+		{0, 128},
+		{0, 129},
+	} {
+		if err := table.Apply(&player, 1, test[0], test[1], false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := []string{"\xb0\x01\x03", "\xb0\x02\x03", "\xf0\x41\x10\x42\x12\x40\x00\x7f\x03\x3e\xf7", "\xf0\x41\x10\x00\x42\x12\x01\x02\x03\x7a\xf7", "\xf0\x7d\x01\xf7", "\xf0\x7d\x01\xf7"}
+	if !slices.Equal(player.messages, want) || !slices.Equal(player.changes, [][3]byte{{1, 0xa0, 0}}) || !slices.Equal(player.params, []int{1, 130}) {
+		t.Fatalf("messages %q filters %v parameters %v",
+			player.messages,
+			player.changes,
+			player.params)
+	}
+}
+
+func TestITMacroSmoothCutoff(t *testing.T) {
+	for _, embedded := range []bool{false, true} {
+		var player macroMachine
+		shared := &SharedMemory{}
+		if embedded {
+			shared.Macros = &MacroTable{}
+			copy(shared.Macros.Parameterized[0][:], "F0F000z")
+		}
+
+		player.channels[0].Shared = shared
+		if err := MIDIMacro[period.Linear](0).Tick(0, &player, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		for tick := range 3 {
+			player.ticksLeft = 3 - tick
+			if err := SmoothMIDI[period.Linear](100).Tick(0, &player, tick); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		want := [][3]byte{
+			{0, 128, 0},
+			{0, 161, 0},
+			{0, 194, 0},
+			{0, 228, 0},
+		}
+
+		if !slices.Equal(player.changes, want) {
+			t.Fatalf("embedded %t: got %v, want %v",
+				embedded,
+				player.changes,
+				want)
+		}
+	}
+}
+
+func TestITMacroSelection(t *testing.T) {
+	for _, embedded := range []bool{false, true} {
+		var shared SharedMemory
+		if embedded {
+			shared.Macros = &MacroTable{}
+			copy(shared.Macros.Parameterized[1][:], "F0 F0 01 z F0F00020")
+			copy(shared.Macros.Fixed[0][:], "F0F00031")
+			copy(shared.Macros.Fixed[127][:], "F0F00121")
+		}
+
+		var player macroMachine
+		player.channels[0].Shared, player.channels[1].Shared = &shared, &shared
+		if err := SetActiveMacro[period.Linear](0xf1).RowStart(1, &player); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, param := range []byte{0x7f, 0x80, 0x8f, 0x90, 0xff} {
+			for channel := range 2 {
+				for tick := range 3 {
+					if err := MIDIMacro[period.Linear](param).Tick(index.Channel(channel), &player, tick); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+
+		want := [][3]byte{{0, 255, 0}, {0, 0, 128}, {1, 0, 128}, {0, 0, 248}, {1, 0, 248}}
+		if embedded {
+			want = [][3]byte{{1, 0, 255}, {1, 160, 0}, {0, 177, 0}, {1, 177, 0}, {0, 0, 161}, {1, 0, 161}}
+		}
+
+		if !slices.Equal(player.changes, want) {
+			t.Fatalf("embedded %t: got %v, want %v",
+				embedded,
+				player.changes,
+				want)
+		}
+	}
 }
 
 func TestITSlideTiming(t *testing.T) {

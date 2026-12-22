@@ -75,7 +75,12 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 		}
 
 		if c.target.TriggerNNA {
-			c.startPastNote(m)
+			inst, set := info.Inst.Get()
+			if !set {
+				inst = c.target.Inst
+			}
+
+			c.prepareNewVoice(m, inst)
 		}
 	}
 
@@ -192,9 +197,32 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Tick(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	if err := c.restorePortaBase(); err != nil {
+		return err
+	}
+
 	for _, i := range c.instructions {
 		if err := m.DoInstructionTick(ch, i); err != nil {
 			return err
+		}
+	}
+
+	if m.ticker.mode == LoopMOD && c.target.Inst != nil {
+		if pcm, ok := c.target.Inst.Inst.(*instrument.PCM[TMixingVolume, TVolume, TPanning]); ok && pcm.InvertLoop != nil {
+			if effect, ok := c.memory.(interface{ InvertMODLoop(int, []byte) }); ok {
+				effect.InvertMODLoop(m.ticker.current.Tick, pcm.InvertLoop)
+			}
+		}
+	}
+
+	if c.glissando && c.target.PortaActive && c.glissandoTick(m.ticker) {
+		if pitch, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
+			base := pitch.GetPeriod()
+			c.target.PortaBase.Set(base)
+			stepped := glissandoPeriod(m.ms.PeriodConverter, base, c.cv.GetSampleRate(), c.target.Finetune)
+			if err := pitch.SetPeriod(stepped); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -206,6 +234,11 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Tick
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowEnd(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	c.target.PortaActive = false
+	if err := c.restorePortaBase(); err != nil {
+		return err
+	}
+
 	c.newNote.Reset()
 	for _, i := range c.instructions {
 		if err := m.DoInstructionRowEnd(ch, i); err != nil {

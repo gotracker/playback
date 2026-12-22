@@ -36,7 +36,7 @@ func (p Panning) IsInvalid() bool {
 }
 
 func (p Panning) ToPosition() panning.Position {
-	return panning.MakeStereoPosition(float32(p), 0, 0xFF)
+	return panning.MakeStereoPosition(float32(p), 0, 256)
 }
 
 func (Panning) GetDefault() Panning {
@@ -62,7 +62,7 @@ func PanningFromXm(pos Panning) panning.Position {
 
 // PanningToXm returns the xm panning value for a radian panning position
 func PanningToXm(pan panning.Position) uint8 {
-	val := math.Round(float64(panning.FromStereoPosition(pan, 0, 0xFF)))
+	val := math.Round(float64(panning.FromStereoPosition(pan, 0, 256)))
 	switch {
 	case val < 0:
 		val = 0

@@ -10,6 +10,33 @@ type Position struct {
 	Distance float32
 }
 
+type MixProfile uint8
+
+const (
+	Default MixProfile = iota
+	Compatible
+	CompatibleFT2
+	SoftBalance
+	Original
+	EqualPower
+)
+
+func (profile MixProfile) Resolve(legacySoft bool) MixProfile {
+	if profile == Original {
+		if legacySoft {
+			return SoftBalance
+		}
+
+		return Compatible
+	}
+
+	return profile
+}
+
+func (profile MixProfile) Tracker() bool {
+	return profile == Compatible || profile == CompatibleFT2 || profile == SoftBalance
+}
+
 var (
 	// CenterAhead is the position directly ahead of the listener
 	CenterAhead = MakeStereoPosition(0.5, 0, 1)

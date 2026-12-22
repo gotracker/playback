@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing"
@@ -46,6 +47,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Drai
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderBlock(s *sampler.Sampler, tailFrames int) (*output.PremixData, error) {
+	if m.paula != nil {
+		m.paula.Rate = int(s.SampleRate)
+	}
+
 	stats := s.Mixer().Telemetry
 	if s.Stereo != nil {
 		stats = s.Stereo.Telemetry
@@ -59,16 +64,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	}
 
 	oldSlots := cap(m.buffers.slots)
-	frame, err := m.prepareRenderFrame(s)
+	frame, err := m.prepareRenderFrame(s, tailFrames)
 	if err != nil {
 		return nil, err
 	}
 
 	frame.details.Telemetry = stats
-	if tailFrames > 0 {
-		frame.draining = true
-		frame.details.Samples = min(tailFrames, max(1, frame.details.Samples))
-		frame.premix.SamplesLen = frame.details.Samples
+	if frame.draining {
 		frame.premix.MixerVolume = m.buffers.lastGain
 		frame.premix.Userdata = nil
 	}
@@ -154,6 +156,54 @@ type renderFrame struct {
 	workers        *mixing.VoiceWorkers
 }
 
+type soundBlasterMix struct {
+	filter.SoundBlasterLPF
+	buffer mixing.MixBuffer
+	unity  volume.Matrix
+}
+
+func (mix *soundBlasterMix) stereo(frames []mixing.StereoFrame) {
+	for idx, pair := range frames {
+		frames[idx][0] = mix.ProcessChannel(0, pair[0])
+		frames[idx][1] = mix.ProcessChannel(1, pair[1])
+	}
+}
+
+func (mix *soundBlasterMix) premix(frame renderFrame, stems mixing.ChannelData) mixing.ChannelData {
+	var buffer mixing.MixBuffer
+	if frame.buffers != nil {
+		buffer = mix.buffer
+	}
+
+	buffer.Flatten(frame.details.Samples, []mixing.ChannelData{stems})
+	if frame.buffers != nil {
+		mix.buffer = buffer
+	}
+
+	channels := frame.details.Mix.Channels
+	for idx := range buffer {
+		sample := &buffer[idx]
+		sample.Channels = channels
+		for side := range channels {
+			sample.StaticMatrix[side] = mix.ProcessChannel(side, sample.StaticMatrix[side])
+		}
+	}
+
+	if mix.unity.Channels != channels {
+		mix.unity.Channels = channels
+		for side := range channels {
+			mix.unity.StaticMatrix[side] = 1
+		}
+	}
+
+	return append(stems[:0], mixing.Data{
+		Data:       buffer,
+		PanMatrix:  mix.unity,
+		Volume:     1,
+		SamplesLen: len(buffer),
+	})
+}
+
 func (frame *renderFrame) silentData() mixing.Data {
 	details := frame.details
 	var samples mixing.MixBuffer
@@ -166,23 +216,35 @@ func (frame *renderFrame) silentData() mixing.Data {
 	return mixing.Data{Data: samples, PanMatrix: frame.centerAheadPan, SamplesLen: details.Samples}
 }
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareRenderFrame(s *sampler.Sampler) (renderFrame, error) {
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareRenderFrame(s *sampler.Sampler, tailFrames int) (renderFrame, error) {
 	tickDuration := m.songData.GetTickDuration(m.bpm)
 	if tickDuration <= 0 {
 		return renderFrame{}, fmt.Errorf("unexpected tick duration: %v", tickDuration)
 	}
 
 	samples := int(float64(s.SampleRate) * tickDuration.Seconds())
+	if tailFrames > 0 {
+		samples = min(tailFrames, max(1, m.echoes.tickFrames))
+		tickDuration = time.Duration(float64(time.Second) * float64(samples) / float64(s.SampleRate))
+	} else if clock := &m.echoes.timeline; clock.external > 0 {
+		beat, _ := m.signature()
+		exact := float64(s.SampleRate)*60/(clock.external*float64(beat*max(1, m.tempo))) + clock.residual
+		samples = max(1, int(exact))
+		clock.residual = max(0, exact-float64(samples))
+		tickDuration = time.Duration(float64(time.Second) * float64(samples) / float64(s.SampleRate))
+	}
+
 	frame := renderFrame{
-		stereo:  s.Stereo,
-		workers: s.Workers,
+		draining: tailFrames > 0,
+		stereo:   s.Stereo,
+		workers:  s.Workers,
 		premix: output.PremixData{
 			SamplesLen:  samples,
 			MixerVolume: m.gv.ToVolume() * m.mv,
 		},
 		details: mixer.Details{
 			Mix:              s.Mixer(),
-			Panmixer:         s.GetPanMixer(),
+			Panmixer:         mixing.WithMixProfile(s.GetPanMixer(), m.us.MixProfile),
 			SampleRate:       frequency.Frequency(s.SampleRate),
 			StereoSeparation: 1,
 			Samples:          samples,
@@ -204,6 +266,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 
 	if frame.stereo != nil {
 		frame.stereo.Begin(samples, s.StereoSeparation)
+		frame.stereo.SetMixProfile(m.us.MixProfile)
 		if len(m.hardwareSynths) == 0 {
 			return frame, nil
 		}
@@ -217,13 +280,25 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 	} else {
 		row := frame.renderRow
 		frame.premix.Userdata = &row
-		frame.centerAheadPan = frame.details.Panmixer.GetMixingMatrix(panning.CenterAhead, 1)
+		frame.centerAheadPan = frame.centerPan(m.us.MixProfile)
 		return frame, nil
 	}
 
 	frame.buffers = &m.buffers
-	frame.centerAheadPan = m.buffers.center.Set(frame.details.Panmixer, panning.CenterAhead, 1)
+	frame.centerAheadPan = frame.centerPan(m.us.MixProfile)
 	return frame, nil
+}
+
+func (frame *renderFrame) centerPan(profile panning.MixProfile) panning.PanMixer {
+	if profile.Tracker() && frame.details.Panmixer.NumChannels() <= 2 {
+		return volume.Matrix{Channels: frame.details.Panmixer.NumChannels(), StaticMatrix: volume.StaticMatrix{1, 1}}
+	}
+
+	if frame.buffers != nil {
+		return frame.buffers.center.Set(frame.details.Panmixer, panning.CenterAhead, 1)
+	}
+
+	return frame.details.Panmixer.GetMixingMatrix(panning.CenterAhead, 1)
 }
 
 func countVoice(counts *mixing.VoiceCounts, current voice.Voice, past, virtual bool) {
@@ -378,6 +453,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 
 				if send := m.echoSend(slot, frame.stereo, true); send != nil {
 					send.begin(frame.details.Samples, frame.details.SampleRate, frame.details.StereoSeparation, frame.stereo)
+					send.bus.SetMixProfile(m.us.MixProfile)
 					rc.DrainStereo(&send.bus, slot)
 				} else if frame.stereo != nil {
 					rc.DrainStereo(frame.stereo, slot)
@@ -424,6 +500,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 				err = voice.AdvanceAndTick(v, m.ms.PeriodConverter, frame.details)
 			case send != nil:
 				send.begin(frame.details.Samples, frame.details.SampleRate, frame.details.StereoSeparation, frame.stereo)
+				send.bus.SetMixProfile(m.us.MixProfile)
 				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, &send.bus, slot)
 			case frame.stereo != nil:
 				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, frame.stereo, slot)
@@ -452,8 +529,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		return nil, err
 	}
 
-	if returns := m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate); len(returns) != 0 {
-		mixData = append(mixData, returns...)
+	if frame.draining {
+		m.publishDrain(frame.details.Samples)
+	} else {
+		m.publishTick(frame.details.Samples, int(frame.details.SampleRate))
+	}
+
+	mixData = m.echoes.mix(frame.stereo, frame.details.Samples, frame.details.SampleRate, mixData)
+	if mix := m.soundBlaster; mix != nil {
+		mix.SetPlaybackRate(int(frame.details.SampleRate))
+		if frame.stereo != nil {
+			mix.stereo(frame.stereo.Frames)
+		} else {
+			mixData = mix.premix(frame, mixData)
+		}
 	}
 
 	if frame.stereo != nil {
@@ -468,6 +557,8 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DrainVoiceTails(bus *mixing.StereoMixer) {
+	m.publishDrain(len(bus.Frames))
+	bus.SetMixProfile(m.us.MixProfile)
 	var counts mixing.VoiceCounts
 	remaining := 0
 	for slot := range m.VoiceSlots() {
@@ -480,6 +571,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Drai
 		counts.Draining++
 		if send := m.echoSend(slot, bus, true); send != nil {
 			send.begin(len(bus.Frames), m.echoes.rate, send.separation, bus)
+			send.bus.SetMixProfile(m.us.MixProfile)
 			output.DrainStereo(&send.bus, slot)
 		} else {
 			output.DrainStereo(bus, slot)
@@ -489,8 +581,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Drai
 	}
 
 	if len(m.echoes.slots) != 0 {
-		m.echoes.mix(bus, len(bus.Frames), m.echoes.rate)
+		m.echoes.mix(bus, len(bus.Frames), m.echoes.rate, nil)
 		remaining = max(remaining, m.echoes.pending())
+	}
+
+	if m.soundBlaster != nil {
+		m.soundBlaster.stereo(bus.Frames)
 	}
 
 	if remaining > 0 {

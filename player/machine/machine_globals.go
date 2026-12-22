@@ -17,7 +17,17 @@ type globals[TGlobalVolume Volume] struct {
 	synv  volume.Volume // synth volume
 	sampv volume.Volume // sample volume
 
-	sharedLoop patternLoop
+	sharedLoop   patternLoop
+	localFilters bool
+	surroundPan  bool
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetSurroundPan(enabled bool) {
+	m.surroundPan = enabled
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetLocalFilters(enabled bool) {
+	m.localFilters = enabled
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetTempo(tempo int) error {
@@ -144,6 +154,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetR
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetFilterOnAllChannelsByFilterName(name string, enabled bool, params any) error {
+	if m.paula != nil && name == "amigalpf" && params == nil {
+		m.paula.LED = enabled
+		return nil
+	}
+
 	cr := m.songData.GetSystem().GetCommonRate()
 	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
 		output := &m.actualOutputs[ch]

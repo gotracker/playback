@@ -17,6 +17,7 @@ type Sampler[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 	settings SamplerSettings[TPeriod, TMixingVolume, TVolume]
 	reader   pcm.FrameReader
 	misses   uint64
+	paula    *sampling.Paula
 
 	unkeyed struct {
 		pos    sampling.Pos
@@ -30,12 +31,15 @@ type Sampler[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 }
 
 type SamplerSettings[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
-	Sample             pcm.Sample
-	DefaultVolume      TVolume
-	MixVolume          TMixingVolume
-	WholeLoop          loop.Loop
-	SustainLoop        loop.Loop
-	CubicInterpolation bool
+	Sample              pcm.Sample
+	DefaultVolume       TVolume
+	MixVolume           TMixingVolume
+	WholeLoop           loop.Loop
+	SustainLoop         loop.Loop
+	CubicInterpolation  bool
+	Resampler           *sampling.Resampler
+	InstrumentResampler *sampling.Resampler
+	Paula               *sampling.PaulaSettings
 }
 
 // Setup sets up the sampler
@@ -48,7 +52,21 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Setup(settings SamplerSetting
 		settings.SustainLoop = &loop.Disabled{}
 	}
 
+	if settings.InstrumentResampler != nil {
+		settings.Resampler = settings.InstrumentResampler
+		settings.Paula = nil
+	}
+
+	if settings.Resampler != nil {
+		settings.CubicInterpolation = settings.Resampler.Mode() == sampling.Cubic
+	}
+
 	s.settings = settings
+	s.paula = nil
+	if settings.Paula != nil && settings.Paula.Model != sampling.PaulaOff {
+		s.paula = new(sampling.Paula)
+	}
+
 	s.reader = pcm.NewFrameReader(settings.Sample)
 	s.misses = 0
 	s.unkeyed.pos = sampling.Pos{}
@@ -63,6 +81,11 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Reset() {
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixingVolume, TVolume] {
 	m := s
 	m.reader = pcm.NewFrameReader(s.settings.Sample)
+	if s.paula != nil {
+		state := *s.paula
+		m.paula = &state
+	}
+
 	m.misses = 0
 	return &m
 }
@@ -81,11 +104,13 @@ func SampleEnd(source any) int {
 	if current, ok := source.(interface{ SampleEnd() int }); ok {
 		return current.SampleEnd()
 	}
+
 	return 0
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SampleEnded() bool {
-	return s.settings.Sample == nil || !s.canLoop() && s.unkeyed.pos.Pos >= s.settings.Sample.Length()
+	pos := s.unkeyed.pos.Pos
+	return s.settings.Sample == nil || !s.canLoop() && (pos < 0 || pos >= s.settings.Sample.Length())
 }
 
 func SampleEnded(source any) bool {
@@ -94,6 +119,10 @@ func SampleEnded(source any) bool {
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) CanSkipSamples() bool {
+	if s.paula != nil {
+		return false
+	}
+
 	reader, ok := s.reader.(interface{ CanSkipSamples() bool })
 	return ok && reader.CanSkipSamples()
 }
@@ -117,6 +146,10 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetPos() sampling.Pos {
 
 // Attack sets the key-on value (for loop processing)
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Attack() {
+	if s.paula != nil {
+		s.paula.Reset()
+	}
+
 	s.slimKeyModulator.Attack()
 	s.keyed.loopsEnabled = true
 }
@@ -180,7 +213,8 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 	}
 
 	active := s.activeLoop()
-	if _, ok := active.(*loop.PingPong); ok && s.settings.CubicInterpolation {
+	mode := s.settings.Resampler.Mode()
+	if _, ok := active.(*loop.PingPong); ok && (s.settings.CubicInterpolation || mode >= sampling.SINC8LP) {
 		pos.Pos, pos.Frac = pos.InterpolationPosition()
 	}
 
@@ -188,12 +222,34 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 		return s.getConvertedSample(loop.Tap(active, pos.Pos, delta, s.settings.Sample.Length()))
 	}
 
+	if s.paula != nil {
+		value := s.paula.Sample(*s.settings.Paula, pos, s.SampleEnd(), read) * s.unkeyed.mixVol
+		result := volume.Matrix{Channels: s.GetNumChannels()}
+		for channel := range result.Channels {
+			result.Set(channel, value)
+		}
+
+		return result
+	}
+
+	if mode >= sampling.SINC8LP {
+		var taps [8]volume.Matrix
+		for index := range taps {
+			taps[index] = read(index - 3)
+			if taps[index].Channels == 0 {
+				return volume.Matrix{Channels: s.GetNumChannels()}
+			}
+		}
+
+		return s.settings.Resampler.Filter(pos, &taps).Apply(s.unkeyed.mixVol)
+	}
+
 	v0 := read(0)
 	if v0.Channels == 0 {
 		return volume.Matrix{Channels: s.GetNumChannels()}
 	}
 
-	if pos.Frac == 0 {
+	if pos.Frac == 0 || mode == sampling.Nearest {
 		return v0.Apply(s.unkeyed.mixVol)
 	}
 

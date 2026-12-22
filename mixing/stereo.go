@@ -38,6 +38,7 @@ type StereoMixer struct {
 	mono               monoBuffer
 	multi              blockBuffer
 	center             StereoFrame
+	profile            panning.MixProfile
 	width              stereoWidth
 	separation         float32
 	tails              VoiceTailSource
@@ -58,7 +59,7 @@ func (m *StereoMixer) Begin(frames int, separation float32) {
 		clear(m.Frames)
 	}
 
-	m.center = stereoLevels(panning.CenterAhead)
+	m.SetMixProfile(panning.Default)
 	m.width = newStereoWidth(separation)
 	m.separation = separation
 	m.tails, m.tailFrames = nil, 0
@@ -67,8 +68,17 @@ func (m *StereoMixer) Begin(frames int, separation float32) {
 	}
 }
 
+func (m *StereoMixer) SetMixProfile(profile panning.MixProfile) {
+	m.profile = profile
+	if profile.Tracker() {
+		m.center = StereoFrame{1, 1}
+	} else {
+		m.center = stereoLevels(panning.CenterAhead, panning.Default)
+	}
+}
+
 func (m *StereoMixer) matrix(slot int, pan panning.Position) StereoMatrix {
-	g := stereoLevels(pan)
+	g := stereoLevels(pan, m.profile)
 	g[0] = volume.Volume(1).ApplySingle(g[0])
 	g[1] = volume.Volume(1).ApplySingle(g[1])
 	a := StereoMatrix{{g[0], 0}, {0, g[1]}}
@@ -130,7 +140,7 @@ func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter
 	if a[0][1] == 0 && a[1][0] == 0 {
 		l, r := a[0][0], a[1][1]
 		for i := range dst {
-			s := filter.ApplyFilter(src.GetSample(pos))
+			s := filter.ApplyFilter(src.GetSample(pos.WithIncrement(step)))
 			left, right := centered(&s, center[0], center[1])
 			dst[i][0] += left.ApplySingle(l)
 			dst[i][1] += right.ApplySingle(r)
@@ -141,7 +151,7 @@ func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter
 	}
 
 	for i := range dst {
-		s := filter.ApplyFilter(src.GetSample(pos))
+		s := filter.ApplyFilter(src.GetSample(pos.WithIncrement(step)))
 		left, right := centered(&s, center[0], center[1])
 		dst[i][0] += left.ApplySingle(a[0][0]) + right.ApplySingle(a[0][1])
 		dst[i][1] += left.ApplySingle(a[1][0]) + right.ApplySingle(a[1][1])

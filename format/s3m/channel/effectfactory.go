@@ -41,7 +41,11 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		case MODDeferredTempoCommand:
 			return modTempo(d.Info)
 		case MODRetriggerCommand:
-			return modRetrigger{interval: int(d.Info & 0xf), note: d.HasNote() && d.Note < 0xfe}
+			return MODRetrigger{
+				Interval: int(d.Info & 0xf),
+				HasNote:  d.HasNote() && d.Note < 0xfe,
+			}
+
 		case MODFineSlideCommand:
 			if d.Info&15 == 0 {
 				return nil
@@ -109,18 +113,22 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		return NewVibratoVolumeSlide(mem, d.Command, d.Info)
 	case 'L': // Porta+Volume Slide
 		return NewPortaVolumeSlide(mem, d.Command, d.Info)
-	case 'M': // unused
-		return nil
-	case 'N': // unused
-		return nil
+	case 'M':
+		if d.Info > 64 {
+			return nil
+		}
+
+		return mixVolume{'M', d.Info}
+	case 'N':
+		return mixVolume{'N', mem.channelSlide.Coalesce(d.Info)}
 	case 'O': // Sample Offset
 		if d.Info == 0 && mem.Shared != nil && mem.Shared.IgnoreOffsetRecall {
 			return nil
 		}
 
 		return SampleOffset(d.Info)
-	case 'P': // unused
-		return nil
+	case 'P': // Pan Slide
+		return PanSlide(mem.panSlide.Coalesce(d.Info))
 	case 'Q': // Retrig + Volume Slide
 		return RetrigVolumeSlide(d.Info)
 	case 'R': // Tremolo
@@ -133,6 +141,19 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		return FineVibrato(d.Info)
 	case 'V': // Global Volume
 		return SetGlobalVolume(d.Info)
+	case 'W':
+		return mixVolume{'W', mem.globalSlide.Coalesce(d.Info)}
+	case 'X':
+		if d.Info <= 0x80 || d.Info == 0xa4 {
+			return StereoPan(d.Info)
+		}
+
+		return nil
+	case 'Z', '@' + 28:
+		return MIDIMacro(d.Info)
+	case 'Y':
+		speed, depth := mem.panbrello.CoalesceNibbles(d.Info)
+		return playback.Panbrello[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{Command: 'Y', Param: byte(d.Info), Speed: byte(speed), Depth: byte(depth)}
 	default:
 	}
 
@@ -143,16 +164,16 @@ func specialEffect(mem *Memory, data Data) playback.Effect {
 	switch data.Info >> 4 {
 	case 0x0: // Set Filter on/off
 		return EnableFilter(data.Info)
-	//case 0x1: // Set Glissando on/off
-
+	case 0x1:
+		return playback.Glissando[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning](data.Info)
 	case 0x2: // Set FineTune
 		return SetFinetune(data.Info)
 	case 0x3: // Set Vibrato Waveform
 		return SetVibratoWaveform(data.Info)
 	case 0x4: // Set Tremolo Waveform
 		return SetTremoloWaveform(data.Info)
-	case 0x5: // unused
-		return nil
+	case 0x5: // Panbrello
+		return playback.Panbrello[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{Command: 'S', Param: byte(data.Info)}
 	case 0x6: // Fine Pattern Delay
 		return FinePatternDelay(data.Info)
 	case 0x7: // unused
@@ -171,7 +192,12 @@ func specialEffect(mem *Memory, data Data) playback.Effect {
 		return NoteDelay(data.Info)
 	case 0xE: // Pattern Delay
 		return PatternDelay(data.Info)
-	//case 0xF: // Funk Repeat (invert loop)
+	case 0xF:
+		if mem.Shared != nil && mem.Shared.ModCompatibility {
+			return invertLoop(data.Info & 15)
+		}
+
+		return SetActiveMacro(data.Info)
 	default:
 	}
 	return UnhandledCommand{Command: data.Command, Info: data.Info}
@@ -221,12 +247,11 @@ func volumeSlideFactory(mem *Memory, cd uint8, ce DataEffect) playback.Effect {
 
 func soundControlEffect(data Data) playback.Effect {
 	switch data.Info & 0xF {
-	case 0x0: // Surround Off
-	case 0x1: // Surround On
-		// only S91 is supported directly by S3M
+	case 0x0, 0x1: // Surround Off/On
+		// only S91 is supported directly by S3M (OpenMPT has additional surround commands)
 		return SurroundOn(data.Info)
-	case 0x8: // Reverb Off
-	case 0x9: // Reverb On
+	case 0x8, 0x9: // Reverb Off/On
+		return playback.ReverbSend[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]{Command: 'S', Enabled: data.Info == 0x99}
 	case 0xA: // Center Surround
 	case 0xB: // Quad Surround
 	case 0xC: // Global Filters

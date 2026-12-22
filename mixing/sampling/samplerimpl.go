@@ -20,5 +20,5 @@ func (s *sampler) GetSample() volume.Matrix {
 	if s.ss == nil {
 		return volume.Matrix{}
 	}
-	return s.ss.GetSample(s.pos)
+	return s.ss.GetSample(s.pos.WithIncrement(NewIncrement(float64(s.period))))
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/gotracker/playback/format"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/feature"
@@ -56,6 +58,110 @@ func fixturePlayer(t testing.TB, path string, native, cubic bool) machine.Machin
 	}
 
 	return p
+}
+
+func TestXMRenderedPanProfiles(t *testing.T) {
+	render := func(position byte, profile, override panning.MixProfile, legacy bool) []mixing.StereoFrame {
+		data := xmSequence([]sequenceCell{{inst: 1, command: 8, param: position}, {}})
+		data.MixProfile = profile
+		player, err := machine.NewMachine(data, settings.UserSettings{MixProfile: override, SoftPanning: legacy})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		return out.Stereo.Frames
+	}
+
+	left := render(0, panning.Compatible, panning.Default, false)
+	peak := 0
+	for frame, pair := range left {
+		if math.Abs(float64(pair[0])) > math.Abs(float64(left[peak][0])) {
+			peak = frame
+		}
+	}
+
+	if left[peak][0] == 0 || left[peak][1] != 0 {
+		t.Fatal("full left reference", left[peak])
+	}
+
+	for _, test := range []struct {
+		position          byte
+		profile, override panning.MixProfile
+		legacy            bool
+		want              mixing.StereoFrame
+	}{
+		{64, panning.Original, panning.Default, false, mixing.StereoFrame{0.75, 0.25}},
+		{64, panning.Original, panning.Default, true, mixing.StereoFrame{0.5, 0.25}},
+		{64, panning.Original, panning.Compatible, true, mixing.StereoFrame{0.75, 0.25}},
+		{128, panning.Compatible, panning.Default, false, mixing.StereoFrame{0.5, 0.5}},
+		{128, panning.CompatibleFT2, panning.Default, true, mixing.StereoFrame{46341.0 / 65536, 46341.0 / 65536}},
+		{255, panning.CompatibleFT2, panning.Default, false, mixing.StereoFrame{4096.0 / 65536, 65408.0 / 65536}},
+	} {
+		got := render(test.position, test.profile, test.override, test.legacy)[peak]
+		for side, gain := range test.want {
+			if math.Abs(float64(got[side]/left[peak][0]-gain)) > 1e-6 {
+				t.Fatalf("%+v: output %v, full left %v",
+					test,
+					got,
+					left[peak])
+			}
+		}
+	}
+}
+
+func TestTrackerResamplers(t *testing.T) {
+	for _, format := range []string{"mod", "s3m", "xm", "it"} {
+		t.Run(format, func(t *testing.T) {
+			render := func(mode *sampling.Resampler, cubic, scalar bool) []mixing.StereoFrame {
+				data := trackerSequence(format, []sequenceCell{{inst: 1}, {}})
+				player, err := machine.NewMachine(data, settings.UserSettings{
+					Resampler:          mode,
+					CubicInterpolation: cubic,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				output := pullOutput(8000)
+				output.Stereo.DisableBlockVoices = scalar
+				if err := player.Tick(output); err != nil {
+					t.Fatal(err)
+				}
+
+				return slices.Clone(output.Stereo.Frames)
+			}
+
+			var results [][]mixing.StereoFrame
+			for mode := sampling.Nearest; mode <= sampling.SINC8; mode++ {
+				choice := sampling.NewResampler(mode)
+				got := render(choice, true, false)
+				if !slices.Equal(got, render(choice, false, true)) {
+					t.Fatalf("mode %d scalar/block mismatch",
+						mode)
+				}
+
+				for prior, frames := range results {
+					if slices.Equal(frames, got) {
+						t.Fatalf("modes %d and %d identical",
+							prior,
+							mode)
+					}
+				}
+
+				results = append(results, got)
+			}
+
+			if !slices.Equal(results[sampling.Linear], render(nil, false, true)) || !slices.Equal(results[sampling.Cubic], render(nil, true, true)) {
+				t.Fatal("legacy interpolation changed")
+			}
+		})
+	}
 }
 
 func TestStereoCorpus(t *testing.T) {

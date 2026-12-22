@@ -12,6 +12,45 @@ func almostEqual(a, b float64, tol float64) bool {
 	return math.Abs(a-b) <= tol
 }
 
+func TestTrackerPanProfiles(t *testing.T) {
+	for _, position := range []int{0, 64, 128, 192, 256} {
+		pan := panning.MakeStereoPosition(float32(position), 0, 256)
+		linear := StereoFrame{volume.Volume(256-position) / 256, volume.Volume(position) / 256}
+		soft := StereoFrame{min(0.5, linear[0]), min(0.5, linear[1])}
+		for _, legacy := range []bool{false, true} {
+			for _, profile := range []panning.MixProfile{panning.Compatible, panning.SoftBalance, panning.Original} {
+				want := linear
+				if profile == panning.SoftBalance || profile == panning.Original && legacy {
+					want = soft
+				}
+
+				resolved := profile.Resolve(legacy)
+				got := stereoLevels(pan, resolved)
+				mono := WithMixProfile(PanMixerMono, resolved).GetMixingMatrix(pan, 1).Apply(1)
+				if mono.Channels != 1 || mono.Get(0) != 0.5 {
+					t.Fatal("mono not centered", position, resolved, mono)
+				}
+
+				if got != want {
+					t.Fatal(position, profile, legacy, got, want)
+				}
+			}
+		}
+	}
+
+	for position, want := range map[int]StereoFrame{
+		0:   {1, 0},
+		128: {46341.0 / 65536, 46341.0 / 65536},
+		255: {4096.0 / 65536, 65408.0 / 65536},
+		256: {4096.0 / 65536, 65408.0 / 65536},
+	} {
+		pan := panning.MakeStereoPosition(float32(position), 0, 256)
+		if got := stereoLevels(pan, panning.CompatibleFT2); got != want {
+			t.Fatal(position, got, want)
+		}
+	}
+}
+
 func TestPanBuffer(t *testing.T) {
 	var buf PanBuffer
 	input := volume.Matrix{

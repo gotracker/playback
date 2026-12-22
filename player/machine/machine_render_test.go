@@ -362,7 +362,7 @@ func TestPrepareRenderFrameCopiesRowStringerOnTickZero(t *testing.T) {
 
 	s := sampler.NewSampler(10, 2, 1, nil)
 
-	frame, err := m.prepareRenderFrame(s)
+	frame, err := m.prepareRenderFrame(s, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -398,7 +398,7 @@ func TestPrepareRenderFrameSkipsRowStringerOnNonZeroTick(t *testing.T) {
 
 	s := sampler.NewSampler(10, 2, 1, nil)
 
-	frame, err := m.prepareRenderFrame(s)
+	frame, err := m.prepareRenderFrame(s, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -429,7 +429,7 @@ func TestPrepareRenderFrameUsesTickDurationForSamples(t *testing.T) {
 
 	s := sampler.NewSampler(10, 2, 1, nil)
 
-	frame, err := m.prepareRenderFrame(s)
+	frame, err := m.prepareRenderFrame(s, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

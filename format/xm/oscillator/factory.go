@@ -16,7 +16,7 @@ func TremoloFactory() (oscillator.Oscillator, error) {
 }
 
 func PanbrelloFactory() (oscillator.Oscillator, error) {
-	return oscillatorImpl.NewProtrackerOscillator(), nil
+	return oscillatorImpl.NewProtrackerPanbrello(), nil
 }
 
 func Factory(name string) (oscillator.Oscillator, error) {

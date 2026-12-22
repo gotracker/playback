@@ -198,15 +198,18 @@ func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	}
 
 	if orderAdvanced {
+		m.echoes.timeline.patternChange = true
 		if err := m.onOrderStart(); err != nil {
 			return err
 		}
 	}
+
 	if rowAdvanced {
 		if err := m.onRowStart(); err != nil {
 			return err
 		}
 	}
+
 	return nil
 }
 

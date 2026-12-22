@@ -7,6 +7,8 @@ import (
 	"github.com/gotracker/opl2"
 
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/player/machine/settings"
@@ -52,7 +54,15 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	}
 
 	factoryRegistry[tl] = func(songData song.Data, us settings.UserSettings) (MachineTicker, error) {
+		if source, ok := songData.(interface{ PlaybackCopy() song.Data }); ok {
+			songData = source.PlaybackCopy()
+		}
+
 		var m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
+		if source, ok := songData.(interface{ OPL2RhythmCopy() (song.Data, bool) }); ok && us.OPL2Rhythm {
+			songData, m.opl2Rhythm = source.OPL2RhythmCopy()
+		}
+
 		// we have to use the songData's machine settings
 		sms := songData.GetMachineSettings()
 
@@ -63,8 +73,27 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		}
 
 		m.songData = songData
+		if provider, ok := songData.(interface{ GetMixProfile() panning.MixProfile }); ok && us.MixProfile == panning.Default {
+			us.MixProfile = provider.GetMixProfile()
+		}
+
+		us.MixProfile = us.MixProfile.Resolve(us.SoftPanning)
 		m.us = us
-		m.echoes.setup(songData)
+		var resampler *sampling.Resampler
+		if provider, ok := songData.(interface{ GetResampler() *sampling.Resampler }); ok {
+			resampler = provider.GetResampler()
+		}
+
+		if resampler == nil {
+			resampler = us.Resampler
+			if source, ok := songData.(interface{ IsAmiga() bool }); ok && source.IsAmiga() && us.Paula != sampling.PaulaOff && us.Paula <= sampling.PaulaAuto {
+				m.paula = &sampling.PaulaSettings{Model: us.Paula}
+			}
+		}
+
+		if source, ok := songData.(interface{ UsesSoundBlasterFilter() bool }); ok && us.SoundBlasterFilter && source.UsesSoundBlasterFilter() {
+			m.soundBlaster = new(soundBlasterMix)
+		}
 
 		// Apply quirks overrides (user profile or flag overrides)
 		msCopy := *m.ms
@@ -96,20 +125,25 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		if err := m.SetBPM(bpm); err != nil {
 			return nil, err
 		}
+
 		if err := m.SetTempo(tempo); err != nil {
 			return nil, err
 		}
+
 		gv, err := song.GetGlobalVolume[TGlobalVolume](songData)
 		if err != nil {
 			return nil, err
 		}
+
 		if err := m.SetGlobalVolume(gv); err != nil {
 			return nil, err
 		}
+
 		mv, err := song.GetMixingVolume[TMixingVolume](songData)
 		if err != nil {
 			return nil, err
 		}
+
 		if err := m.SetMixingVolume(mv.ToVolume()); err != nil {
 			return nil, err
 		}
@@ -118,6 +152,12 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 
 		m.channels = make([]channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], channels)
 		m.actualOutputs = make([]render.Channel[TPeriod], channels)
+		if us.SongReverb {
+			m.echoes.enablePlate(us.SongReverbDepth)
+			for idx := range m.channels {
+				m.channels[idx].reverb = true
+			}
+		}
 
 		m.opl2Enabled = songData.IsOPL2Enabled()
 
@@ -147,6 +187,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 
 				rc.OutputFilter = filt
 			}
+
 			rc.GetOPL2Chip = func() *opl2.Chip {
 				return m.opl2
 			}
@@ -179,6 +220,8 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 				InitialPan:         initialPan,
 				Vol0Optimization:   cs.GetVol0OptimizationSettings(),
 				CubicInterpolation: us.CubicInterpolation,
+				Resampler:          resampler,
+				Paula:              m.paula,
 			})
 			c.memory = cs.GetMemory()
 			rc.StartVoice(c.cv, func() {}) // can't remove this channel, as it's hard-wired into actual
@@ -188,33 +231,55 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			if c.osc[OscillatorVibrato], err = ms.GetVibratoFactory(); err != nil {
 				return nil, err
 			}
+
 			if c.osc[OscillatorTremolo], err = ms.GetTremoloFactory(); err != nil {
 				return nil, err
 			}
+
 			if c.osc[OscillatorPanbrello], err = ms.GetPanbrelloFactory(); err != nil {
 				return nil, err
 			}
+
 			cmv, err := song.GetChannelMixingVolume[TMixingVolume](cs)
 			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w", i, err)
+				return nil, fmt.Errorf("channel[%d]: %w",
+					i,
+					err)
 			}
+
 			m.SetChannelMute(ch, cs.IsMuted())
 			m.SetChannelMixingVolume(ch, cmv)
 			cv, err := song.GetChannelInitialVolume[TVolume](cs)
 			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w", i, err)
+				return nil, fmt.Errorf("channel[%d]: %w",
+					i,
+					err)
 			}
+
 			m.SetChannelVolume(ch, cv)
 			cp, err := song.GetChannelInitialPanning[TPanning](cs)
 			if err != nil {
-				return nil, fmt.Errorf("channel[%d]: %w", i, err)
+				return nil, fmt.Errorf("channel[%d]: %w",
+					i,
+					err)
 			}
+
 			m.SetChannelPan(ch, cp)
+			if initial, ok := cs.(interface{ IsSurround() bool }); ok && initial.IsSurround() {
+				if err := m.SetChannelSurround(ch, true); err != nil {
+					return nil, err
+				}
+			}
 		}
 
 		var restart index.Order
 		if sequence, ok := songData.(interface{ GetRestartOrder() index.Order }); ok && int(sequence.GetRestartOrder()) < len(songData.GetOrderList()) {
 			restart = sequence.GetRestartOrder()
+		}
+
+		if err := m.echoes.setup(songData, us.MissingPlugin, us.VST2Host, us.SlotHost); err != nil {
+			m.Close()
+			return nil, err
 		}
 
 		if err := initTick(&m.ticker, &m, tickerSettings{
@@ -225,6 +290,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			PlayUntilOrder:        us.PlayUntil.Order,
 			PlayUntilRow:          us.PlayUntil.Row,
 		}); err != nil {
+			m.Close()
 			return nil, err
 		}
 

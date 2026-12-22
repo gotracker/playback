@@ -29,6 +29,13 @@ type Data struct {
 	Volume     s3mVolume.Volume
 	Command    uint8
 	Info       DataEffect
+	MODChannel uint8
+	MODPeriod  uint16
+	MODEffect  uint16
+}
+
+func (d Data) OriginalPeriod() period.Amiga {
+	return period.Amiga(d.MODPeriod) * 2
 }
 
 // HasNote returns true if there exists a note on the channel
@@ -76,6 +83,10 @@ func (d Data) HasCommand() bool {
 
 // Channel returns the channel ID for the channel
 func (d Data) Channel() uint8 {
+	if d.MODChannel >= 32 {
+		return d.MODChannel
+	}
+
 	return d.What.Channel()
 }
 
@@ -110,6 +121,11 @@ func (d Data) String() string {
 
 	if d.HasInstrument() {
 		pieces[1] = fmt.Sprintf("%02d", d.Instrument)
+	}
+
+	if d.MODEffect != 0 {
+		pieces[3] = fmt.Sprintf("%03X", d.MODEffect)
+		return strings.Join(pieces, " ")
 	}
 
 	if d.HasVolume() {

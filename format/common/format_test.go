@@ -1,12 +1,38 @@
 package common
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/player/machine/settings"
 	optional "github.com/heucuva/optional"
 )
+
+func TestOpenMPTResampling(t *testing.T) {
+	for _, field := range []string{
+		"...R\x02\x00\x00\x00\x04\x00\x05\x00\x00\x01",
+		"...R\x04\x00\x00\x00\x00\x00\x04\x00\x00\x00\x05\x00\x00\x00\x00\x00\x01\x00",
+	} {
+		var props OpenMPTProperties
+		props.Read(strings.NewReader("XTPM..RV\x01\x00abcd"+field+"STPMVWSL\x04\x00abcdRSMP\x04\x00\x03\x00\x00\x00"), 4)
+		modes := props.InstrumentResamplers
+		if len(modes) != 4 || modes[0].Mode() != sampling.Nearest || modes[1].Mode() != sampling.SINC8 || modes[2] != nil || modes[3] != nil || props.SongResampler.Mode() != sampling.SINC8LP {
+			t.Fatalf("instrument and song overrides: %+v",
+				props)
+		}
+	}
+
+	for _, invalid := range []string{"STPMRSMP\x04\x00\x00\x01\x00\x00", "STPMRSMP\x02\x00\x05\x00", "XTPM...R\x02\x00\x01\x00", "XTPM...R\xff\xffSTPMRSMP\x01\x00\x00"} {
+		var props OpenMPTProperties
+		props.Read(strings.NewReader(invalid), 2)
+		if props.SongResampler != nil || props.InstrumentResamplers != nil {
+			t.Fatalf("unexpected override for %q",
+				invalid)
+		}
+	}
+}
 
 func TestConvertFeaturesToSettings(t *testing.T) {
 	us := settings.UserSettings{}

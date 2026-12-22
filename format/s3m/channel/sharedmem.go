@@ -1,8 +1,12 @@
 package channel
 
-import "github.com/gotracker/playback/period"
+import (
+	"github.com/gotracker/playback/filter"
+	"github.com/gotracker/playback/period"
+)
 
 type SharedMemory struct {
+	Macros              *filter.MacroTable
 	ST3                 bool
 	SoundBlaster        bool
 	DeferOPLPorta       bool

@@ -9,6 +9,29 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 )
 
+func TestEchoPanThreshold(t *testing.T) {
+	for _, pan := range []float32{0.49999997, 0.5, 0.50000006} {
+		echo := EchoFilter{EchoFilterSettings: EchoFilterSettings{WetDryMix: 1, PanDelay: pan}}
+		echo.SetPlaybackRate(48000)
+		echo.Filter(volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 0}})
+		for frame := 1; frame < 48; frame++ {
+			echo.Filter(volume.Matrix{Channels: 2})
+		}
+
+		want := volume.StaticMatrix{1, 0}
+		if pan >= 0.5 {
+			want = volume.StaticMatrix{0, 1}
+		}
+
+		if got := echo.Filter(volume.Matrix{Channels: 2}); got.StaticMatrix != want {
+			t.Fatalf("pan %g: got %v, want %v",
+				pan,
+				got.StaticMatrix,
+				want)
+		}
+	}
+}
+
 func almostEqualVol(a, b volume.Volume, tol float64) bool {
 	return math.Abs(float64(a-b)) <= tol
 }
@@ -148,14 +171,16 @@ func TestEchoFilterZeroDelayNoFeedback(t *testing.T) {
 
 func TestEchoDelays(t *testing.T) {
 	for _, test := range []struct {
-		left, right float32
-		frames      [2]int
+		left, right, pan float32
+		frames           [2]int
 	}{
-		{-1, 2, [2]int{48, 96000}},
-		{0.25, 0.75, [2]int{24036, 72012}},
-		{1, 0, [2]int{96000, 48}},
+		{-1, 2, 0.5, [2]int{48, 96000}},
+		{0.25, 0.75, 0.5, [2]int{24036, 72012}},
+		{1, 0, 0, [2]int{96000, 48}},
+		{1, 0, 0.5, [2]int{0, 48}},
+		{1, 1, 1, [2]int{0, 96000}},
 	} {
-		stage := EchoFilter{EchoFilterSettings: EchoFilterSettings{WetDryMix: 2, Feedback: -1, LeftDelay: test.left, RightDelay: test.right, PanDelay: 0.5}}
+		stage := EchoFilter{EchoFilterSettings: EchoFilterSettings{WetDryMix: 2, Feedback: -1, LeftDelay: test.left, RightDelay: test.right, PanDelay: test.pan}}
 		stage.SetPlaybackRate(48000)
 		for frame := range 96002 {
 			dry := volume.Matrix{Channels: 2}
@@ -164,10 +189,21 @@ func TestEchoDelays(t *testing.T) {
 			}
 
 			got := stage.Filter(dry)
-			for channel, delay := range test.frames {
+			if frame == 0 && stage.PendingFrames() != max(test.frames[0], test.frames[1]) {
+				t.Fatalf("delays %v: pending %d",
+					test.frames,
+					stage.PendingFrames())
+			}
+
+			for source, delay := range test.frames {
+				channel := source
+				if test.pan >= 0.5 {
+					channel = 1 - source
+				}
+
 				var want volume.Volume
 				if frame == delay {
-					want = volume.Volume(1 - 2*channel)
+					want = volume.Volume(1 - 2*source)
 				}
 
 				if got.StaticMatrix[channel] != want {
@@ -242,10 +278,13 @@ func TestResonantFilterBypassWhenWideOpen(t *testing.T) {
 
 	wet := rf.Filter(dry)
 	if wet != dry {
-		t.Fatalf("expected bypass output to equal input: got %v want %v", wet, dry)
+		t.Fatalf("expected bypass output to equal input: got %v want %v",
+			wet,
+			dry)
 	}
+
 	if rf.(*ResonantFilter).enabled {
-		t.Fatalf("filter should be disabled for wide-open cutoff and zero resonance")
+		t.Fatal("filter should be disabled for wide-open cutoff and zero resonance")
 	}
 }
 
@@ -309,6 +348,28 @@ func TestITFilterResponse(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestITFilterDeferredMode(t *testing.T) {
+	stage := NewITResonantFilter(0xa0, 0, false, false).(*ResonantFilter)
+	stage.SetPlaybackRate(48000)
+	impulse := volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{1}}
+	stage.Filter(impulse)
+	control := stage.Clone()
+	stage.ApplyControls(ITResonantFilterParams{Cutoff: 0xff})
+	stage.SetHighpass(true)
+	for _, input := range []volume.Matrix{impulse, {Channels: 1}, {Channels: 1}} {
+		if stage.Filter(input) != control.Filter(input) {
+			t.Fatal("full cutoff changed the active feedback mode mid-note")
+		}
+	}
+
+	stage.ApplyControls(ITResonantFilterParams{Cutoff: 0xa0})
+	stage.ResetHistory()
+	if got := stage.Filter(impulse).StaticMatrix[0]; got < 0.99 {
+		t.Fatalf("pending high-pass mode not applied: %v",
+			got)
 	}
 }
 
@@ -404,6 +465,8 @@ func TestResonantFilterAppliesCoefficients(t *testing.T) {
 	wet := rf.Filter(dry)
 	expected := dry.StaticMatrix[0] * rf.(*ResonantFilter).a0
 	if !almostEqualVol(wet.StaticMatrix[0], expected, 1e-5) {
-		t.Fatalf("expected filtered output near %v, got %v", expected, wet.StaticMatrix[0])
+		t.Fatalf("expected filtered output near %v, got %v",
+			expected,
+			wet.StaticMatrix[0])
 	}
 }

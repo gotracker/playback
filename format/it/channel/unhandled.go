@@ -28,7 +28,13 @@ func (e UnhandledCommand[TPeriod]) Names() []string {
 
 func (e UnhandledCommand[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
 	if !m.IgnoreUnknownEffect() {
-		panic(fmt.Sprintf("unhandled command: ce:%0.2X cp:%0.2X", e.Command, e.Info))
+		pos := m.GetPosition()
+		return fmt.Errorf("IT order %d row %d channel %d: unhandled effect 0x%02X 0x%02X",
+			pos.Order,
+			pos.Row,
+			ch,
+			byte(e.Command),
+			byte(e.Info))
 	}
 	return nil
 }
@@ -56,8 +62,14 @@ func (e UnhandledVolCommand[TPeriod]) Names() []string {
 
 func (e UnhandledVolCommand[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
 	if !m.IgnoreUnknownEffect() {
-		panic(fmt.Sprintf("unhandled command: volCmd:%0.2X", e.Vol))
+		pos := m.GetPosition()
+		return fmt.Errorf("IT order %d row %d channel %d: unhandled volume command 0x%02X",
+			pos.Order,
+			pos.Row,
+			ch,
+			e.Vol)
 	}
+
 	return nil
 }
 

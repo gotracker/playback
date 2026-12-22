@@ -175,6 +175,18 @@ func (e baseEnvelope[TIn, TOut]) GetEnvelopePosition() int {
 	return e.keyed.pos
 }
 
+func (e *baseEnvelope[TIn, TOut]) AttackAt(previous int) {
+	e.Attack()
+	e.keyed.hasApplied = false
+	e.keyed.done = len(e.settings.Values) == 0
+	e.keyed.pos = 0
+	if e.settings.Carry {
+		e.keyed.pos = min(previous, e.settings.Length)
+	}
+
+	e.updateValue()
+}
+
 // Advance advances the envelope state 1 tick and calculates the current envelope value
 func (e *baseEnvelope[TIn, TOut]) Advance() voice.Callback {
 	var doneCB voice.Callback

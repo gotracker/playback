@@ -181,7 +181,7 @@ func (m *Mixer) MixVoiceFixed(dst MixBuffer, pan panning.PanMixer, src sampling.
 	next, mixed := m.mixBlocks(dst, pan, src, out, pos, step)
 	if !mixed {
 		for index := range dst {
-			sample := out.ApplyFilter(src.GetSample(next)).Apply(1)
+			sample := out.ApplyFilter(src.GetSample(next.WithIncrement(step))).Apply(1)
 			dst[index].Accumulate(pan.ApplyToMatrix(sample))
 			next.Advance(step)
 		}

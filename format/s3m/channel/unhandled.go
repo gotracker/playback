@@ -28,8 +28,15 @@ func (e UnhandledCommand) Names() []string {
 
 func (e UnhandledCommand) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) error {
 	if !m.IgnoreUnknownEffect() {
-		panic("unhandled command")
+		pos := m.GetPosition()
+		return fmt.Errorf("S3M order %d row %d channel %d: unhandled effect 0x%02X 0x%02X",
+			pos.Order,
+			pos.Row,
+			ch,
+			e.Command,
+			byte(e.Info))
 	}
+
 	return nil
 }
 

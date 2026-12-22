@@ -57,6 +57,21 @@ func NewProtrackerOscillator() oscillator.Oscillator {
 	return &protrackerOscillator{}
 }
 
+type protrackerPanbrello struct {
+	protrackerOscillator
+}
+
+func NewProtrackerPanbrello() oscillator.Oscillator { return &protrackerPanbrello{} }
+
+func (osc protrackerPanbrello) Clone() oscillator.Oscillator { return &osc }
+
+func (osc *protrackerPanbrello) NextWave(speed int, depth float32) float32 {
+	wave := osc.protrackerOscillator
+	wave.Pos = int8((int(uint8(osc.Pos)) + 16) >> 2)
+	osc.Pos += int8(speed)
+	return wave.GetWave(depth)
+}
+
 func (o protrackerOscillator) Clone() oscillator.Oscillator {
 	return &o
 }

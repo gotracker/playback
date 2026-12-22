@@ -1,6 +1,9 @@
 package channel
 
 import (
+	"github.com/gotracker/playback"
+	xmPanning "github.com/gotracker/playback/format/xm/panning"
+	xmVolume "github.com/gotracker/playback/format/xm/volume"
 	"github.com/gotracker/playback/period"
 )
 
@@ -58,6 +61,9 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, cd Data[TPeriod])
 	case 0x11: // Global volume slide
 		return GlobalVolumeSlide[TPeriod](cd.EffectParameter)
 
+	case 0x14: // Key off
+		return KeyOff[TPeriod]{tick: cd.EffectParameter, fade: cd.IgnoreNoteAndInstrument() && (cd.HasInstrument() || cd.What.HasVolume() && cd.Volume >= 0x10)}
+
 	case 0x15: // Set envelope position
 		return SetEnvelopePosition[TPeriod](cd.EffectParameter)
 
@@ -75,8 +81,18 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, cd Data[TPeriod])
 		return Tremor[TPeriod](cd.EffectParameter)
 
 	case 0x21: // Extra fine porta commands
-		return extraFinePortaEffectFactory[TPeriod](mem, cd.Effect, cd.EffectParameter)
+		effect := extraFinePortaEffectFactory[TPeriod](mem, cd.Effect, cd.EffectParameter)
+		if command, ok := effect.(ExtendedCommand[TPeriod]); ok {
+			command.HasNote = cd.HasNote() && cd.Note > 0 && cd.Note <= 96
+			return command
+		}
+
+		return effect
+	case 0x22:
+		speed, depth := mem.panbrello.CoalesceNibbles(cd.EffectParameter)
+		return playback.Panbrello[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{Command: 'Y', Param: byte(cd.EffectParameter), Speed: byte(speed), Depth: byte(depth)}
 	}
+
 	return UnhandledCommand[TPeriod]{Command: cd.Effect, Info: cd.EffectParameter}
 }
 
@@ -88,7 +104,23 @@ func extraFinePortaEffectFactory[TPeriod period.Period](mem *Memory, ce Command,
 		return ExtraFinePortaUp[TPeriod](cp)
 	case 0x2: // Extra fine porta down
 		return ExtraFinePortaDown[TPeriod](cp)
+	case 0x5, 0x6, 0x7, 0x9, 0xa: // Extra fine commands and reverb send
+		reverb := cp == 0x98 || cp == 0x99
+		if mem.Shared == nil || mem.Shared.RestrictXCommand && !(reverb && mem.Shared.ModPlugExtensions) {
+			return nil
+		}
+
+		if cp>>4 == 5 {
+			return playback.Panbrello[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{Command: 'X', Param: byte(cp)}
+		}
+
+		if reverb {
+			return playback.ReverbSend[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{Command: 'X', Enabled: cp == 0x99}
+		}
+
+		return ExtendedCommand[TPeriod]{Param: cp}
 	}
+
 	return UnhandledCommand[TPeriod]{Command: ce, Info: cp}
 }
 
@@ -98,8 +130,8 @@ func specialEffectFactory[TPeriod period.Period](mem *Memory, ce Command, cp Dat
 		return FinePortaUp[TPeriod](cp)
 	case 0x2: // Fine porta down
 		return FinePortaDown[TPeriod](cp)
-	//case 0x3: // Set glissando control
-	// TODO: add glissando functionality
+	case 0x3:
+		return playback.Glissando[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning](cp)
 	case 0x4: // Set vibrato control
 		return SetVibratoWaveform[TPeriod](cp)
 	case 0x5: // Set finetune

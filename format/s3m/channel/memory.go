@@ -20,7 +20,16 @@ type Memory struct {
 	offsetNote   bool
 	tempo        memory.Value[DataEffect]
 	lastNonZero  memory.Value[DataEffect]
+	channelSlide memory.Value[DataEffect]
+	panSlide     memory.Value[DataEffect]
+	panbrello    memory.Value[DataEffect]
+	activeMacro  byte
+	globalSlide  memory.Value[DataEffect]
 	retrigCount  uint8
+	invertSpeed  uint8
+	invertDelay  int
+	invertOffset int
+	invertStart  bool
 
 	tremorMem tremor.Tremor
 
@@ -73,6 +82,10 @@ func (m *Memory) Tremolo(input DataEffect) (DataEffect, DataEffect) {
 
 // SampleOffset gets or sets the most recent non-zero value (or input) for Sample Offset
 func (m *Memory) NoteStartOffset(instrument, note bool) int {
+	if instrument {
+		m.invertOffset = 0
+	}
+
 	m.offsetNote = note
 	if m.Shared == nil || !m.Shared.ProTracker && !m.Shared.ST3 {
 		return 0
@@ -176,6 +189,11 @@ func (m *Memory) StartOrder0() {
 		m.sampleOffset.Reset()
 		m.tempo.Reset()
 		m.lastNonZero.Reset()
+		m.channelSlide.Reset()
+		m.panSlide.Reset()
+		m.panbrello.Reset()
+		m.activeMacro = 0
+		m.globalSlide.Reset()
 		m.retrigCount = 0
 	}
 }

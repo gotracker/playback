@@ -16,12 +16,34 @@ type PanBuffer struct {
 	width  stereoWidth
 }
 
+var profileMixers = [...]struct {
+	mono   panMixerMono
+	stereo panMixerStereo
+}{
+	panning.Compatible:    {panMixerMono{0.5}, panMixerStereo{panning.Compatible}},
+	panning.CompatibleFT2: {panMixerMono{ft2Pan[128]}, panMixerStereo{panning.CompatibleFT2}},
+	panning.SoftBalance:   {panMixerMono{0.5}, panMixerStereo{panning.SoftBalance}},
+}
+
+func WithMixProfile(mixer PanMixer, profile panning.MixProfile) PanMixer {
+	if profile.Tracker() {
+		switch mixer.(type) {
+		case *panMixerMono:
+			return &profileMixers[profile].mono
+		case *panMixerStereo:
+			return &profileMixers[profile].stereo
+		}
+	}
+
+	return mixer
+}
+
 func (buf *PanBuffer) Set(mixer PanMixer, pan panning.Position, separation float32) panning.PanMixer {
-	switch mixer.(type) {
+	switch typed := mixer.(type) {
 	case *panMixerMono:
-		buf.matrix = volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{1}}
+		buf.matrix = volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{typed.gain}}
 	case *panMixerStereo:
-		buf.matrix, buf.width = stereoPan(pan, separation)
+		buf.matrix, buf.width = typed.stereoPan(pan, separation)
 		return buf
 	case *panMixerQuad:
 		buf.matrix = quadPan(pan)

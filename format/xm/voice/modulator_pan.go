@@ -25,11 +25,17 @@ func (v xmVoice[TPeriod]) GetPanDelta() types.PanDelta {
 	return v.pan.GetPanDelta()
 }
 
+func (v *xmVoice[TPeriod]) SetSurround(enabled bool) { v.surround = enabled }
+
 func (v xmVoice[TPeriod]) GetFinalPan() panning.Position {
+	if v.surround {
+		return panning.SurroundPosition
+	}
+
 	if !v.IsPanEnvelopeEnabled() {
 		return v.pan.GetFinalPan()
 	}
 
-	base := types.AddPanningDelta(v.pan.GetPan(), v.pan.GetPanDelta())
-	return component.RelativePan(base, v.panEnv.AppliedValue(xmPanning.DefaultPanning)).ToPosition()
+	base := component.RelativePan(v.pan.GetPan(), v.panEnv.AppliedValue(xmPanning.DefaultPanning))
+	return types.AddPanningDelta(base, v.pan.GetPanDelta()).ToPosition()
 }
