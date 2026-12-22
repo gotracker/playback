@@ -227,6 +227,8 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 	case *instrument.PCM[TMixingVolume, TVolume, TPanning]:
 		if pan, set := d.Panning.Get(); set {
 			changeNote.Pan.Set(pan)
+		} else if m.ticker.mode == LoopIT {
+			changeNote.Pan = inst.Static.Panning
 		}
 
 	case *instrument.OPL2:

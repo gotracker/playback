@@ -69,6 +69,51 @@ func TestITPitchMode(t *testing.T) {
 	}
 }
 
+func TestITLegacyLinearMode(t *testing.T) {
+	for _, test := range []struct {
+		writer uint16
+		compat uint16
+		stamp  uint32
+		legacy bool
+	}{
+		{0x0217, 0x0200, 0, true},
+		{0x0217, 0x0214, 0, false},
+		{0x0217, 0x0200, 1, false},
+		{0x0214, 0x0200, 0, false},
+		{0x5123, 0x0214, 0, true},
+		{0x5124, 0x0214, 0, false},
+		{0x1051, 0x0214, 0, true},
+		{0x1fff, 0x0214, 5000, false},
+	} {
+		var file itfile.File
+		file.Head.Flags = itfile.IMPMFlagLinearSlides
+		file.Head.TrackerVersion, file.Head.TrackerCompatVersion = test.writer, test.compat
+		file.Head.ChannelPan[63] = 0xff
+		binary.LittleEndian.PutUint32(file.Head.Reserved3C[:], test.stamp)
+		data, err := convertItFileToSong(&file, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !test.legacy {
+			if data.GetMachineSettings() != itSettings.GetMachineSettings[period.Linear]() {
+				t.Errorf("writer %04x compat %04x stamp %d: unexpected legacy settings",
+					test.writer,
+					test.compat,
+					test.stamp)
+			}
+
+			continue
+		}
+
+		ms, ok := data.GetMachineSettings().(*settings.MachineSettings[period.Amiga, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+		if !ok || ms == itSettings.GetMachineSettings[period.Amiga]() || ms.PeriodConverter != (itPeriod.LegacyLinearConverter{}) {
+			t.Errorf("writer %04x: missing per-song legacy linear converter",
+				test.writer)
+		}
+	}
+}
+
 func itPitchPlayer(t *testing.T, file *itfile.File, rows uint16, pattern []byte) machine.MachineTicker {
 	t.Helper()
 	file.Head.OrderCount, file.Head.PatternCount = 1, 1
@@ -211,7 +256,7 @@ func TestITFilterPolicy(t *testing.T) {
 		file.Head.Flags, file.Head.ChannelVol[1] = itfile.IMPMFlagUseInstruments|itfile.IMPMFlagStereo, 64
 		file.Head.ChannelPan[1] = 64
 		file.Samples = []itfile.FullSample{itConstantSample(64)}
-		inst := &itfile.IMPIInstrument{GlobalVolume: 128, InitialFilterCutoff: cutoff, InitialFilterResonance: resonance}
+		inst := &itfile.IMPIInstrument{GlobalVolume: 128, DefaultPan: 0xa0, InitialFilterCutoff: cutoff, InitialFilterResonance: resonance}
 		inst.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
 		file.Instruments = []itfile.IMPIIntf{inst}
 		player := itPitchPlayer(t, &file, 3, []byte{
@@ -243,6 +288,51 @@ func TestITFilterPolicy(t *testing.T) {
 			t.Fatalf("incorrect instrument override %x",
 				pair)
 		}
+	}
+}
+
+func TestITLegacyOpenCutoff(t *testing.T) {
+	render := func(writer uint16, cutoff, resonance byte, envelope bool) [2]mixing.StereoFrame {
+		t.Helper()
+		var file itfile.File
+		file.Head.Flags = itfile.IMPMFlagUseInstruments | itfile.IMPMFlagLinearSlides | itfile.IMPMFlagStereo
+		file.Head.TrackerVersion = writer
+		file.Samples = []itfile.FullSample{itConstantSample(64)}
+		inst := &itfile.IMPIInstrument{GlobalVolume: 128, InitialFilterCutoff: cutoff, InitialFilterResonance: resonance}
+		inst.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+		if envelope {
+			inst.PitchEnvelope.Flags = 0x81
+			inst.PitchEnvelope.Count = 1
+			inst.PitchEnvelope.NodePoints[0].Y = -16
+		}
+
+		file.Instruments = []itfile.IMPIIntf{inst}
+		player := itPitchPlayer(t, &file, 2, []byte{0x81, 3, 60, 1, 0, 0x81, 8, 26, 24, 0})
+		out := sampler.NewSampler(44100, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		var starts [2]mixing.StereoFrame
+		for tick := range 4 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+			if tick%3 == 0 {
+				starts[tick/3] = out.Stereo.Frames[0]
+			}
+		}
+
+		return starts
+	}
+
+	dry := render(0x5116, 0, 0, false)
+	opened := render(0x5116, 0xff, 0x8e, false)
+	if dry[0] == (mixing.StereoFrame{}) || opened[0] != dry[0] || opened[1] == dry[1] || opened[1] == opened[0] {
+		t.Fatalf("expected a dry attack followed by resonant Z18: %v, control %v",
+			opened,
+			dry)
+	}
+
+	if render(0x5116, 0xc0, 0x8e, false)[0] == dry[0] || render(0x5116, 0xff, 0x8e, true)[0] == dry[0] || render(0x5121, 0xff, 0x8e, false)[0] == dry[0] {
+		t.Fatal("lower cutoff, filter envelope or newer writer unexpectedly bypassed")
 	}
 }
 
@@ -1448,6 +1538,48 @@ func TestITOffsetWriterVersion(t *testing.T) {
 		if data.ChannelSettings[0].Memory.Shared.IgnoreHighOffset != (version < 0x200) {
 			t.Fatalf("wrong SAx handling for writer %04X",
 				version)
+		}
+	}
+}
+
+func TestITInstrumentPan(t *testing.T) {
+	for _, test := range []struct {
+		instrument itfile.PanValue
+		sample     itfile.SamplePanValue
+		want       itPanning.Panning
+	}{
+		{32, 32, 128},
+		{0, 32, 0},
+		{64, 32, 255},
+		{35, 32, 140},
+		{32, 0x80 | 48, 192},
+		{0x80 | 32, 32, 64},
+		{0x80 | 32, 0x80 | 48, 192},
+	} {
+		var file itfile.File
+		file.Head.Flags = itfile.IMPMFlagStereo | itfile.IMPMFlagUseInstruments | itfile.IMPMFlagLinearSlides
+		file.Head.TrackerVersion = 0x5116
+		file.Head.ChannelPan[0] = 16
+		file.Samples = []itfile.FullSample{itConstantSample(64)}
+		file.Samples[0].Header.DefaultPan = test.sample
+		inst := &itfile.IMPIInstrument{GlobalVolume: 128, DefaultPan: test.instrument}
+		inst.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+		file.Instruments = []itfile.IMPIIntf{inst}
+		player := itPitchPlayer(t, &file, 1, []byte{0x81, 3, 60, 1, 0})
+		if err := player.Tick(sampler.NewSampler(44100, 2, 1, nil)); err != nil {
+			t.Fatal(err)
+		}
+
+		reader := player.(interface {
+			GetChannelPan(index.Channel) (itPanning.Panning, error)
+		})
+		if pan, err := reader.GetChannelPan(0); err != nil || pan != test.want {
+			t.Errorf("instrument %02x sample %02x: pan %d (%v), want %d",
+				test.instrument,
+				test.sample,
+				pan,
+				err,
+				test.want)
 		}
 	}
 }

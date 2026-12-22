@@ -16,6 +16,7 @@ import (
 	"github.com/gotracker/playback/format/it/channel"
 	"github.com/gotracker/playback/format/it/layout"
 	itPanning "github.com/gotracker/playback/format/it/panning"
+	itPeriod "github.com/gotracker/playback/format/it/period"
 	"github.com/gotracker/playback/format/it/settings"
 	itSystem "github.com/gotracker/playback/format/it/system"
 	itVolume "github.com/gotracker/playback/format/it/volume"
@@ -94,11 +95,20 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 
 func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *channel.MacroTable, extensions ...common.OpenMPTProperties) (song.Data, error) {
 	linearSlides := common.ResolveLinearSlides(f.Head.Flags.IsLinearSlides(), features)
+	version := savedVersion(f)
 	if linearSlides {
+		legacy := version != 0 && version < 0x01240000
+		if f.Head.TrackerVersion>>12 == 1 {
+			legacy = common.SchismDate(f.Head.TrackerVersion, binary.LittleEndian.Uint32(f.Head.Reserved3C[:])) < 20150129
+		}
+
+		if legacy {
+			return convertItFileToTypedSong[period.Amiga](f, features, true, macros, extensions...)
+		}
+
 		return convertItFileToTypedSong[period.Linear](f, features, linearSlides, macros, extensions...)
 	}
 
-	version := savedVersion(f)
 	legacy := version != 0 && version < 0x01300036 && version != 0x01300000
 	if f.Head.TrackerVersion>>12 == 1 {
 		legacy = common.SchismDate(f.Head.TrackerVersion, binary.LittleEndian.Uint32(f.Head.Reserved3C[:])) < 20210502
@@ -123,6 +133,13 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	vol0Enabled := f.Head.Flags.IsVol0Optimizations()
 
 	ms := settings.GetMachineSettings[TPeriod]()
+	if linearFrequencySlides {
+		if converter, ok := any(itPeriod.LegacyLinearConverter{}).(period.PeriodConverter[TPeriod]); ok {
+			legacy := *ms
+			legacy.PeriodConverter = converter
+			ms = &legacy
+		}
+	}
 
 	songData := &layout.Song[TPeriod]{
 		BaseSong: common.BaseSong[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
@@ -190,6 +207,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		linearFrequencySlides: linearFrequencySlides,
 		extendedFilterRange:   (f.Head.Flags & openMPTFlagExtendedFilterRange) != 0,
 		useHighPassFilter:     false,
+		bypassOpenCutoff:      version != 0 && version < 0x01200035,
 	}
 
 	var props common.OpenMPTProperties
@@ -337,6 +355,16 @@ func savedVersion(f *itfile.File) uint32 {
 }
 
 func openMPTVersion(head itfile.ModuleHeader) uint32 {
+	if head.TrackerVersion == 0x0217 && head.TrackerCompatVersion == 0x0200 && head.Reserved3C == [4]byte{} {
+		for _, pan := range head.ChannelPan {
+			if pan == 0xff {
+				return 0x01160000
+			}
+		}
+
+		return 0x01170000
+	}
+
 	if head.TrackerVersion&0xf000 != 0x5000 {
 		return 0
 	}

@@ -57,6 +57,89 @@ func TestITHertzPitch(t *testing.T) {
 	}
 }
 
+func TestLegacyLinearPitch(t *testing.T) {
+	converter := LegacyLinearConverter{}
+	for _, test := range []struct {
+		key  note.Normal
+		want period.Amiga
+	}{
+		{0, 54784},
+		{48, 3424},
+		{53, 2560},
+		{60, 1712},
+		{67, 1140},
+		{77, 640},
+		{91, 285},
+		{95, 226},
+		{119, 56},
+	} {
+		pitch := converter.GetPeriod(test.key)
+		if pitch != test.want {
+			t.Fatalf("note %d: period %d, want %d",
+				test.key,
+				pitch,
+				test.want)
+		}
+
+		for _, rate := range []frequency.Frequency{8363, 44100, 44450} {
+			want := float64(int(rate)*1712*16/int(test.want)) / 16 / 48000
+			if got := converter.GetSamplerAdd(pitch, rate, 48000); got != want {
+				t.Errorf("note %d C5Speed %v: step %g, want %g",
+					test.key,
+					rate,
+					got,
+					want)
+			}
+		}
+	}
+
+	if converter.GetSamplerAdd(0, 44100, 44100) != 0 || converter.GetSamplerAdd(1712, 0, 8363) != 1 {
+		t.Fatal("unexpected silent or default-rate step")
+	}
+}
+
+func TestLegacyLinearSlides(t *testing.T) {
+	converter := LegacyLinearConverter{}
+	for _, test := range []struct {
+		start period.Amiga
+		delta period.Delta
+		up    period.Amiga
+		down  period.Amiga
+	}{
+		{0, 4, 0, 0},
+		{1712, 0, 1712, 1712},
+		{285, 1, 284, 286},
+		{1712, 4, 1706, 1718},
+		{1712, 64, 1616, 1814},
+		{1712, 67, 1616, 1814},
+		{1712, 768, 856, 3424},
+		{1, 1, 1, 2},
+		{65535, 768, 32768, 65535},
+	} {
+		up, _ := converter.PortaUp(test.start, test.delta)
+		down, _ := converter.PortaDown(test.start, test.delta)
+		bent, _ := converter.AddDelta(test.start, -test.delta)
+		if up != test.up || down != test.down || bent != down {
+			t.Errorf("period %d delta %d: up %d down %d bend %d, want %d/%d",
+				test.start,
+				test.delta,
+				up,
+				down,
+				bent,
+				test.up,
+				test.down)
+		}
+	}
+
+	for _, target := range []period.Amiga{1616, 1712, 1814} {
+		if got, _ := converter.PortaToNote(1712, 768, target); got != target {
+			t.Errorf("portamento overshot %d: got %d",
+				target,
+				got)
+		}
+	}
+}
+
 func TestLegacyAmigaPitch(t *testing.T) {
 	for _, test := range []struct {
 		key  note.Normal

@@ -21,7 +21,6 @@ import (
 	oscillatorImpl "github.com/gotracker/playback/oscillator"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/feature"
-	"github.com/gotracker/playback/util"
 	"github.com/gotracker/playback/voice/autovibrato"
 	"github.com/gotracker/playback/voice/envelope"
 	"github.com/gotracker/playback/voice/fadeout"
@@ -41,6 +40,7 @@ type convertITInstrumentSettings struct {
 	linearFrequencySlides bool
 	extendedFilterRange   bool
 	useHighPassFilter     bool
+	bypassOpenCutoff      bool
 }
 
 func convertITInstrumentOldToInstrument[TPeriod period.Period](inst *itfile.IMPIInstrumentOld, pc period.PeriodConverter[TPeriod], sampData []itfile.FullSample, convSettings convertITInstrumentSettings, features []feature.Feature) (map[int]*convInst[TPeriod], error) {
@@ -127,6 +127,7 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 			Resonance:           inst.InitialFilterResonance,
 			ExtendedFilterRange: convSettings.extendedFilterRange,
 			Highpass:            convSettings.useHighPassFilter,
+			BypassOpenCutoff:    convSettings.bypassOpenCutoff,
 		}
 	}
 
@@ -219,7 +220,12 @@ func convertITInstrumentToInstrument[TPeriod period.Period](inst *itfile.IMPIIns
 
 		mixVol := volume.Volume(min(inst.GlobalVolume, 128).Value())
 		if !inst.DefaultPan.IsDisabled() {
-			ii.Static.Panning = optional.NewValue(util.Lerp(float64(inst.DefaultPan.Value()), 0, itPanning.MaxPanning))
+			pan := uint8(inst.DefaultPan)
+			if pan > 64 {
+				pan = 32
+			}
+
+			ii.Static.Panning.Set(itPanning.FromPan64(pan))
 		}
 
 		ci.Inst = &ii

@@ -38,6 +38,7 @@ type ITResonantFilterParams struct {
 	Resonance           uint8
 	ExtendedFilterRange bool
 	Highpass            bool
+	BypassOpenCutoff    bool
 }
 
 // NewITResonantFilter creates a new resonant filter with the provided cutoff and resonance values
@@ -61,6 +62,11 @@ func (f *ResonantFilter) SetHighpass(highpass bool) {
 func (f *ResonantFilter) Suspend() {
 	f.enabled = false
 	f.suspended = true
+}
+
+func (f *ResonantFilter) IsCutoffOpen() bool {
+	cutoff, set := f.cutoff.Get()
+	return !set || cutoff == 127
 }
 
 func (f *ResonantFilter) ApplyControls(params ITResonantFilterParams) {
