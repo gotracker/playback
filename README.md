@@ -93,8 +93,13 @@ OpenMPT MIDI Input Output slots (`VstP` / `MMID`) support saved initialization d
 ### Transport and routing
 
 `UserSettings.SlotHost` may supply approved processors per one-based slot,
-including MIDI-only routes through `plugin.OpenMIDIRoute`. An explicit
-`InstrumentRoutes` entry replaces that instrument's samples with MIDI notes.
+including MIDI-only routes through `plugin.OpenMIDIRoute`. A MIDI-only slot
+processes events and passes incoming audio unchanged to the next slot or
+output. This applies to channel sends and master inserts in both stereo and
+premix playback. Unlike [OpenMPT's MIDI Input Output plugin](https://github.com/OpenMPT/openmpt/blob/76762f7a777b91d7fccdc9cf8cba0a96ae1bef17/mptrack/plugins/MidiInOut.cpp#L359),
+Playback preserves the dry mix even when that plugin is a master insert.
+An explicit `InstrumentRoutes` entry still replaces that instrument's samples
+with MIDI notes.
 `plugin.SavedMIDIConfig` reads a saved MMID configuration without opening a
 device. No approved host is required for internal MIDI output.
 

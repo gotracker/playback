@@ -512,8 +512,8 @@ func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequen
 			path.context.ExternalBPM = rack.timeline.external
 			path.context.TickFrames = rack.tickFrames
 			path.outputDelay.resize(slot.returnDelay)
-			if buffer := path.mix(output, samples, rate, slot.mix, destination); buffer != nil {
-				if slot.mix.Mode == 4 && slot.mix.Flags&2 == 0 {
+			if buffer, subtractMiddle := path.mix(output, samples, rate, slot.mix, destination); buffer != nil {
+				if subtractMiddle {
 					for frame, sample := range flattenEchoInput(samples, stems) {
 						pair := sample.AsStereo().StaticMatrix
 						middle := pair[0] + pair[1]
@@ -540,33 +540,26 @@ func (path *echoPath) alignDry(rate int) {
 	path.dryDelay.apply(path.bus.Frames, min(max(source.LatencyFrames(), 0), rate*10))
 }
 
-func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequency.Frequency, slot filter.SlotMix, destination *echoPath) mixing.MixBuffer {
+func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequency.Frequency, slot filter.SlotMix, destination *echoPath) (mixing.MixBuffer, bool) {
 	sending := path.active
 	path.begin(samples, rate, path.separation, output)
+	mixAudio := path.plate == nil && slot.Flags&2 == 0
 	if path.plate != nil {
 		path.plate.ProcessSend(path.bus.Frames, sending)
-	} else if path.processor != nil && slot.Flags&2 == 0 {
+	} else if path.processor != nil && mixAudio {
 		if cap(path.processed) < samples {
 			path.processed = make([]mixing.StereoFrame, samples)
 		}
 
 		path.processed = path.processed[:samples]
 		path.processor.Process(path.bus.Frames, path.processed, path.context)
+		path.alignDry(int(rate))
 		if hosted, ok := path.processor.(interface {
 			Bypassed() bool
 			HasOutput() bool
 		}); ok {
-			if hosted.Bypassed() {
-				slot.Flags |= 2
-			} else if !hosted.HasOutput() {
-				path.active = false
-				return nil
-			}
+			mixAudio = !hosted.Bypassed() && hosted.HasOutput()
 		}
-	}
-
-	if slot.Flags&2 == 0 && path.processor != nil {
-		path.alignDry(int(rate))
 	}
 
 	var buffer mixing.MixBuffer
@@ -574,9 +567,10 @@ func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequenc
 		buffer = make(mixing.MixBuffer, samples)
 	}
 
+	subtractMiddle := mixAudio && slot.Mode == 4
 	for frame, pair := range path.bus.Frames {
 		result := pair
-		if path.plate == nil && slot.Flags&2 == 0 {
+		if mixAudio {
 			if path.processor != nil {
 				result = mixEchoFrame(slot, pair, path.processed[frame])
 			} else {
@@ -584,7 +578,7 @@ func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequenc
 				result = mixEchoFrame(slot, pair, mixing.StereoFrame{wet.StaticMatrix[0], wet.StaticMatrix[1]})
 			}
 
-			if slot.Mode == 4 {
+			if subtractMiddle {
 				var prior mixing.StereoFrame
 				if destination != nil {
 					prior = destination.bus.Frames[frame]
@@ -614,7 +608,7 @@ func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequenc
 	}
 
 	path.active = false
-	return buffer
+	return buffer, subtractMiddle
 }
 
 func mixEchoFrame(slot filter.SlotMix, input, effect mixing.StereoFrame) mixing.StereoFrame {

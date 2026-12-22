@@ -30,6 +30,102 @@ func (host *impulseHost) Process(input, output []mixing.StereoFrame, ctx plugin.
 	}
 }
 
+type midiInsertHost struct {
+	messages [][3]byte
+}
+
+func (host *midiInsertHost) ResolveMIDI(plugin.MIDIConfig) (func() (plugin.MIDIEndpoint, error), bool) {
+	return func() (plugin.MIDIEndpoint, error) { return host, nil }, true
+}
+
+func (host *midiInsertHost) ProcessMIDI(events []plugin.MIDIEvent, frames, rate int, send func(plugin.MIDIEvent)) error {
+	for _, event := range events {
+		host.messages = append(host.messages, event.Short)
+	}
+
+	return nil
+}
+
+func (*midiInsertHost) Close() error { return nil }
+
+func TestMIDIInsertAudio(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		mix  filter.SlotMix
+		want mixing.StereoFrame
+	}{
+		{"master", filter.SlotMix{Flags: 1}, mixing.StereoFrame{0.25, 0.125}},
+		{"send", filter.SlotMix{Mode: 4}, mixing.StereoFrame{0.375, -0.125}},
+		{"chain", filter.SlotMix{Output: 0x81}, mixing.StereoFrame{0.5, -0.375}},
+	} {
+		for _, mode := range []string{"stereo", "premix"} {
+			t.Run(test.name+"/"+mode, func(t *testing.T) {
+				host := &midiInsertHost{}
+				insert := &echoSlot{processor: plugin.OpenMIDIRoute(host, nil), mix: test.mix}
+				rack := echoSlots{slots: []*echoSlot{nil, insert}}
+				if test.mix.Output != 0 {
+					gain := &echoSlot{processor: &impulseHost{frame: 1}, mix: filter.SlotMix{Gain: 20}}
+					rack.slots = append(rack.slots, gain)
+				}
+
+				parallel := &echoSlot{processor: &impulseHost{delay: 2, frame: 3}}
+				rack.slots = append(rack.slots, parallel)
+				message := [3]byte{0x90, 60, 64}
+				insert.SendMIDI(message)
+
+				const samples = 3
+				var mixer mixing.StereoMixer
+				mixer.Begin(samples, 1)
+				output := &mixer
+				if mode == "premix" {
+					output = nil
+				}
+
+				if test.mix.Flags&1 == 0 {
+					path := insert.path(mixing.SourceRoute{})
+					path.begin(samples, 48000, 1, output)
+					path.bus.Frames[0] = mixing.StereoFrame{0.125, -0.25}
+				}
+
+				if output != nil {
+					mixer.Frames[0] = mixing.StereoFrame{0.25, 0.125}
+					rack.mix(output, samples, 48000, nil)
+				} else {
+					stems := mixing.ChannelData{{
+						Data:       mixing.MixBuffer{{Channels: 2, StaticMatrix: volume.StaticMatrix{0.25, 0.125}}},
+						PanMatrix:  volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}},
+						Volume:     1,
+						SamplesLen: samples,
+					}}
+					mixed := flattenEchoInput(samples, rack.mix(nil, samples, 48000, stems))
+					for index, frame := range mixed {
+						mixer.Frames[index] = mixing.StereoFrame{frame.Get(0), frame.Get(1)}
+					}
+				}
+
+				if len(host.messages) != 1 || host.messages[0] != message {
+					t.Fatalf("expected one MIDI note, got %x",
+						host.messages)
+				}
+
+				for index, frame := range mixer.Frames {
+					var want mixing.StereoFrame
+					if index == 2 {
+						want = test.want
+					}
+
+					if frame != want {
+						t.Fatalf("frame %d: got %v, want %v",
+							index,
+							frame,
+							want)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestHostedParallelDelay(t *testing.T) {
 	t.Run("stereo", func(t *testing.T) { testHostedParallelDelay(t, false) })
 	t.Run("premix", func(t *testing.T) { testHostedParallelDelay(t, true) })
