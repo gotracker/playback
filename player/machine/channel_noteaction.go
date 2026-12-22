@@ -161,11 +161,19 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 
 				c.pluginSlot = m.echoes.route(int(ch), override)
 				if c.pluginSlot != 0 && !c.cv.IsMuted() {
+					level, err := m.GetChannelVolume(ch)
+					if err != nil {
+						return err
+					}
+
+					velocity := byte(min(max(level.ToVolume()*128+0.5, 0), 127))
 					midi := m.MIDIMacroValue(ch, 'c')
 					_, mapped := m.songData.GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
 					key := min(byte(mapped), 127)
-					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, 127})
-					c.pluginOff = [3]byte{0x80 | midi, key, 0}
+					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, velocity})
+					if velocity != 0 {
+						c.pluginOff = [3]byte{0x80 | midi, key, 0}
+					}
 				}
 
 				return nil

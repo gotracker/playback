@@ -1188,7 +1188,7 @@ func (host *hostedInstrument) Events(messages [][3]byte) error {
 	for _, event := range messages {
 		switch event[0] & 0xf0 {
 		case 0x90:
-			host.level = 0.5
+			host.level = 0.5 * float32(event[2]) / 127
 		case 0x80:
 			host.level = 0
 		}
@@ -1468,7 +1468,7 @@ func TestITHostedInstrument(t *testing.T) {
 	closer := player.(interface{ Close() error })
 	closer.Close()
 	closer.Close()
-	want := [][3]byte{{0x92, 72, 127}, {0x82, 72, 0}}
+	want := [][3]byte{{0x92, 72, 32}, {0x82, 72, 0}}
 	if !slices.Equal(host.events, want) {
 		t.Fatalf("expected a held remapped note and release: got %x, want %x",
 			host.events,
@@ -1478,6 +1478,75 @@ func TestITHostedInstrument(t *testing.T) {
 	if host.opened != 1 || host.closed != 1 {
 		t.Fatalf("host %+v",
 			host)
+	}
+}
+
+func TestITHostedVelocity(t *testing.T) {
+	for _, override := range []bool{false, true} {
+		data := echoSong(false)
+		saved := &filter.SavedPlugin{Shell: 17}
+		copy(saved.Type[:], "PtsV")
+		data.FilterPlugins = map[int]filter.Info{0: {Saved: saved}}
+		data.Patterns[0][0].(layout.Row[period.Linear])[1] = channel.Data[period.Linear]{}
+
+		host := &hostedInstrument{}
+		us := settings.UserSettings{VST2Host: host}
+		if override {
+			us.InstrumentRoutes = map[int]uint32{1: 1}
+		} else {
+			data.Instruments[0].Inst = instrument.Plugin{MIDIChannel: 1}
+			data.Instruments[0].Static.PluginSlot = 1
+		}
+
+		const withVolume = itfile.ChannelDataFlagNote | itfile.ChannelDataFlagVolPan
+		for row, cell := range []channel.Data[period.Linear]{
+			{What: withVolume | itfile.ChannelDataFlagInstrument, Instrument: 1, Note: 61, VolPan: 32},
+			{What: itfile.ChannelDataFlagNote, Note: 62},
+			{What: withVolume, Note: 63, VolPan: 64},
+			{What: withVolume, Note: 64, VolPan: 0},
+			{What: itfile.ChannelDataFlagNote, Note: 255},
+		} {
+			data.Patterns[0][row+1].(layout.Row[period.Linear])[0] = cell
+		}
+
+		player, err := machine.NewMachine(data, us)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		defer player.(interface{ Close() error }).Close()
+		out := pullOutput(8000)
+		for row := range 6 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if row >= 4 && out.Stereo.Frames[0][0] != 0 {
+				t.Errorf("override %t: row %d should be silent, got %v",
+					override,
+					row,
+					out.Stereo.Frames[0])
+			}
+		}
+
+		want := [][3]byte{
+			{0x90, 60, 32},
+			{0x80, 60, 0},
+			{0x90, 61, 64},
+			{0x80, 61, 0},
+			{0x90, 62, 64},
+			{0x80, 62, 0},
+			{0x90, 63, 127},
+			{0x80, 63, 0},
+			{0x90, 64, 0},
+		}
+
+		if !slices.Equal(host.events, want) {
+			t.Errorf("override %t: got %v, want %v",
+				override,
+				host.events,
+				want)
+		}
 	}
 }
 
