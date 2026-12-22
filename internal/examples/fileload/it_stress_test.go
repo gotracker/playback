@@ -1001,6 +1001,50 @@ func TestITNoteTiming(t *testing.T) {
 	}
 }
 
+func TestITStreamDecoderFailure(t *testing.T) {
+	failure := errors.New("second page failed")
+	stream, err := pcm.NewStream(257, 2, pcm.StreamConfig{PageFrames: 128}, func(ctx context.Context, first int, dst []volume.Matrix) error {
+		if first != 0 {
+			return failure
+		}
+
+		for index := range dst {
+			dst[index].Channels = 2
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	if err := stream.Prime(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	data := (itWorkload{channels: 1, speed: 4, noteRows: 1}).song()
+	for _, inst := range data.Instruments {
+		inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning]).Sample = stream
+	}
+
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := stream.Prime(t.Context(), 128); !errors.Is(err, failure) {
+		t.Fatalf("second page: %v",
+			err)
+	}
+
+	if err := player.Tick(pullOutput(8000)); !errors.Is(err, failure) || stream.Underruns() != 0 {
+		t.Fatalf("tick: %v, misses: %d",
+			err,
+			stream.Underruns())
+	}
+}
+
 func TestITStreamTelemetry(t *testing.T) {
 	testITStreamTelemetry(t, settings.VoiceBudget{})
 }

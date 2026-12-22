@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -145,6 +146,52 @@ func TestStreamReadAheadAfterEviction(t *testing.T) {
 		t.Fatalf("read-ahead after eviction: %v, %v",
 			frame,
 			err)
+	}
+}
+
+func BenchmarkStreamRequests(b *testing.B) {
+	for _, pages := range []int{4, 256} {
+		b.Run(strconv.Itoa(pages), func(b *testing.B) {
+			stream := Stream{requests: make(chan pageRequest, pages), pending: newPendingPages(pages)}
+			for first := range pages {
+				stream.request(first)
+			}
+
+			next := pages
+			b.ReportAllocs()
+			for b.Loop() {
+				stream.finishRequest(<-stream.requests)
+				stream.request(next)
+				next++
+			}
+		})
+	}
+}
+
+func TestStreamRequestWrap(t *testing.T) {
+	stream := Stream{requests: make(chan pageRequest, 3), pending: newPendingPages(3)}
+	stream.request(0)
+	stream.request(1)
+	for first := range 12 {
+		active := <-stream.requests
+		if active.first != first {
+			t.Fatalf("request %d, want %d",
+				active.first,
+				first)
+		}
+
+		stream.request(first + 2)
+		for offset := range 3 {
+			stream.request(first + offset)
+		}
+
+		if len(stream.requests) != 2 {
+			t.Fatalf("duplicate at %d: %d queued",
+				first,
+				len(stream.requests))
+		}
+
+		stream.finishRequest(active)
 	}
 }
 

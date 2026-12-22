@@ -62,7 +62,9 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderFixed(pos sampling.Pos,
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos, step sampling.Increment, lanes ...[]volume.Volume) sampling.Pos {
-	if mode := s.settings.Resampler.Mode(); s.paula != nil || mode == sampling.Nearest || mode >= sampling.SINC8LP {
+	mode := s.settings.Resampler.Mode()
+	view, available := pcm.ViewInterleaved(s.settings.Sample, len(lanes))
+	if !available || s.paula != nil || mode >= sampling.SINC8LP {
 		for frame := range lanes[0] {
 			sample := s.GetSample(pos.WithIncrement(step))
 			for channel, dst := range lanes {
@@ -75,18 +77,25 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos,
 		return pos
 	}
 
-	view, _ := pcm.ViewInterleaved(s.settings.Sample, len(lanes))
 	active := s.activeLoop()
 
 	length := s.settings.Sample.Length()
-	if pos.WithIncrement(step).UseNearest() {
+	unity := pos.WithIncrement(step).UseNearest()
+	if unity || mode == sampling.Nearest {
 		for idx := range lanes[0] {
-			frame := loop.Tap(active, pos.Pos, int(pos.Phase()>>31), length)
-			for channel, dst := range lanes {
-				if active == nil && (pos.Pos < 0 || pos.Pos >= length) {
+			if active == nil && (pos.Pos < 0 || pos.Pos >= length) {
+				for _, dst := range lanes {
 					dst[idx] = 0
-				} else {
-					dst[idx] = s.unkeyed.mixVol.ApplySingle(view.At(frame*len(lanes) + channel))
+				}
+			} else {
+				delta := 0
+				if unity {
+					delta = int(pos.Phase() >> 31)
+				}
+
+				base := loop.Tap(active, pos.Pos, delta, length) * len(lanes)
+				for channel, dst := range lanes {
+					dst[idx] = s.unkeyed.mixVol.ApplySingle(view.At(base + channel))
 				}
 			}
 

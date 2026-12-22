@@ -104,14 +104,29 @@ func ConvertTo(from Sample, format SampleDataFormat) (Sample, error) {
 	return NewSample(data, length, channels, format), nil
 }
 
+func DecodeBase64(channels int, format SampleDataFormat, data string) (Sample, error) {
+	if channels < 1 || channels > len(volume.StaticMatrix{}) || format > SampleDataFormat64BitBEFloat {
+		return nil, errors.New("invalid PCM channel count or format")
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return nil, err
+	}
+
+	stride := getSampleBytes(format) * channels
+	if len(raw)%stride != 0 {
+		return nil, errors.New("incomplete PCM frame")
+	}
+
+	return NewSample(raw, len(raw)/stride, channels, format), nil
+}
+
 func NewSampleFromBase64(channels int, format SampleDataFormat, data string) Sample {
-	d, err := base64.StdEncoding.DecodeString(data)
+	sample, err := DecodeBase64(channels, format, data)
 	if err != nil {
 		panic(err)
 	}
 
-	sb := getSampleBytes(format)
-	length := len(d) / (sb * channels)
-
-	return NewSample(d, length, channels, format)
+	return sample
 }

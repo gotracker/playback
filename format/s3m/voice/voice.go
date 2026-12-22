@@ -24,15 +24,16 @@ import (
 type fmVoice = component.OPL2[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
 
 type s3mVoice struct {
-	inst        *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
-	opl2Chip    *opl2.Chip
-	opl2Slots   *component.OPL2Slots
-	opl2Rhythm  *component.OPL2Rhythm
-	opl3Slots   *component.OPL3Slots
-	opl2Channel index.OPLChannel
-	pc          period.PeriodConverter[period.Amiga]
-	sampleRate  frequency.Frequency
-	swap        *modSampleSwap
+	inst          *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
+	opl2Chip      *opl2.Chip
+	opl2Slots     *component.OPL2Slots
+	opl2Rhythm    *component.OPL2Rhythm
+	opl3Slots     *component.OPL3Slots
+	opl2Channel   index.OPLChannel
+	pc            period.PeriodConverter[period.Amiga]
+	sampleRate    frequency.Frequency
+	swap          *modSampleSwap
+	retiredMisses uint64
 
 	component.KeyModulator
 
@@ -216,6 +217,7 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 	}
 
 	v.inst = inst
+	v.retiredMisses = 0
 
 	switch d := inst.GetData().(type) {
 	case *instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]:
@@ -429,6 +431,7 @@ func (v *s3mVoice) RowEnd() error {
 func (v *s3mVoice) Clone(bool) voice.Voice {
 	vv := s3mVoice{
 		pc:                 v.pc,
+		swap:               v.swap.clone(),
 		sampleRate:         v.sampleRate,
 		cubicInterpolation: v.cubicInterpolation,
 		resampler:          v.resampler,

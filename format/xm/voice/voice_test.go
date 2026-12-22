@@ -1,6 +1,9 @@
 package voice
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"testing"
 
 	xmPanning "github.com/gotracker/playback/format/xm/panning"
@@ -72,6 +75,36 @@ func TestXMVoiceSetupAndSample(t *testing.T) {
 	}
 	if fv := v.GetFinalVolume(); fv <= 0 {
 		t.Fatalf("expected final volume > 0, got %v", fv)
+	}
+}
+
+func TestXMStreamDecoderFailure(t *testing.T) {
+	stream, err := pcm.NewPCMStream(bytes.NewReader(nil), 4, 2, pcm.SampleDataFormat16BitLESigned, pcm.StreamConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	if err := stream.Prime(t.Context(), 0); !errors.Is(err, io.EOF) {
+		t.Fatalf("missing source: %v",
+			err)
+	}
+
+	inst := makeXMInstrument()
+	inst.Inst.(*instrument.PCM[xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]).Sample = stream
+	current := makeXMVoice()
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	if frame := current.GetSample(sampling.Pos{}); frame != (volume.Matrix{Channels: 2}) {
+		t.Fatalf("failed sample: %v",
+			frame)
+	}
+
+	if err := current.SetPos(sampling.Pos{Pos: 1}); !errors.Is(err, io.EOF) {
+		t.Fatalf("cursor commit: %v",
+			err)
 	}
 }
 

@@ -9,15 +9,6 @@ import (
 	"github.com/gotracker/playback/voice/component"
 )
 
-type voicerPos interface {
-	GetPos() sampling.Pos
-	SetPos(pos sampling.Pos)
-}
-
-type voicerSampler interface {
-	GetSample(pos sampling.Pos) volume.Matrix
-}
-
 func (v *xmVoice[TPeriod]) InstrumentNumber() int { return v.inst.InstrumentNumber() }
 
 func (v *xmVoice[TPeriod]) SampleEnd() int { return component.SampleEnd(v.voicer) }
@@ -25,48 +16,33 @@ func (v *xmVoice[TPeriod]) SampleEnd() int { return component.SampleEnd(v.voicer
 func (v *xmVoice[TPeriod]) InterpolationCost() int { return component.InterpolationCost(v.voicer) }
 
 func (v *xmVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
-	if _, ok := v.voicer.(voicerPos); !ok {
-		return 0, nil
-	}
-
-	return v.voicer.GetNumChannels(), v.voiceFilter
+	return component.VirtualSample(v.voicer, v.voiceFilter)
 }
 
 func (v *xmVoice[TPeriod]) CanRenderParallel() bool {
-	source, ok := v.voicer.(mixing.BlockSource)
-	return ok && source.BlockChannels() > 0
+	return component.CanRenderParallel(v.voicer)
 }
 
 func (v *xmVoice[TPeriod]) CanSkipSamples() bool {
-	source, ok := v.voicer.(interface{ CanSkipSamples() bool })
-	return ok && source.CanSkipSamples()
+	return component.CanSkipSamples(v.voicer)
 }
 
 func (v *xmVoice[TPeriod]) Underruns() uint64 {
-	if source, ok := v.voicer.(interface{ Underruns() uint64 }); ok {
-		return source.Underruns()
-	}
-
-	return 0
+	return component.Underruns(v.voicer)
 }
 
 func (v *xmVoice[TPeriod]) GetPos() (sampling.Pos, error) {
-	if vp, ok := v.voicer.(voicerPos); ok {
-		return vp.GetPos(), nil
-	}
-	return sampling.Pos{}, nil
+	pos, _ := component.SamplePosition(v.voicer)
+	return pos, nil
 }
 
 func (v *xmVoice[TPeriod]) SetPos(pos sampling.Pos) error {
-	if vp, ok := v.voicer.(voicerPos); ok {
-		vp.SetPos(pos)
-	}
-	return nil
+	return component.SetSamplePosition(v.voicer, pos)
 }
 
 func (v *xmVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
 	var dry volume.Matrix
-	if sampler, ok := v.voicer.(voicerSampler); ok {
+	if sampler, ok := v.voicer.(sampling.SampleStream); ok {
 		dry = sampler.GetSample(pos)
 		if dry.Channels == 0 {
 			dry.Channels = v.voicer.GetNumChannels()
@@ -78,6 +54,7 @@ func (v *xmVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
 	if v.voiceFilter != nil {
 		wet = v.voiceFilter.Filter(wet)
 	}
+
 	return wet
 }
 

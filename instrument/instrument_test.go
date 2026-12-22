@@ -9,6 +9,8 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/feature"
+	"github.com/gotracker/playback/voice/pcm"
 )
 
 type stubPeriod struct{}
@@ -35,6 +37,88 @@ func (id stubID) String() string                { return "id" }
 type stubData struct{ l sampling.Pos }
 
 func (s stubData) GetLength() sampling.Pos { return s.l }
+
+func TestPlanarNative(t *testing.T) {
+	features := []feature.Feature{
+		feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormat8BitSigned},
+		feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormatNative},
+		feature.PreConvertSamples{Enabled: false, DesiredFormat: pcm.SampleDataFormat8BitUnsigned},
+	}
+
+	const frames = 17
+	data := make([]byte, frames*4+7)
+	for index := range data {
+		data[index] = byte(index*43 + index/3)
+	}
+
+	if _, err := NewPlanarSample(data, frames, 2, 1, pcm.SampleDataFormat16BitLESigned, features); err == nil {
+		t.Fatal("mismatched sample width accepted")
+	}
+
+	if empty, err := NewPlanarSample(nil, 0, 2, 1, pcm.SampleDataFormat8BitSigned, features); err != nil || empty.Length() != 0 {
+		t.Fatalf("empty native sample: %v",
+			err)
+	}
+
+	for format := pcm.SampleDataFormat8BitUnsigned; format <= pcm.SampleDataFormat16BitBESigned; format++ {
+		width := 1
+		if format >= pcm.SampleDataFormat16BitLEUnsigned {
+			width = 2
+		}
+
+		raw, err := NewPlanarSample(data, frames, 2, width, format, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want, err := pcm.DecodeNative(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := NewPlanarSample(data, frames, 2, width, format, features)
+		if err != nil || got.Channels() != 2 || got.Length() != frames || got.Format() != want.Format() || got.Base64() != want.Base64() {
+			t.Fatalf("format %d: decoded stereo differs from interleaved reference: %v",
+				format,
+				err)
+		}
+
+		if _, ok := pcm.ViewInterleaved(got, 2); !ok {
+			t.Fatal("native stereo is not packed")
+		}
+
+		if _, err := NewPlanarSample(data[:frames*width*2-1], frames, 2, width, format, features); err == nil {
+			t.Fatal("short right channel accepted")
+		}
+	}
+}
+
+func BenchmarkPlanarNative(b *testing.B) {
+	const frames = 4096
+	data := make([]byte, 4*frames)
+	for index := range data {
+		data[index] = byte(37*index + index/5)
+	}
+
+	features := []feature.Feature{feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormatNative}}
+	for _, layout := range []struct {
+		name   string
+		width  int
+		format pcm.SampleDataFormat
+	}{
+		{"U8", 1, pcm.SampleDataFormat8BitUnsigned},
+		{"S16LE", 2, pcm.SampleDataFormat16BitLESigned},
+	} {
+		b.Run(layout.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := NewPlanarSample(data, frames, 2, layout.width, layout.format, features); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 func TestInstrumentFinetuneOverridesStatic(t *testing.T) {
 	inst := Instrument[stubPeriod, stubVol, stubVol, stubPan]{

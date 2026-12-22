@@ -1,6 +1,9 @@
 package sampling
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 type Increment int64
 
@@ -114,6 +117,33 @@ func (p Pos) InterpolationPosition() (int, float32) {
 // Add increments the internal position values by the specified amount
 func (p *Pos) Add(amt float32) {
 	p.Advance(NewIncrement(float64(amt)))
+}
+
+func (p Pos) EndFrame(end int, step Increment, frames int) int {
+	if step <= 0 || frames <= 0 || p.Pos < 0 || p.Pos >= end {
+		return 0
+	}
+
+	whole, phase := uint64(end-1-p.Pos), ^p.Phase()
+	if p.reverse {
+		whole, phase = uint64(p.Pos), p.Phase()
+	}
+
+	high, low := whole>>32, whole<<32|uint64(phase)
+	var last uint64
+	if high == 0 {
+		last = low / uint64(step)
+	} else if high < uint64(step) {
+		last, _ = bits.Div64(high, low, uint64(step))
+	} else {
+		return 0
+	}
+
+	if last >= uint64(frames) {
+		return 0
+	}
+
+	return int(last) + 1
 }
 
 func (p Pos) ForwardSpan(step Increment, frames int) (Pos, bool) {

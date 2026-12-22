@@ -203,6 +203,49 @@ func TestVoiceTickErrors(t *testing.T) {
 	}
 }
 
+func TestLongSampleEnd(t *testing.T) {
+	length := int64(1)<<32 + 5
+	if int64(int(length)) != length {
+		t.Skip("requires a 64-bit sample index")
+	}
+
+	source := &stubRenderSampler{end: int(length)}
+	for _, reverse := range []bool{false, true} {
+		var pos sampling.Pos
+		if reverse {
+			pos.Pos = source.end - 1
+			pos.SetReverse(true)
+		}
+
+		if got := SampleEndFrame(source, pos, sampling.NewIncrement(1), 64); got != 0 {
+			t.Fatalf("reverse %t: premature end at %d",
+				reverse,
+				got)
+		}
+
+		if got := SampleEndFrame(source, pos, 1, 64); got != 0 {
+			t.Fatalf("reverse %t: overflowing quotient ended at %d",
+				reverse,
+				got)
+		}
+
+		if got := SampleEndFrame(source, pos, sampling.NewIncrement(1<<30), 64); got != 5 {
+			t.Fatalf("reverse %t: large-step end at %d, want 5",
+				reverse,
+				got)
+		}
+
+		source.cut = 3
+		if got := SampleEndFrame(source, pos, sampling.NewIncrement(1<<30), 64); got != 3 {
+			t.Fatalf("reverse %t: early cut at %d, want 3",
+				reverse,
+				got)
+		}
+
+		source.cut = 0
+	}
+}
+
 func TestReverseSampleEnd(t *testing.T) {
 	position := sampling.Pos{Pos: 7}
 	position.SetPhase(^uint32(0))

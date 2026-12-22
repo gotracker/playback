@@ -67,19 +67,8 @@ func SampleEndFrame(source any, pos sampling.Pos, step sampling.Increment, frame
 		return cut
 	}
 
-	end := sample.SampleEnd()
-	if end <= 0 || pos.Pos < 0 || pos.Pos >= end || frames <= 0 {
-		return cut
-	}
-
-	lastPhase := uint64(end-1-pos.Pos)<<32 | uint64(^pos.Phase())
-	if pos.IsReverse() {
-		lastPhase = uint64(pos.Pos)<<32 | uint64(pos.Phase())
-	}
-
-	last := lastPhase / uint64(step)
-	if last < uint64(frames) && (cut == 0 || last < uint64(cut)) {
-		return int(last) + 1
+	if frame := pos.EndFrame(sample.SampleEnd(), step, frames); frame != 0 && (cut == 0 || frame < cut) {
+		return frame
 	}
 
 	return cut

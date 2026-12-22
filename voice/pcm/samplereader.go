@@ -16,10 +16,17 @@ type PCMReader[TConverter SampleConverter] struct {
 }
 
 func newPCMReader[TConverter SampleConverter](base baseSampleData, data []byte, order binary.ByteOrder) *PCMReader[TConverter] {
+	end := 0
+	if base.channels > 0 && base.channels <= len(volume.StaticMatrix{}) && base.length > 0 {
+		var converter TConverter
+		stride := base.channels * converter.Size()
+		end = min(base.length, len(data)/stride) * stride
+	}
+
 	return &PCMReader[TConverter]{SampleData: SampleData{
 		baseSampleData: base,
 		byteOrder:      order,
-		data:           data,
+		data:           data[:end:end],
 	}}
 }
 

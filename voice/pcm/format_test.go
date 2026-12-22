@@ -1,6 +1,7 @@
 package pcm
 
 import (
+	"encoding/base64"
 	"math"
 	"testing"
 
@@ -25,6 +26,73 @@ func TestGetSampleBytes(t *testing.T) {
 		if got := getSampleBytes(tt.fmt); got != tt.exp {
 			t.Fatalf("fmt %v => %d, want %d", tt.fmt, got, tt.exp)
 		}
+	}
+}
+
+func TestRawBase64(t *testing.T) {
+	for format := SampleDataFormat8BitUnsigned; format <= SampleDataFormat64BitBEFloat; format++ {
+		for channels := 1; channels <= len(volume.StaticMatrix{}); channels++ {
+			stride := channels * getSampleBytes(format)
+			data := make([]byte, stride*4+1)
+			for index := range data {
+				data[index] = byte(31*index + 9)
+			}
+
+			sample := NewSample(data, 2, channels, format)
+			sample.Seek(1)
+			want := base64.StdEncoding.EncodeToString(data[:2*stride])
+			if sample.Base64() != want || sample.Tell() != 1 {
+				t.Fatalf("format %d channels %d: trailing data or changed cursor",
+					format,
+					channels)
+			}
+
+			truncated := NewSample(data[:3*stride-1], math.MaxInt, channels, format)
+			if truncated.Base64() != want || NewSample(data, 0, channels, format).Base64() != "" {
+				t.Fatalf("format %d channels %d: incorrect complete frame bounds",
+					format,
+					channels)
+			}
+
+			decoded, err := DecodeBase64(channels, format, want)
+			if err != nil || decoded.Format() != format || decoded.Channels() != channels || decoded.Length() != 2 || decoded.Base64() != want {
+				t.Fatalf("format %d channels %d: round trip failed: %v",
+					format,
+					channels,
+					err)
+			}
+
+			if NewSampleFromBase64(channels, format, want).Base64() != want {
+				t.Fatal("legacy constructor changed the payload")
+			}
+		}
+	}
+}
+
+func TestDecodeBase64Bounds(t *testing.T) {
+	for _, test := range []struct {
+		channels int
+		format   SampleDataFormat
+		encoded  string
+	}{
+		{0, SampleDataFormat8BitSigned, ""},
+		{-1, SampleDataFormat8BitSigned, ""},
+		{math.MaxInt, SampleDataFormat64BitLEFloat, ""},
+		{1, SampleDataFormatNative, ""},
+		{2, SampleDataFormat64BitBEFloat + 1, ""},
+		{1, SampleDataFormat8BitSigned, "!"},
+		{2, SampleDataFormat16BitLESigned, "AQI="},
+		{1, SampleDataFormat16BitLESigned, "AQ=="},
+	} {
+		if sample, err := DecodeBase64(test.channels, test.format, test.encoded); sample != nil || err == nil {
+			t.Fatalf("accepted %+v", test)
+		}
+	}
+
+	empty, err := DecodeBase64(2, SampleDataFormat16BitLESigned, "")
+	if err != nil || empty.Length() != 0 || empty.Base64() != "" {
+		t.Fatalf("empty sample: %v",
+			err)
 	}
 }
 

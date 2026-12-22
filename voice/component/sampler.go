@@ -16,6 +16,7 @@ import (
 type Sampler[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 	settings SamplerSettings[TPeriod, TMixingVolume, TVolume]
 	reader   pcm.FrameReader
+	readErr  error
 	misses   uint64
 	paula    *sampling.Paula
 
@@ -56,6 +57,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Setup(settings SamplerSetting
 	}
 
 	s.reader = pcm.NewFrameReader(settings.Sample)
+	s.readErr = nil
 	s.misses = 0
 	s.unkeyed.pos = sampling.Pos{}
 	s.unkeyed.mixVol = settings.MixVolume.ToVolume()
@@ -82,8 +84,15 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) CloneInto(dst *Sampler[TPerio
 		dst.paula = &state
 	}
 
+	dst.readErr = nil
 	dst.misses = 0
 	return dst
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) takeSampleError() error {
+	err := s.readErr
+	s.readErr = nil
+	return err
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Underruns() uint64 { return s.misses }
@@ -138,8 +147,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) CanSkipSamples() bool {
 		return false
 	}
 
-	reader, ok := s.reader.(interface{ CanSkipSamples() bool })
-	return ok && reader.CanSkipSamples()
+	return CanSkipSamples(s.reader)
 }
 
 // SetPos sets the current position of the sampler in the pcm data (and loops)
@@ -359,6 +367,8 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos, lengt
 	if err != nil {
 		if err == pcm.ErrUnderrun {
 			s.misses++
+		} else if s.readErr == nil {
+			s.readErr = err
 		}
 
 		return volume.Matrix{}

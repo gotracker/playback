@@ -877,6 +877,14 @@ func TestITPingPongPlayback(t *testing.T) {
 }
 
 func BenchmarkCubicBlock(b *testing.B) {
+	benchmarkPCMBlock(b, sampling.Cubic)
+}
+
+func BenchmarkNearestBlock(b *testing.B) {
+	benchmarkPCMBlock(b, sampling.Nearest)
+}
+
+func benchmarkPCMBlock(b *testing.B, mode sampling.Mode) {
 	for _, layout := range []struct {
 		name     string
 		channels int
@@ -893,7 +901,8 @@ func BenchmarkCubicBlock(b *testing.B) {
 
 			raw := pcm.NewSample(data, 256, layout.channels, pcm.SampleDataFormat16BitLESigned)
 			current := makePCMSampler(raw, &loop.Normal{Settings: loop.Settings{Begin: 4, End: 252}}, nil)
-			current.settings.CubicInterpolation = true
+			current.settings.Resampler = sampling.NewResampler(mode)
+			current.settings.CubicInterpolation = mode == sampling.Cubic
 			var samples [4][512]volume.Volume
 			lanes := [4][]volume.Volume{samples[0][:], samples[1][:], samples[2][:], samples[3][:]}
 			pos := sampling.Pos{Pos: 4, Frac: 0.5}
@@ -928,8 +937,9 @@ func TestPCMBlocksMatchScalar(t *testing.T) {
 			for _, sample := range []pcm.Sample{raw, native} {
 				for _, mode := range []loop.Mode{loop.ModeDisabled, loop.ModeNormal, loop.ModeLegacy, loop.ModePingPong, loop.ModeITPingPong} {
 					for _, step := range []float32{0, 0.185, 1, 1.123, 19.75} {
-						checkBlockCursor(t, sample, mode, step, false)
-						checkBlockCursor(t, sample, mode, step, true)
+						for _, interpolation := range []sampling.Mode{sampling.Nearest, sampling.Linear, sampling.Cubic} {
+							checkBlockCursor(t, sample, mode, step, interpolation)
+						}
 					}
 				}
 			}
@@ -937,14 +947,15 @@ func TestPCMBlocksMatchScalar(t *testing.T) {
 	}
 }
 
-func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step float32, cubic bool) {
+func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step float32, interpolation sampling.Mode) {
 	t.Helper()
 	whole := loop.NewLoop(mode, loop.Settings{Begin: 2, End: 6})
 	sampler := makePCMSampler(sample, whole, &loop.PingPong{Settings: loop.Settings{Begin: 1, End: 4}})
-	sampler.settings.CubicInterpolation = cubic
+	sampler.settings.Resampler = sampling.NewResampler(interpolation)
+	sampler.settings.CubicInterpolation = interpolation == sampling.Cubic
 	pos := sampling.Pos{Pos: 2, Frac: 0.75}
 	var buf [4][257]volume.Volume
-	for phase, size := range []int{7, 0, 129, 257, 128, 1} {
+	for phase, size := range []int{7, 0, 129, 257, 128, 1, 23, 13} {
 		switch phase {
 		case 1:
 			sampler.Release()
@@ -954,6 +965,19 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 		case 4:
 			sampler.Attack()
 			pos = sampling.Pos{}
+		case 6, 7:
+			if interpolation != sampling.Nearest {
+				continue
+			}
+
+			if phase == 7 {
+				sampler.Fadeout()
+			}
+
+			pos = sampler.GetPos()
+			pos.Pos = 3
+			pos.SetPhase(0xabcdef01)
+			pos.SetReverse(true)
 		}
 
 		if sampler.BlockChannels() != sample.Channels() || sampler.SupportsMono() != (sample.Channels() == 1) {
@@ -979,8 +1003,17 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 			for channel := range sample.Channels() {
 				got, want := buf[channel][idx], frame.Get(channel)
 				if math.Float32bits(float32(got)) != math.Float32bits(float32(want)) {
-					t.Fatalf("format %d mode %d phase %d step %g frame %d channel %d at %v: %v != %v",
-						sample.Format(), mode, phase, step, idx, channel, pos, got, want)
+					t.Fatalf("format %d interpolation %d mode %d phase %d step %g frame %d channel %d at %v: %v != %v",
+						sample.Format(),
+						interpolation,
+						mode,
+						phase,
+						step,
+						idx,
+						channel,
+						pos,
+						got,
+						want)
 				}
 			}
 

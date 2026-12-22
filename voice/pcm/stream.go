@@ -5,8 +5,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"slices"
-	"sync"
 	"sync/atomic"
 
 	"github.com/gotracker/playback/mixing/volume"
@@ -21,8 +19,7 @@ type Stream struct {
 	pageFrames int
 	pages      []streamPage
 	requests   chan pageRequest
-	pendingMu  sync.Mutex
-	pending    []int
+	pending    pendingPages
 	underruns  atomic.Uint64
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
@@ -45,7 +42,7 @@ func NewStream(length, channels int, cfg StreamConfig, decode PageDecoder) (*Str
 		pageFrames:     cfg.PageFrames,
 		pages:          make([]streamPage, cfg.Pages),
 		requests:       make(chan pageRequest, cfg.Pages),
-		pending:        make([]int, 0, cfg.Pages+1),
+		pending:        newPendingPages(cfg.Pages),
 		ctx:            ctx,
 		cancel:         cancel,
 		done:           make(chan struct{}),
@@ -135,15 +132,18 @@ func (s *Stream) run(decode PageDecoder) {
 				next = (next + 1) % len(s.pages)
 			}
 
-			if req.ready != nil {
-				close(req.ready)
-			} else {
-				s.pendingMu.Lock()
-				s.pending = slices.Delete(s.pending, 0, 1)
-				s.pendingMu.Unlock()
-			}
+			s.finishRequest(req)
 		}
 	}
+}
+
+func (s *Stream) finishRequest(req pageRequest) {
+	if req.ready != nil {
+		close(req.ready)
+		return
+	}
+
+	s.pending.pop()
 }
 
 func (s *Stream) pageAt(first int) *streamPage {
@@ -158,20 +158,7 @@ func (s *Stream) pageAt(first int) *streamPage {
 }
 
 func (s *Stream) request(first int) {
-	if !s.pendingMu.TryLock() {
-		return
-	}
-
-	defer s.pendingMu.Unlock()
-	if slices.Contains(s.pending, first) {
-		return
-	}
-
-	select {
-	case s.requests <- pageRequest{first: first}:
-		s.pending = append(s.pending, first)
-	default:
-	}
+	s.pending.tryQueue(s.requests, first)
 }
 
 func (s *Stream) Prime(ctx context.Context, index int) error {

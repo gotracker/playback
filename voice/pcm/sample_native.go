@@ -2,6 +2,7 @@ package pcm
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"math"
 
@@ -62,6 +63,53 @@ func (s *NativeSampleData) frame(idx int) volume.Matrix {
 	return frame
 }
 
+func newPackedSample(length, channels int) *SampleReaderNative {
+	return &SampleReaderNative{NativeSampleData{
+		baseSampleData: baseSampleData{length: length, channels: channels},
+		packed:         make([]volume.Volume, length*channels),
+	}}
+}
+
+func DecodePlanarStereo(data []byte, frames, width int, format SampleDataFormat) (Sample, error) {
+	if format > SampleDataFormat16BitBESigned || width != getSampleBytes(format) || frames < 0 || frames > len(data)/(2*width) {
+		return nil, ErrIndexOutOfRange
+	}
+
+	result := newPackedSample(frames, 2)
+	plane := frames * width
+	left, right := data[:plane], data[plane:2*plane]
+	if width == 1 {
+		var mask byte
+		if format == SampleDataFormat8BitUnsigned {
+			mask = 0x80
+		}
+
+		for index := range frames {
+			result.packed[2*index] = Sample8BitSigned{}.volume(int8(left[index] ^ mask))
+			result.packed[2*index+1] = Sample8BitSigned{}.volume(int8(right[index] ^ mask))
+		}
+
+		return result, nil
+	}
+
+	var order binary.ByteOrder = binary.LittleEndian
+	if format == SampleDataFormat16BitBESigned || format == SampleDataFormat16BitBEUnsigned {
+		order = binary.BigEndian
+	}
+
+	var mask uint16
+	if format == SampleDataFormat16BitLEUnsigned || format == SampleDataFormat16BitBEUnsigned {
+		mask = 0x8000
+	}
+
+	for offset := 0; offset < plane; offset += 2 {
+		result.packed[offset] = Sample16BitSigned{}.volume(int16(order.Uint16(left[offset:]) ^ mask))
+		result.packed[offset+1] = Sample16BitSigned{}.volume(int16(order.Uint16(right[offset:]) ^ mask))
+	}
+
+	return result, nil
+}
+
 func DecodeNative(src Sample) (Sample, error) {
 	if src == nil {
 		return nil, ErrIndexOutOfRange
@@ -72,7 +120,7 @@ func DecodeNative(src Sample) (Sample, error) {
 		return nil, ErrIndexOutOfRange
 	}
 
-	packed := make([]volume.Volume, length*channels)
+	result := newPackedSample(length, channels)
 	reader := NewFrameReader(src)
 	for idx := range length {
 		frame, err := reader.ReadFrame(idx)
@@ -81,13 +129,10 @@ func DecodeNative(src Sample) (Sample, error) {
 		}
 
 		active := min(channels, max(0, frame.Channels))
-		copy(packed[idx*channels:], frame.StaticMatrix[:active])
+		copy(result.packed[idx*channels:], frame.StaticMatrix[:active])
 	}
 
-	return &SampleReaderNative{NativeSampleData{
-		baseSampleData: baseSampleData{length: length, channels: channels},
-		packed:         packed,
-	}}, nil
+	return result, nil
 }
 
 func NewSampleNative(data []volume.Matrix, length int, channels int) Sample {

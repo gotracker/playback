@@ -1030,7 +1030,7 @@ func TestITFilterRampToSilence(t *testing.T) {
 	}
 
 	ref := current.voiceFilter.Clone()
-	dry := current.voicer.(voicerSampler).GetSample(sampling.Pos{})
+	dry := current.voicer.(sampling.SampleStream).GetSample(sampling.Pos{})
 	for frame := range 128 {
 		want := volume.Matrix{Channels: dry.Channels}
 		if frame < 42 {
@@ -1079,7 +1079,7 @@ func TestITFilterAttack(t *testing.T) {
 					ref.UpdateEnv(value)
 				}
 
-				dry := current.voicer.(voicerSampler).GetSample(sampling.Pos{})
+				dry := current.voicer.(sampling.SampleStream).GetSample(sampling.Pos{})
 				want := ref.Filter(dry).Apply(current.GetFinalVolume())
 				if got := current.GetSample(sampling.Pos{}); got != want || got.StaticMatrix[0] == 0 {
 					t.Fatalf("enabled=%t attack=%d tick=%d got %v want %v",
