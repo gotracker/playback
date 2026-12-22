@@ -1,6 +1,7 @@
 package song
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/gotracker/playback/index"
@@ -11,7 +12,7 @@ type stubRow[T Volume] struct{ n int }
 func (s stubRow[T]) Len() int { return s.n }
 func (s stubRow[T]) ForEach(fn func(ch index.Channel, d ChannelData[T]) (bool, error)) error {
 	for i := 0; i < s.n; i++ {
-		if stop, err := fn(index.Channel(i), nil); stop || err != nil {
+		if cont, err := fn(index.Channel(i), nil); !cont || err != nil {
 			return err
 		}
 	}
@@ -29,19 +30,34 @@ func TestGetRowNumChannels(t *testing.T) {
 }
 
 func TestForEachRowChannel(t *testing.T) {
-	r := stubRow[testVol]{n: 2}
-	count := 0
-	err := ForEachRowChannel[testVol](r, func(ch index.Channel, d ChannelData[testVol]) (bool, error) {
-		count++
-		return false, nil
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v",
-			err)
-	}
+	row := stubRow[testVol]{n: 3}
+	for _, test := range []struct {
+		name   string
+		cont   bool
+		err    error
+		visits int
+	}{
+		{"continue", true, nil, 3},
+		{"stop", false, nil, 1},
+		{"error", true, errors.New("row error"), 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			visits := 0
+			err := ForEachRowChannel(row, func(ch index.Channel, data ChannelData[testVol]) (bool, error) {
+				if int(ch) != visits {
+					t.Fatalf("channel %d, want %d", ch, visits)
+				}
 
-	if count != 2 {
-		t.Fatalf("expected to iterate 2 channels, got %d",
-			count)
+				visits++
+				return test.cont, test.err
+			})
+			if visits != test.visits || err != test.err {
+				t.Fatalf("got %d visits, %v; want %d, %v",
+					visits,
+					err,
+					test.visits,
+					test.err)
+			}
+		})
 	}
 }

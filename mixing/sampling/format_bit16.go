@@ -33,29 +33,28 @@ func (Sample16BitSigned) Size() int {
 	return cSample16BitBytes
 }
 
+func (s Sample16BitSigned) EncodeSample(value volume.Volume) [8]byte {
+	return packSample(s.byteOrder, uint64(uint16(s.fromVolume(value))), s.Size())
+}
+
 // ReadAt reads a value from the reader provided in the byte order provided
 func (s Sample16BitSigned) ReadAt(data []byte, ofs int64) (volume.Volume, error) {
-	if len(data) <= int(ofs)+(cSample16BitBytes-1) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return 0, io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	v := int16(s.byteOrder.Uint16(data[ofs:]))
-	return s.volume(v), nil
+	return s.volume(int16(s.byteOrder.Uint16(sample))), nil
 }
 
 // WriteAt writes a value to the slice provided in the byte order provided
 func (s Sample16BitSigned) WriteAt(data []byte, ofs int64, v volume.Volume) error {
-	if len(data) <= int(ofs) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	s.byteOrder.PutUint16(data[ofs:], uint16(s.fromVolume(v)))
+	s.byteOrder.PutUint16(sample, uint16(s.fromVolume(v)))
 	return nil
 }
 
@@ -84,29 +83,28 @@ func (Sample16BitUnsigned) Size() int {
 	return cSample16BitBytes
 }
 
+func (s Sample16BitUnsigned) EncodeSample(value volume.Volume) [8]byte {
+	return packSample(s.byteOrder, uint64(s.fromVolume(value)), s.Size())
+}
+
 // ReadAt reads a value from the reader provided in the byte order provided
 func (s Sample16BitUnsigned) ReadAt(data []byte, ofs int64) (volume.Volume, error) {
-	if len(data) <= int(ofs)+(cSample16BitBytes-1) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return 0, io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	v := uint16(s.byteOrder.Uint16(data[ofs:]))
-	return s.volume(v), nil
+	return s.volume(s.byteOrder.Uint16(sample)), nil
 }
 
 // WriteAt writes a value to the slice provided in the byte order provided
 func (s Sample16BitUnsigned) WriteAt(data []byte, ofs int64, v volume.Volume) error {
-	if len(data) <= int(ofs) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	s.byteOrder.PutUint16(data[ofs:], s.fromVolume(v))
+	s.byteOrder.PutUint16(sample, s.fromVolume(v))
 	return nil
 }
 

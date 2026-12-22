@@ -12,6 +12,43 @@ import (
 	"github.com/gotracker/playback/song"
 )
 
+type snapshotCells []song.ChannelData[itVolume.Volume]
+
+func (cells snapshotCells) Len() int { return len(cells) }
+
+func (cells snapshotCells) ForEach(fn func(index.Channel, song.ChannelData[itVolume.Volume]) (bool, error)) error {
+	for slot, cell := range cells {
+		if cont, err := fn(index.Channel(slot), cell); !cont || err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func TestRowSnapshotCustomCells(t *testing.T) {
+	note, err := StringRow[period.Linear]("").decodeChannel("C-4 01 .. ...")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var missing *channel.Data[period.Linear]
+	cells := snapshotCells{&note, missing, nil, channel.Data[period.Amiga]{}, note, note}
+	track := Song[period.Linear]{ChannelSettings: make([]ChannelSetting, 5)}
+	for slot := range track.ChannelSettings {
+		track.ChannelSettings[slot].Enabled = true
+	}
+
+	snapshot := track.GetRowRenderStringer(cells, 5, false)
+	want := "|" + note.ShortString() + "|...|...|...|" + note.ShortString() + "|"
+	note = channel.Data[period.Linear]{}
+	if got := snapshot.String(); got != want {
+		t.Fatalf("got %q, want %q",
+			got,
+			want)
+	}
+}
+
 func TestRowSnapshotVisibility(t *testing.T) {
 	const cell = "C-4 01 .. ..."
 	text := StringRow[period.Linear](cell + "|" + cell + "|" + cell + "|" + cell + "|")

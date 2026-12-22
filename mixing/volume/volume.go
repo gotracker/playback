@@ -35,18 +35,18 @@ func signed16(value float64) int32 {
 
 // ToSample returns a volume as a typed value supporting the bits per sample provided
 func (v Volume) ToSample(bitsPerSample int) interface{} {
-	val := v.WithOverflowProtection()
+	sample := v.ToIntSample(bitsPerSample)
 	switch bitsPerSample {
 	case 8:
-		return int8(val * 128.0)
+		return int8(sample)
 	case 16:
-		return int16(signed16(val))
+		return int16(sample)
 	case 24:
-		s := int32(val * 8388608.0)
-		return Int24{Hi: int8(s >> 16), Lo: uint16(s & 65535)}
+		return Int24{Hi: int8(sample >> 16), Lo: uint16(sample)}
 	case 32:
-		return int32(val * 2147483648.0)
+		return sample
 	}
+
 	return 0
 }
 
@@ -55,13 +55,13 @@ func (v Volume) ToIntSample(bitsPerSample int) int32 {
 	val := v.WithOverflowProtection()
 	switch bitsPerSample {
 	case 8:
-		return int32(val * 128.0)
+		return int32(min(val*128, math.MaxInt8))
 	case 16:
 		return signed16(val)
 	case 24:
-		return int32(val * 8388608.0)
+		return int32(min(val*8388608, 8388607))
 	case 32:
-		return int32(val * 2147483648.0)
+		return int32(min(val*2147483648, math.MaxInt32))
 	}
 	return 0
 }

@@ -1,15 +1,6 @@
 package mixing
 
-import "github.com/gotracker/playback/mixing/volume"
-
 const offsetBlockSize = 512
-
-type offsetPair [2]int64
-
-type sampleEnd struct {
-	frame int
-	value offsetPair
-}
 
 type SampleOffsets struct {
 	carry offsetPair
@@ -40,22 +31,6 @@ func (offsets *SampleOffsets) Add(frame int, value StereoFrame) {
 		offsets.carry[1] += units[1]
 	} else if units != (offsetPair{}) {
 		offsets.ends = append(offsets.ends, sampleEnd{frame, units})
-	}
-}
-
-func (pair *offsetPair) mix(start, end int, dst []StereoFrame, stem MixBuffer, integer []mixFrame) {
-	for index := start; index < end && *pair != (offsetPair{}); index++ {
-		for lane, units := range pair {
-			units = decayOffset(units)
-			pair[lane] = units
-			if len(integer) != 0 {
-				integer[index][lane] += int32(units)
-			} else if dst != nil {
-				dst[index][lane] += volume.Volume(units) / MixScale
-			} else {
-				stem[index].StaticMatrix[lane] += volume.Volume(units) / MixScale
-			}
-		}
 	}
 }
 

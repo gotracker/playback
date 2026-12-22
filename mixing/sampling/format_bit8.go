@@ -33,27 +33,22 @@ func (Sample8BitSigned) Size() int {
 
 // ReadAt reads a value from the reader provided in the byte order provided
 func (s Sample8BitSigned) ReadAt(data []byte, ofs int64) (volume.Volume, error) {
-	if len(data) <= int(ofs) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return 0, io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	v := int8(data[ofs])
-	return s.toVolume(v), nil
+	return s.toVolume(int8(sample[0])), nil
 }
 
 // WriteAt writes a value to the slice provided in the byte order provided
 func (s Sample8BitSigned) WriteAt(data []byte, ofs int64, v volume.Volume) error {
-	if len(data) <= int(ofs) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	data[ofs] = uint8(s.fromVolume(v))
+	sample[0] = uint8(s.fromVolume(v))
 	return nil
 }
 
@@ -82,27 +77,22 @@ func (Sample8BitUnsigned) Size() int {
 
 // ReadAt reads a value from the slice provided in the byte order provided
 func (s Sample8BitUnsigned) ReadAt(data []byte, ofs int64) (volume.Volume, error) {
-	if len(data) <= int(ofs) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return 0, io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	v := uint8(data[ofs])
-	return s.toVolume(v), nil
+	return s.toVolume(sample[0]), nil
 }
 
 // WriteAt writes a value to the slice provided in the byte order provided
 func (s Sample8BitUnsigned) WriteAt(data []byte, ofs int64, v volume.Volume) error {
-	if len(data) <= int(ofs) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	data[ofs] = s.fromVolume(v)
+	sample[0] = s.fromVolume(v)
 	return nil
 }
 

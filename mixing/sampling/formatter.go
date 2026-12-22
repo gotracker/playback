@@ -14,6 +14,25 @@ type Formatter interface {
 	Write(out io.Writer, v volume.Volume) error
 }
 
+func sampleAt(data []byte, offset int64, width int) []byte {
+	offset = max(offset, 0)
+	if offset > int64(len(data)-width) {
+		return nil
+	}
+
+	return data[offset:][:width]
+}
+
+func packSample(order binary.ByteOrder, value uint64, width int) (sample [8]byte) {
+	if order == binary.BigEndian {
+		binary.BigEndian.PutUint64(sample[:], value<<((len(sample)-width)*8))
+	} else {
+		binary.LittleEndian.PutUint64(sample[:], value)
+	}
+
+	return sample
+}
+
 func GetFormatter(format Format) Formatter {
 	switch format {
 	default:

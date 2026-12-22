@@ -13,11 +13,6 @@ type Mixer struct {
 	scratch            *mixerScratch
 }
 
-type mixerScratch struct {
-	mono  monoBuffer
-	multi blockBuffer
-}
-
 func (m *Mixer) blockScratch() *mixerScratch {
 	if m.scratch == nil {
 		if m.Telemetry != nil {
@@ -26,6 +21,7 @@ func (m *Mixer) blockScratch() *mixerScratch {
 
 		m.scratch = new(mixerScratch)
 	}
+
 	return m.scratch
 }
 

@@ -51,6 +51,43 @@ func TestMixBufferFlushWaitsForLastSample(t *testing.T) {
 	})
 }
 
+func TestFragmentedPCMOutput(t *testing.T) {
+	src := MixBuffer{
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{-0.754, 0.128}},
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{1.25, -1}},
+	}
+
+	for format := sampling.Format8BitUnsigned; format <= sampling.Format64BitBEFloat; format++ {
+		formatter := sampling.GetFormatter(format)
+		want := src.AppendPCM(nil, 2, 1, formatter)
+		storage := make([]byte, len(want))
+		buffers := make([][]byte, len(want))
+		for index := range storage {
+			buffers[index] = storage[index : index+1 : index+1]
+		}
+
+		allocs := testing.AllocsPerRun(50, func() {
+			src.ToRenderDataWithBufs(buffers, len(src), 1, formatter)
+		})
+		if allocs != 0 || !bytes.Equal(storage, want) {
+			t.Fatalf("format %d: %g allocations, got %x, want %x",
+				format,
+				allocs,
+				storage,
+				want)
+		}
+
+		clear(storage)
+		src.ToRenderDataWithBufs(buffers, len(src), 1, struct{ sampling.Formatter }{formatter})
+		if !bytes.Equal(storage, want) {
+			t.Fatalf("formatter without EncodeSample, format %d: got %x, want %x",
+				format,
+				storage,
+				want)
+		}
+	}
+}
+
 func TestToRenderDataWithBufs(t *testing.T) {
 	src := MixBuffer{
 		{Channels: 1, StaticMatrix: volume.StaticMatrix{0.5}},

@@ -14,14 +14,20 @@ type PCMOutput struct {
 }
 
 func (out PCMOutput) MixTo(dst []byte, src MixBuffer) []byte {
-	stride := out.Formatter.Size()
+	return appendPCM(dst, len(src), out.Channels, out.Formatter, func(index int) volume.Matrix {
+		return src[index].Apply(out.Gain).ToChannels(out.Channels)
+	})
+}
+
+func appendPCM(dst []byte, frames, channels int, formatter sampling.Formatter, frameAt func(int) volume.Matrix) []byte {
+	stride := formatter.Size()
 	offset := len(dst)
-	size := len(src) * out.Channels * stride
+	size := frames * channels * stride
 	dst = slices.Grow(dst, size)[:offset+size]
-	for _, frame := range src {
-		mixed := frame.Apply(out.Gain).ToChannels(out.Channels)
-		for channel := range out.Channels {
-			_ = out.Formatter.WriteAt(dst, int64(offset), mixed.Get(channel))
+	for index := range frames {
+		mixed := frameAt(index)
+		for channel := range channels {
+			_ = formatter.WriteAt(dst, int64(offset), mixed.Get(channel))
 			offset += stride
 		}
 	}
@@ -40,6 +46,9 @@ func (out PCMOutput) writeBuffers(buffers [][]byte, src MixBuffer) {
 	}
 
 	stride := out.Formatter.Size()
+	encoder, _ := out.Formatter.(interface {
+		EncodeSample(volume.Volume) [8]byte
+	})
 	for _, frame := range src {
 		mixed := frame.Apply(out.Gain)
 		channels := mixed.Channels
@@ -59,12 +68,20 @@ func (out PCMOutput) writeBuffers(buffers [][]byte, src MixBuffer) {
 				continue
 			}
 
-			if scratch == nil {
-				scratch = make([]byte, stride)
+			var remaining []byte
+			if encoder != nil && stride <= 8 {
+				sample := encoder.EncodeSample(mixed.Get(channel))
+				remaining = sample[:stride]
+			} else {
+				if scratch == nil {
+					scratch = make([]byte, stride)
+				}
+
+				_ = out.Formatter.WriteAt(scratch, 0, mixed.Get(channel))
+				remaining = scratch
 			}
 
-			_ = out.Formatter.WriteAt(scratch, 0, mixed.Get(channel))
-			for remaining := scratch; len(remaining) > 0 && hasSpace(); {
+			for len(remaining) > 0 && hasSpace() {
 				written := copy(dst, remaining)
 				dst, remaining = dst[written:], remaining[written:]
 			}

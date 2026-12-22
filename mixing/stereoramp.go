@@ -7,14 +7,6 @@ import (
 
 const rampUnit = 1 << 12
 
-func decayOffset(units int64) int64 {
-	if units > 0 {
-		return units - (units+255)/256
-	}
-
-	return units - (units-255)/256
-}
-
 func RampSamples(rate int, rising bool) int {
 	micros := 952
 	if rising {

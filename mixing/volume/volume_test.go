@@ -58,6 +58,39 @@ func TestToSampleConversions(t *testing.T) {
 	}
 }
 
+func TestSignedSampleLimits(t *testing.T) {
+	for _, bits := range []int{8, 16, 24, 32} {
+		limit := int64(1) << (bits - 1)
+		for _, input := range []Volume{-2, -1, -0.5, 0, 0.5, 1, 2} {
+			want := int32(max(-limit, min(limit-1, int64(float64(input)*float64(limit)))))
+			var typed int32
+			switch sample := input.ToSample(bits).(type) {
+			case int8:
+				typed = int32(sample)
+			case int16:
+				typed = int32(sample)
+			case Int24:
+				typed = int32(sample.Hi)<<16 | int32(sample.Lo)
+			case int32:
+				typed = sample
+			default:
+				t.Fatalf("unexpected %d-bit type %T",
+					bits,
+					sample)
+			}
+
+			if integer := input.ToIntSample(bits); integer != want || typed != want {
+				t.Fatalf("%d-bit sample for %g: typed %d, integer %d, want %d",
+					bits,
+					input,
+					typed,
+					integer,
+					want)
+			}
+		}
+	}
+}
+
 func TestToUintSampleConversions(t *testing.T) {
 	if got := Volume(0).ToUintSample(8); got != 0x80 {
 		t.Fatalf("uint8 sample = %d, want 128", got)

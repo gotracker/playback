@@ -8,10 +8,6 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 )
 
-type VoiceTailSource interface {
-	DrainVoiceTails(*StereoMixer)
-}
-
 // StereoMixer is owned by one renderer. After a successful Render, Frames
 // contains the master-scaled, unclipped tick. Copy before the next Render
 // if sending it to another goroutine. Preallocate Frames to the maximum
@@ -124,11 +120,6 @@ func (m *StereoMixer) matrix(slot int, pan panning.Position) StereoMatrix {
 	}
 
 	return a
-}
-
-// SampleFilter is the channel filter applied before routing.
-type SampleFilter interface {
-	ApplyFilter(volume.Matrix) volume.Matrix
 }
 
 // MixVoice preserves the two gain stages used by MixInSample and Flatten.
