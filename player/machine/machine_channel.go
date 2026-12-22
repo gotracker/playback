@@ -72,7 +72,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		prevMute := c.cv.IsMuted()
 		traceChannelValueChangeWithComment(m, ch, "mute", prevMute, muted, "SetChannelMute")
-		return c.cv.SetMuted(muted)
+		if err := c.cv.SetMuted(muted); err != nil {
+			return err
+		}
+
+		if muted && !prevMute {
+			c.releasePlugin(&m.echoes)
+		}
+
+		return nil
 	})
 }
 
@@ -88,7 +96,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Appl
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelMixingVolume(ch index.Channel, v TMixingVolume) error {
 	if v.IsInvalid() {
-		return fmt.Errorf("channel[%d] mixing volume out of range: %v", ch, v)
+		return fmt.Errorf("channel[%d] mixing volume out of range: %v",
+			ch,
+			v)
 	}
 
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {

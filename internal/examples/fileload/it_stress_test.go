@@ -1557,13 +1557,19 @@ func TestITMutedHostedInstrument(t *testing.T) {
 		copy(saved.Type[:], "PtsV")
 		data.FilterPlugins = map[int]filter.Info{0: {Saved: saved}}
 		data.Patterns[0][0].(layout.Row[period.Linear])[1] = channel.Data[period.Linear]{}
-		data.Patterns[0][1].(layout.Row[period.Linear])[0] = data.Patterns[0][0].(layout.Row[period.Linear])[0]
+		for _, row := range data.Patterns[0][1:4] {
+			clear(row.(layout.Row[period.Linear]))
+		}
+
+		data.Patterns[0][4].(layout.Row[period.Linear])[0] = data.Patterns[0][0].(layout.Row[period.Linear])[0]
 
 		host := &hostedInstrument{}
 		us := settings.UserSettings{VST2Host: host}
+		var midiChannel byte
 		if override {
 			us.InstrumentRoutes = map[int]uint32{1: 1}
 		} else {
+			midiChannel = 2
 			data.Instruments[0].Inst = instrument.Plugin{MIDIChannel: 3}
 			data.Instruments[0].Static.PluginSlot = 1
 		}
@@ -1579,21 +1585,31 @@ func TestITMutedHostedInstrument(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		if host.level == 0 {
+			t.Fatalf("override %t: expected a sounding note before mute",
+				override)
+		}
+
 		control := player.(interface {
 			SetChannelMute(index.Channel, bool) error
 		})
-		if err := control.SetChannelMute(0, true); err != nil {
-			t.Fatal(err)
-		}
+		want := [][3]byte{{0x90 | midiChannel, 60, 32}, {0x80 | midiChannel, 60, 0}}
+		for row, muted := range []bool{true, true, false, true} {
+			if err := control.SetChannelMute(0, muted); err != nil {
+				t.Fatal(err)
+			}
 
-		if err := player.Tick(out); err != nil {
-			t.Fatal(err)
-		}
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
 
-		if len(host.events) != 2 || host.events[0][0]&0xf0 != 0x90 || host.events[1][0]&0xf0 != 0x80 || host.level != 0 {
-			t.Fatalf("override %t: expected note-on and release only, got %x",
-				override,
-				host.events)
+			if !slices.Equal(host.events, want) || host.level != 0 {
+				t.Errorf("override %t, row %d: expected one note and release, got %x, level %v",
+					override,
+					row+1,
+					host.events,
+					host.level)
+			}
 		}
 	}
 }
