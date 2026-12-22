@@ -1,23 +1,12 @@
 package mixing
 
 import (
-	"bytes"
 	"slices"
-	"time"
+	"sync"
 
-	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 )
-
-// SampleMixIn is the parameters for mixing in a sample into a MixBuffer
-type SampleMixIn struct {
-	Sample    sampling.Sampler
-	StaticVol volume.Volume
-	PanMatrix panning.PanMixer
-	MixPos    int
-	MixLen    int
-}
 
 // MixBuffer is a buffer of premixed volume data intended to
 // be eventually sent out to the sound output device after
@@ -30,35 +19,23 @@ func (m *MixBuffer) Reset(samples int) {
 }
 
 func (m MixBuffer) AppendPCM(dst []byte, channels int, gain volume.Volume, formatter sampling.Formatter) []byte {
-	stride := formatter.Size()
-	offset := len(dst)
-	size := len(m) * channels * stride
-	dst = slices.Grow(dst, size)[:offset+size]
-	for _, frame := range m {
-		mixed := frame.Apply(gain).ToChannels(channels)
-		for channel := range channels {
-			_ = formatter.WriteAt(dst, int64(offset), mixed.Get(channel))
-			offset += stride
-		}
-	}
-
-	return dst
+	return PCMOutput{Channels: channels, Gain: gain, Formatter: formatter}.MixTo(dst, m)
 }
 
 // C returns a channel and a function that flushes any outstanding mix-ins and closes the channel
 func (m *MixBuffer) C() (chan<- SampleMixIn, func()) {
 	ch := make(chan SampleMixIn, 32)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for d := range ch {
 			m.MixInSample(d)
 		}
 	}()
-	return ch, func() {
-		for len(ch) != 0 {
-			time.Sleep(1 * time.Millisecond)
-		}
+	return ch, sync.OnceFunc(func() {
 		close(ch)
-	}
+		<-done
+	})
 }
 
 // MixInSample mixes in a single sample entry into the mix buffer
@@ -76,26 +53,15 @@ func (m *MixBuffer) MixInSample(d SampleMixIn) {
 
 // Add will mix in another MixBuffer's data
 func (m *MixBuffer) Add(pos int, rhs MixBuffer, volMtx volume.Matrix) {
-	maxLen := len(rhs)
-	for i := 0; i < maxLen; i++ {
-		out := volMtx.ApplyToMatrix(rhs[i])
-		(*m)[pos+i].Accumulate(out)
+	if len(rhs) != 0 {
+		MatrixMix(volMtx).Mix((*m)[pos:], rhs)
 	}
 }
 
 // ToRenderData converts a mixbuffer into a byte stream intended to be
 // output to the output sound device
 func (m *MixBuffer) ToRenderData(samples int, channels int, mixerVolume volume.Volume, formatter sampling.Formatter) []byte {
-	writer := &bytes.Buffer{}
-	writer.Grow(samples * ((formatter.Size() + 7) / 8) * channels)
-	for _, samp := range *m {
-		buf := samp.Apply(mixerVolume)
-		d := buf.ToChannels(channels)
-		for i := 0; i < channels; i++ {
-			_ = formatter.Write(writer, d.StaticMatrix[i]) // lint
-		}
-	}
-	return writer.Bytes()
+	return m.AppendPCM(nil, channels, mixerVolume, formatter)
 }
 
 // ToIntStream converts a mixbuffer into an int stream intended to be
@@ -121,22 +87,5 @@ func (m MixBuffer) WriteInts(dst [][]int32, bitsPerSample int, gain volume.Volum
 // ToRenderDataWithBufs converts a mixbuffer into a byte stream intended to be
 // output to the output sound device
 func (m *MixBuffer) ToRenderDataWithBufs(outBuffers [][]byte, samples int, mixerVolume volume.Volume, formatter sampling.Formatter) {
-	pos := 0
-	onum := 0
-	out := outBuffers[onum]
-	for _, samp := range *m {
-		buf := samp.Apply(mixerVolume)
-		for c := 0; c < buf.Channels; c++ {
-			for pos >= len(out) {
-				onum++
-				if onum > len(outBuffers) {
-					return
-				}
-				out = outBuffers[onum]
-				pos = 0
-			}
-			_ = formatter.WriteAt(out, int64(pos), buf.StaticMatrix[c]) // lint
-			pos += formatter.Size()
-		}
-	}
+	PCMOutput{Gain: mixerVolume, Formatter: formatter}.writeBuffers(outBuffers, *m)
 }

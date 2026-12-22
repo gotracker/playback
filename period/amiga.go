@@ -62,6 +62,10 @@ func (p Amiga) PortaTo(amount Delta, target, minPeriod, maxPeriod Amiga) Amiga {
 	return p
 }
 
+func (p Amiga) ITZeroSpeedPorta(target Amiga) Amiga {
+	return max(p, target)
+}
+
 func (p Amiga) IsInvalid() bool {
 	return p == 0
 }

@@ -151,12 +151,7 @@ func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route
 	pos sampling.Pos, step sampling.Increment) (sampling.Pos, FallbackReason) {
 	return m.mono.render(src, out, pos, step, len(m.Frames), m.Telemetry, func(offset int, buf []volume.Volume) {
 		if ramp != nil {
-			for index, sample := range buf {
-				frame := offset + index
-				gain := ramp.at(frame)
-				m.addGain(frame, sample, sample, gain)
-			}
-
+			m.mixRampBlock(ramp, offset, buf, buf)
 			return
 		}
 

@@ -146,6 +146,7 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 
 	songData       song.Data
 	sampleMix      *song.SampleMix
+	arpeggios      arpeggios[TPeriod]
 	ms             *settings.MachineSettings[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 	us             settings.UserSettings
 	opl2           *opl2.Chip
@@ -172,22 +173,22 @@ func NewMachine(songData song.Data, us settings.UserSettings) (MachineTicker, er
 		return nil, errors.New("songData is nil")
 	}
 
-	tl := typeLookup{
-		p:   songData.GetPeriodType(),
-		gv:  songData.GetGlobalVolumeType(),
-		cmv: songData.GetChannelMixingVolumeType(),
-		cv:  songData.GetChannelVolumeType(),
-		cp:  songData.GetChannelPanningType(),
+	if source, ok := songData.(interface{ PlaybackCopy() song.Data }); ok {
+		songData = source.PlaybackCopy()
 	}
 
-	factory, found := factoryRegistry[tl]
-	str := tl.String()
-	_ = str
-	if !found {
+	var rhythm bool
+	if source, ok := songData.(interface{ OPL2RhythmCopy() (song.Data, bool) }); ok && us.OPL2Rhythm {
+		songData, rhythm = source.OPL2RhythmCopy()
+	}
+
+	config := songData.GetMachineSettings()
+	entry := factoryFor(config)
+	if entry == nil {
 		return nil, errors.New("could not identify machine type from song parameters")
 	}
 
-	return factory(songData, us)
+	return entry.create(songData, us, config, rhythm)
 }
 
 func (m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetPosition() Position {

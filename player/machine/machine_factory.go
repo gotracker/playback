@@ -2,7 +2,6 @@ package machine
 
 import (
 	"fmt"
-	"reflect"
 
 	"github.com/gotracker/opl2"
 
@@ -17,59 +16,44 @@ import (
 	"github.com/gotracker/playback/voice"
 )
 
-type typeLookup struct {
-	p   reflect.Type
-	gv  reflect.Type
-	cmv reflect.Type
-	cv  reflect.Type
-	cp  reflect.Type
+type factory struct {
+	accepts func(any) bool
+	create  func(song.Data, settings.UserSettings, any, bool) (MachineTicker, error)
 }
 
-func (t typeLookup) String() string {
-	return fmt.Sprintf("[%v, %v, %v, %v, %v]", t.p, t.gv, t.cmv, t.cv, t.cp)
+var factoryRegistry []factory
+
+func factoryFor(config any) *factory {
+	for index := range factoryRegistry {
+		if factoryRegistry[index].accepts(config) {
+			return &factoryRegistry[index]
+		}
+	}
+
+	return nil
 }
-
-type factory func(songData song.Data, us settings.UserSettings) (MachineTicker, error)
-
-var factoryRegistry = make(map[typeLookup]factory)
 
 func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](ms *settings.MachineSettings[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) {
-	var (
-		p   TPeriod
-		gv  TGlobalVolume
-		cmv TMixingVolume
-		cv  TVolume
-		cp  TPanning
-	)
-	tl := typeLookup{
-		p:   reflect.TypeOf(p),
-		gv:  reflect.TypeOf(gv),
-		cmv: reflect.TypeOf(cmv),
-		cv:  reflect.TypeOf(cv),
-		cp:  reflect.TypeOf(cp),
+	if factoryFor(ms) != nil {
+		panic(fmt.Sprintf("attempted to re-register factory for %T", ms))
 	}
 
-	if _, exists := factoryRegistry[tl]; exists {
-		panic(fmt.Sprintf("attempted to re-register factory for %s", tl.String()))
+	type config = settings.MachineSettings[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
+	pitchOps := arpeggiosFor[TPeriod]()
+	var entry factory
+	entry.accepts = func(value any) bool {
+		_, ok := value.(*config)
+		return ok
 	}
 
-	factoryRegistry[tl] = func(songData song.Data, us settings.UserSettings) (MachineTicker, error) {
-		if source, ok := songData.(interface{ PlaybackCopy() song.Data }); ok {
-			songData = source.PlaybackCopy()
-		}
-
+	entry.create = func(songData song.Data, us settings.UserSettings, value any, rhythm bool) (MachineTicker, error) {
 		var m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
-		if source, ok := songData.(interface{ OPL2RhythmCopy() (song.Data, bool) }); ok && us.OPL2Rhythm {
-			songData, m.opl2Rhythm = source.OPL2RhythmCopy()
-		}
-
-		// we have to use the songData's machine settings
-		sms := songData.GetMachineSettings()
-
-		var ok bool
-		m.ms, ok = sms.(*settings.MachineSettings[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning])
-		if !ok {
-			return nil, fmt.Errorf("invalid machine settings from songdata: %T - expected %s", sms, tl.String())
+		m.arpeggios = pitchOps
+		m.opl2Rhythm = rhythm
+		m.ms = value.(*config)
+		if m.ms == nil {
+			return nil, fmt.Errorf("nil machine settings from songdata: %T",
+				value)
 		}
 
 		m.songData = songData
@@ -313,4 +297,6 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 
 		return &m, nil
 	}
+
+	factoryRegistry = append(factoryRegistry, entry)
 }

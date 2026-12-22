@@ -1,20 +1,12 @@
 package mixing
 
 import (
-	"encoding/binary"
 	"fmt"
 
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 )
-
-// StereoMatrix maps a centered stereo pair into the stereo bus. The first
-// index selects the output, the second selects the input. Gains may be negative.
-type StereoMatrix [2][2]volume.Volume
-
-// StereoFrame is one interleaved pair of floating-point samples.
-type StereoFrame [2]volume.Volume
 
 type VoiceTailSource interface {
 	DrainVoiceTails(*StereoMixer)
@@ -40,8 +32,7 @@ type StereoMixer struct {
 	multi              blockBuffer
 	center             StereoFrame
 	profile            panning.MixProfile
-	width              stereoWidth
-	separation         float32
+	width              outputWidth[[]StereoFrame]
 	tails              VoiceTailSource
 	tailFrames         int
 	tailGain           volume.Volume
@@ -62,15 +53,15 @@ func (m *StereoMixer) Begin(frames int, separation float32) {
 
 	m.SetMixProfile(panning.Default)
 	m.integer = m.integer[:0]
-	m.width = newStereoWidth(separation)
-	m.separation = separation
+	m.width = outputWidth[[]StereoFrame]{separation: separation}
+	if separation != 1 {
+		m.width.apply = applyStereoWidth
+	}
 	m.tails, m.tailFrames = nil, 0
 	if m.Graph != nil {
 		m.Graph.begin(frames, m.Telemetry)
 	}
 }
-
-type mixFrame [2]int32
 
 func (m *StereoMixer) BeginIntegerMix() {
 	if len(m.integer) != 0 || m.Route != nil || m.Graph != nil || !m.profile.Tracker() {
@@ -98,15 +89,20 @@ func (m *StereoMixer) FinishIntegerMix(offsets *SampleOffsets) {
 	m.integer = m.integer[:0]
 }
 
-func (m *StereoMixer) addGain(frame int, left, right volume.Volume, gain StereoFrame) {
+func (m *StereoMixer) mixRampBlock(ramp *StereoRamp, offset int, left, right []volume.Volume) {
 	if len(m.integer) != 0 {
-		m.integer[frame][0] += int32(float64(left) * float64(gain[0]) * MixScale)
-		m.integer[frame][1] += int32(float64(right) * float64(gain[1]) * MixScale)
+		dst := m.integer[offset : offset+len(left)]
+		for index, sample := range left {
+			dst[index].addGain(sample, right[index], ramp.at(offset+index))
+		}
+
 		return
 	}
 
-	m.Frames[frame][0] += left.ApplySingle(gain[0])
-	m.Frames[frame][1] += right.ApplySingle(gain[1])
+	dst := m.Frames[offset : offset+len(left)]
+	for index, sample := range left {
+		dst[index].addGain(sample, right[index], ramp.at(offset+index))
+	}
 }
 
 func (m *StereoMixer) SetMixProfile(profile panning.MixProfile) {
@@ -198,12 +194,7 @@ func (m *StereoMixer) mixSamples(a StereoMatrix, src sampling.SampleStream, filt
 
 		if next, ok := m.multi.mix(src, filter, pos, step, len(m.Frames), m.Telemetry, reason, func(offset, size int, lanes blockBuffer) {
 			if ramp != nil {
-				for index := range size {
-					frame := offset + index
-					gain := ramp.at(frame)
-					m.addGain(frame, lanes[0][index], lanes[1][index], gain)
-				}
-
+				m.mixRampBlock(ramp, offset, lanes[0][:size], lanes[1][:size])
 				return
 			}
 
@@ -215,11 +206,20 @@ func (m *StereoMixer) mixSamples(a StereoMatrix, src sampling.SampleStream, filt
 
 	dst, center := m.Frames, m.center
 	if ramp != nil {
+		if len(m.integer) != 0 {
+			for frame := range m.integer {
+				sample := filter.ApplyFilter(src.GetSample(pos.WithIncrement(step)))
+				left, right := centered(&sample, center[0], center[1])
+				m.integer[frame].addGain(left, right, ramp.at(frame))
+				pos.Advance(step)
+			}
+			return pos
+		}
+
 		for frame := range dst {
 			sample := filter.ApplyFilter(src.GetSample(pos.WithIncrement(step)))
 			left, right := centered(&sample, center[0], center[1])
-			gain := ramp.at(frame)
-			m.addGain(frame, left, right, gain)
+			dst[frame].addGain(left, right, ramp.at(frame))
 			pos.Advance(step)
 		}
 
@@ -322,15 +322,11 @@ func (m *StereoMixer) ApplyMasterRamp(gain volume.Volume, prefix []volume.Volume
 }
 
 func (m *StereoMixer) UseIntegerOutput() {
-	m.width.integer = true
+	m.width.apply = applyIntegerWidth
 }
 
 func (m *StereoMixer) applyWidth() {
-	if m.separation != 1 || m.width.integer {
-		for idx, pair := range m.Frames {
-			m.Frames[idx][0], m.Frames[idx][1] = m.width.apply(pair[0], pair[1])
-		}
-	}
+	m.width.process(m.Frames)
 }
 
 func (m *StereoMixer) SetVoiceTails(source VoiceTailSource, frames int) {
@@ -341,7 +337,7 @@ func (m *StereoMixer) Drain() bool {
 	if m.tails != nil && m.tailFrames > 0 {
 		source, remaining := m.tails, m.tailFrames
 		size := min(remaining, max(1, cap(m.Frames)))
-		m.Begin(size, m.separation)
+		m.Begin(size, m.width.separation)
 		source.DrainVoiceTails(m)
 		if size < remaining {
 			m.SetVoiceTails(source, remaining-size)
@@ -361,7 +357,7 @@ func (m *StereoMixer) Drain() bool {
 		size = min(size, cap(m.Frames))
 	}
 
-	m.Begin(size, m.separation)
+	m.Begin(size, m.width.separation)
 	graph.process(m.Frames, graph.lastGain, nil, true)
 	m.applyWidth()
 	return true
@@ -370,10 +366,5 @@ func (m *StereoMixer) Drain() bool {
 // AppendPCM16LE appends clipped, signed interleaved PCM. Reuse dst[:0]
 // between ticks. Use the library's existing scaling and rounding.
 func (m *StereoMixer) AppendPCM16LE(dst []byte) []byte {
-	for _, f := range m.Frames {
-		dst = binary.LittleEndian.AppendUint16(dst, uint16(f[0].ToIntSample(16)))
-		dst = binary.LittleEndian.AppendUint16(dst, uint16(f[1].ToIntSample(16)))
-	}
-
-	return dst
+	return StereoPCM16LE{}.MixTo(dst, m.Frames)
 }

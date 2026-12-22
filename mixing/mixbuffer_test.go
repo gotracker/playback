@@ -1,0 +1,79 @@
+package mixing
+
+import (
+	"bytes"
+	"testing"
+	"testing/synctest"
+
+	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/mixing/volume"
+)
+
+type gatedSampleStream chan struct{}
+
+func (release gatedSampleStream) GetSample(sampling.Pos) volume.Matrix {
+	<-release
+	return volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{0.5}}
+}
+
+func TestMixBufferFlushWaitsForLastSample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		buffer := make(MixBuffer, 1)
+		queue, flush := buffer.C()
+		release := make(gatedSampleStream)
+		queue <- SampleMixIn{
+			Sample:    sampling.NewSampler(release, sampling.Pos{}, 1),
+			StaticVol: 1,
+			PanMatrix: volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{1}},
+			MixLen:    1,
+		}
+
+		synctest.Wait()
+		flushed := make(chan struct{})
+		go func() {
+			flush()
+			close(flushed)
+		}()
+		synctest.Wait()
+		select {
+		case <-flushed:
+			t.Error("flush returned while the final sample was blocked")
+		default:
+		}
+
+		close(release)
+		<-flushed
+		flush()
+		if got := buffer[0].Get(0); got != 0.5 {
+			t.Fatalf("last sample: got %g, want 0.5",
+				got)
+		}
+	})
+}
+
+func TestToRenderDataWithBufs(t *testing.T) {
+	src := MixBuffer{
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{0.5}},
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{-1, 0.25}},
+	}
+
+	formatter := sampling.GetFormatter(sampling.Format16BitLESigned)
+	want := []byte{0, 0x20, 0, 0xc0, 0, 0x10}
+	src.ToRenderDataWithBufs(nil, len(src), 0.5, formatter)
+	for size := 0; size <= len(want)+1; size++ {
+		storage := bytes.Repeat([]byte{0xa5}, len(want)+1)
+		buffers := [][]byte{nil}
+		for index := range size {
+			buffers = append(buffers, storage[index:index+1], nil)
+		}
+
+		src.ToRenderDataWithBufs(buffers, len(src), 0.5, formatter)
+		written := min(size, len(want))
+		if !bytes.Equal(storage[:written], want[:written]) || storage[written] != 0xa5 {
+			t.Fatalf("capacity %d: got %x, want prefix %x with untouched suffix",
+				size,
+				storage,
+				want[:written])
+		}
+	}
+}

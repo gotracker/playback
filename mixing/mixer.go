@@ -81,13 +81,12 @@ func (data MixBuffer) addIntegerStems(stems ChannelData) {
 
 func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 	data.Reset(samplesLen)
-	var width stereoWidth
-	applyWidth := false
+	var width outputWidth[MixBuffer]
 	for _, rdata := range row {
 		first := 0
 		for index, cdata := range rdata {
-			if cdata.hasWidth {
-				width, applyWidth = cdata.outputWidth, true
+			if cdata.outputWidth.apply != nil {
+				width = cdata.outputWidth
 			}
 
 			if cdata.Flush != nil {
@@ -110,13 +109,7 @@ func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 		}
 	}
 
-	if applyWidth {
-		for idx, sample := range *data {
-			if sample.Channels == 2 || sample.Channels == 4 {
-				(*data)[idx] = width.applyMatrix(sample)
-			}
-		}
-	}
+	width.process(*data)
 }
 
 func (m Mixer) Flatten(samplesLen int, row []ChannelData, mixerVolume volume.Volume, sampleFormat sampling.Format) []byte {
@@ -133,9 +126,10 @@ func (m Mixer) FlattenToInts(channels, samplesLen, bitsPerSample int, row []Chan
 	return data.ToIntStream(channels, samplesLen, bitsPerSample, mixerVolume)
 }
 
-// FlattenTo will to a final saturation mix of all the row's channel data into a single output buffer
+// FlattenTo writes interleaved PCM across the supplied buffers in order.
 func (m Mixer) FlattenTo(resultBuffers [][]byte, channels, samplesLen int, row []ChannelData, mixerVolume volume.Volume, sampleFormat sampling.Format) {
 	var data MixBuffer
 	data.Flatten(samplesLen, row)
-	data.ToRenderDataWithBufs(resultBuffers, samplesLen, mixerVolume, sampling.GetFormatter(sampleFormat))
+	out := PCMOutput{Channels: channels, Gain: mixerVolume, Formatter: sampling.GetFormatter(sampleFormat)}
+	out.writeBuffers(resultBuffers, data)
 }

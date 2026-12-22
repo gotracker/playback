@@ -93,8 +93,8 @@ func TestIntegerStemPrecision(t *testing.T) {
 	bus.Begin(1, 1)
 	bus.SetMixProfile(panning.Compatible)
 	bus.BeginIntegerMix()
-	bus.addGain(0, input, -input, StereoFrame{level, level})
-	bus.addGain(0, -rounded, rounded, StereoFrame{1, 1})
+	bus.mixRampBlock(&StereoRamp{target: StereoFrame{level, level}}, 0, []volume.Volume{input}, []volume.Volume{-input})
+	bus.mixRampBlock(&StereoRamp{target: StereoFrame{1, 1}}, 0, []volume.Volume{-rounded}, []volume.Volume{rounded})
 	bus.FinishIntegerMix(&SampleOffsets{})
 	if bus.Frames[0] != (StereoFrame{-1.0 / MixScale, 1.0 / MixScale}) {
 		t.Fatalf("lost signed gain product before cancellation: %v",
@@ -348,6 +348,48 @@ func TestQuadSeparationAfterSumming(t *testing.T) {
 				separation,
 				mixed[0],
 				want)
+		}
+	}
+}
+
+func TestIntegerOutputSeparationReuse(t *testing.T) {
+	input := volume.StaticMatrix{-13.5 / MixScale, 6.75 / MixScale, 6.75 / MixScale, -13.5 / MixScale}
+	unity := volume.Matrix{Channels: 4, StaticMatrix: volume.StaticMatrix{1, 1, 1, 1}}
+	var bus StereoMixer
+	var mixed MixBuffer
+	var first, second Data
+	for _, test := range []struct {
+		separation float32
+		integer    bool
+		want       volume.StaticMatrix
+	}{
+		{0.5, true, volume.StaticMatrix{-7.0 / MixScale, 1.0 / MixScale, 1.0 / MixScale, -7.0 / MixScale}},
+		{1, true, volume.StaticMatrix{-13.0 / MixScale, 6.0 / MixScale, 6.0 / MixScale, -13.0 / MixScale}},
+		{1, false, input},
+	} {
+		bus.Begin(1, test.separation)
+		bus.Frames[0] = StereoFrame{input[0], input[1]}
+		for _, stem := range []*Data{&first, &second} {
+			stem.Reset(1)
+			stem.Volume, stem.PanMatrix = 0.5, unity
+			stem.Data[0] = volume.Matrix{Channels: 4, StaticMatrix: input}
+		}
+
+		if test.integer {
+			bus.UseIntegerOutput()
+			first.SetIntegerOutputSeparation(test.separation)
+		}
+
+		second.SetOutputSeparation(1)
+		bus.ApplyMaster(1)
+		mixed.Flatten(1, []ChannelData{{first}, {second}})
+		if bus.Frames[0] != (StereoFrame{test.want[0], test.want[1]}) || mixed[0].Channels != 4 || mixed[0].StaticMatrix != test.want {
+			t.Fatalf("width %g, integer %t: direct %g, premix %g, want %g",
+				test.separation,
+				test.integer,
+				bus.Frames[0],
+				mixed[0].StaticMatrix,
+				test.want)
 		}
 	}
 }

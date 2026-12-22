@@ -26,7 +26,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) peri
 	return m.ConvertToPeriod(n)
 }
 
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) decodeNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], d song.ChannelDataIntf) (bool, error) {
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) decodeNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], d song.ChannelData[TVolume]) (bool, error) {
 	var changeNote NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]
 	changeNote.priorInstrument = c.prev.InstrumentNumber
 
@@ -199,15 +199,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 		}
 	}
 
-	if d.HasVolume() {
-		if dd, ok := d.(song.ChannelData[TVolume]); ok {
-			if v := dd.GetVolume(); !v.IsInvalid() {
-				if !v.IsUseInstrumentVol() {
-					changeNote.Vol.Set(v)
-					changeNote.explicitVolume = true
-				}
-			}
-		}
+	if level, ok := song.ExplicitChannelVolume(d); ok {
+		changeNote.Vol.Set(level)
+		changeNote.explicitVolume = true
 	}
 
 	c.newNote = changeNote

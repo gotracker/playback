@@ -13,8 +13,7 @@ type Data struct {
 	Pos         int
 	SamplesLen  int
 	Flush       func()
-	outputWidth stereoWidth
-	hasWidth    bool
+	outputWidth outputWidth[MixBuffer]
 	integerStem bool
 	residuals   []stemResidual
 }
@@ -37,13 +36,17 @@ func (channels ChannelData) UseIntegerStems() {
 }
 
 func (data *Data) SetOutputSeparation(separation float32) {
-	data.outputWidth = newStereoWidth(separation)
-	data.hasWidth = separation != 1
+	data.outputWidth = outputWidth[MixBuffer]{separation: separation}
+	if separation != 1 {
+		data.outputWidth.apply = applyPremixWidth
+	}
 }
 
 func (data *Data) SetIntegerOutputSeparation(separation float32) {
-	data.SetOutputSeparation(separation)
-	data.outputWidth.integer, data.hasWidth = true, true
+	data.outputWidth = outputWidth[MixBuffer]{
+		separation: separation,
+		apply:      applyIntegerPremixWidth,
+	}
 }
 
 // ChannelData is a single channel's data

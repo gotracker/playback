@@ -13,8 +13,7 @@ func almostEqual(a, b float64, tol float64) bool {
 }
 
 func TestIntegerOutputSeparation(t *testing.T) {
-	width := newStereoWidth(0.5)
-	width.integer = true
+	width := newStereoWidth(0.5).integerWidth()
 	left, right := width.apply(-13.5/MixScale, 6.75/MixScale)
 	if left*MixScale != -7 || right*MixScale != 1 {
 		t.Fatalf("truncated mid and side: %v, %v",

@@ -155,7 +155,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			tp := freqMod.GetPeriod()
-			traceChannelValueChangeWithComment(m, ch, "target.Period", tp, p, "SetChannelPeriod")
+			traceChannelStateChange(m, ch, "target.Period", tp, p, "SetChannelPeriod")
 			freqMod.SetPeriod(p)
 		}
 		return nil
@@ -331,7 +331,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelFilter(ch index.Channel, f filter.Filter) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
-		traceChannelValueChangeWithComment(m, ch, "filter", c.filter, f, "SetChannelFilter")
+		traceChannelStateChange(m, ch, "filter", c.filter, f, "SetChannelFilter")
 		c.filter = f
 		m.actualOutputs[ch].OutputFilter = f
 		return nil
@@ -623,7 +623,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Star
 
 			traceChannelOptionalValueResetWithComment(m, ch, "newNote.Period", c.newNote.Period, "StartChannelPortaToNote")
 			c.newNote.Period.Reset()
-			traceChannelValueChangeWithComment(m, ch, "target.PortaPeriod", c.target.PortaPeriod, p, "StartChannelPortaToNote")
+			traceChannelStateChange(m, ch, "target.PortaPeriod", c.target.PortaPeriod, p, "StartChannelPortaToNote")
 			c.target.PortaPeriod = p
 			c.target.PortaReachedFromBelow = false
 			if profile, ok := c.memory.(interface{ DeferOPLPortamento() bool }); ok && profile.DeferOPLPortamento() && c.target.Inst != nil {
@@ -674,12 +674,16 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) slid
 				return err
 			}
 
-			traceChannelValueChangeWithComment(m, ch, "target.Period", p, tp, "DoChannelPortaToNote (%d)", delta)
+			traceChannelStateChange(m, ch, "target.Period", p, tp, "DoChannelPortaToNote (%d)", delta)
 			return freqMod.SetPeriod(tp)
 		}
 
 		return nil
 	})
+}
+
+type zeroSpeedPorta[Pitch period.Period] interface {
+	ITZeroSpeedPorta(target Pitch) Pitch
 }
 
 func slidePorta[Pitch period.Period](pc period.PeriodConverter[Pitch], mode PatternLoopMode, current Pitch, target *Pitch, fromBelow *bool, delta period.Delta, combined bool) (Pitch, error) {
@@ -694,14 +698,8 @@ func slidePorta[Pitch period.Period](pc period.PeriodConverter[Pitch], mode Patt
 	}
 
 	if mode == LoopIT && combined && delta == 0 {
-		switch pitch := any(current).(type) {
-		case period.Linear:
-			pitch.Finetune = max(any(*target).(period.Linear).Finetune, pitch.Finetune-1)
-			next = any(pitch).(Pitch)
-		case period.Amiga:
-			next = any(max(pitch, any(*target).(period.Amiga))).(Pitch)
-		case period.Hertz:
-			next = any(max(pitch, any(*target).(period.Hertz))).(Pitch)
+		if pitch, ok := any(current).(zeroSpeedPorta[Pitch]); ok {
+			next = pitch.ITZeroSpeedPorta(*target)
 		}
 	} else if mode == LoopFT2 && *fromBelow && below {
 		next = *target
@@ -729,7 +727,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 				return err
 			}
 
-			traceChannelValueChangeWithComment(m, ch, "target.Period", p, tp, "DoChannelPortaDown (%d)", delta)
+			traceChannelStateChange(m, ch, "target.Period", p, tp, "DoChannelPortaDown (%d)", delta)
 			freqMod.SetPeriod(tp)
 		}
 		return nil
@@ -745,7 +743,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 				return err
 			}
 
-			traceChannelValueChangeWithComment(m, ch, "target.Period", p, tp, "DoChannelPortaUp (%d)", delta)
+			traceChannelStateChange(m, ch, "target.Period", p, tp, "DoChannelPortaUp (%d)", delta)
 			if m.ticker.mode == LoopIT && !p.IsInvalid() && tp.IsInvalid() {
 				c.cv.Stop()
 				return nil
@@ -800,7 +798,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 				})
 				switch {
 				case m.ticker.mode == LoopIT && c.target.Inst != nil:
-					tp, ratio = itArpeggioPitch(m.ms.PeriodConverter, tp, delta, c.cv.GetSampleRate())
+					tp, ratio = m.arpeggios.it(m.ms.PeriodConverter, tp, delta, c.cv.GetSampleRate())
 				case nativeXM && xm && c.target.Inst != nil:
 					if ft2.FT2Arpeggio() {
 						tp = tuned.Arpeggio(tp, delta, c.target.Finetune)
@@ -810,10 +808,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 					}
 
 				case xm && ft2.FT2Arpeggio() && c.target.Inst != nil:
-					tp, ratio = xmArpeggioPitch(m.ms.PeriodConverter, tp, delta, int(c.target.Inst.Static.RelativeNoteNumber), c.cv.GetSampleRate())
+					tp, ratio = xmArpeggioPitch(m.arpeggios, m.ms.PeriodConverter, tp, delta, int(c.target.Inst.Static.RelativeNoteNumber), c.cv.GetSampleRate())
 				case m.ticker.mode == LoopMOD:
 					mode, ok := c.memory.(interface{ IsProTracker() bool })
-					tp, ratio = modArpeggioPitch(m.ms.PeriodConverter, tp, delta, ok && mode.IsProTracker())
+					tp, ratio = m.arpeggios.mod(m.ms.PeriodConverter, tp, delta, ok && mode.IsProTracker())
 				case m.ticker.mode == LoopST3 && c.target.Inst != nil:
 					tp = m.periodAtRate(note.Normal(int(c.prev.Semitone)+int(delta)), c.cv.GetSampleRate())
 				default:
@@ -825,7 +823,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 				tuned.SetArpeggioRatio(ratio)
 			}
 
-			traceChannelValueChangeWithComment(m, ch, "target.Period", p, tp, "DoChannelArpeggio")
+			traceChannelStateChange(m, ch, "target.Period", p, tp, "DoChannelArpeggio")
 			return freqMod.SetPeriod(tp)
 		}
 

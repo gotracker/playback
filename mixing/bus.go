@@ -363,10 +363,7 @@ func (route SourceRoute) AddReturn(output *StereoMixer, frames []StereoFrame) {
 		return
 	}
 
-	for index, pair := range frames {
-		output.Frames[index][0] += pair[0]
-		output.Frames[index][1] += pair[1]
-	}
+	StereoSum{}.Mix(output.Frames, frames)
 }
 
 func (graph *BusGraph) SourceLevels(slot int, source any) (dry, wet float64) {

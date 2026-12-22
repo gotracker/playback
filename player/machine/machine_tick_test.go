@@ -18,7 +18,7 @@ func TestTickRequiresSampler(t *testing.T) {
 	m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{}
 
 	if err := m.Tick(nil); err == nil {
-		t.Fatalf("expected error when sampler is nil")
+		t.Fatal("expected error when sampler is nil")
 	}
 }
 
@@ -26,7 +26,7 @@ func TestRenderRequiresSampler(t *testing.T) {
 	m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{}
 
 	if err := m.Render(nil); err == nil {
-		t.Fatalf("expected error when sampler is nil")
+		t.Fatal("expected error when sampler is nil")
 	}
 }
 
@@ -37,7 +37,8 @@ func TestAdvanceStopsWhenSongStops(t *testing.T) {
 
 	err := m.Advance()
 	if !errors.Is(err, song.ErrStopSong) {
-		t.Fatalf("expected song.ErrStopSong, got %v", err)
+		t.Fatalf("expected song.ErrStopSong, got %v",
+			err)
 	}
 }
 
@@ -45,31 +46,40 @@ func TestExtraTicksAndRepeats(t *testing.T) {
 	m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{}
 
 	if err := m.AddExtraTicks(2); err != nil {
-		t.Fatalf("AddExtraTicks unexpected error: %v", err)
+		t.Fatalf("AddExtraTicks unexpected error: %v",
+			err)
 	}
+
 	if m.extraTicks != 2 {
-		t.Fatalf("expected extraTicks=2, got %d", m.extraTicks)
+		t.Fatalf("expected extraTicks=2, got %d",
+			m.extraTicks)
 	}
 
 	if err := m.RowRepeat(3); err != nil {
-		t.Fatalf("RowRepeat unexpected error: %v", err)
+		t.Fatalf("RowRepeat unexpected error: %v",
+			err)
 	}
+
 	if m.repeats != 3 {
-		t.Fatalf("expected repeats=3, got %d", m.repeats)
+		t.Fatalf("expected repeats=3, got %d",
+			m.repeats)
 	}
 
 	if !m.consumeRepeat() {
-		t.Fatalf("expected consumeRepeat to report true")
+		t.Fatal("expected consumeRepeat to report true")
 	}
+
 	if m.repeats != 2 {
-		t.Fatalf("expected repeats decremented to 2, got %d", m.repeats)
+		t.Fatalf("expected repeats decremented to 2, got %d",
+			m.repeats)
 	}
 
 	if err := m.AddExtraTicks(-1); err == nil {
-		t.Fatalf("expected error for negative extra ticks")
+		t.Fatal("expected error for negative extra ticks")
 	}
+
 	if err := m.RowRepeat(-1); err == nil {
-		t.Fatalf("expected error for negative repeats")
+		t.Fatal("expected error for negative repeats")
 	}
 }
 

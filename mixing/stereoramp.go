@@ -7,8 +7,6 @@ import (
 
 const rampUnit = 1 << 12
 
-const MixScale = 1 << 27
-
 func decayOffset(units int64) int64 {
 	if units > 0 {
 		return units - (units+255)/256
@@ -68,7 +66,7 @@ func (r *StereoRamp) ApplyStem(data *Data, unity panning.PanMixer) {
 			input := sample.StaticMatrix[lane]
 			value := input.ApplySingle(level)
 			if r.IntegerMixer && (value >= 0.125 || value <= -0.125) {
-				units := int32(float64(input) * float64(level) * MixScale)
+				units := integerProduct(input, level)
 				if int32(value*MixScale) != units {
 					data.residuals = append(data.residuals, stemResidual{frame, lane, units})
 				}

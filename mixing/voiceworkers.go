@@ -5,67 +5,8 @@ import (
 	"math"
 	"sync"
 
-	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing/panning"
-	"github.com/gotracker/playback/mixing/sampling"
 )
-
-type VoiceJob struct {
-	Slot      int
-	Source    sampling.SampleStream
-	Filter    SampleFilter
-	Pos       sampling.Pos
-	Step      float32
-	Increment sampling.Increment
-	Pan       panning.Position
-	Stem      MixBuffer
-	Send      *StereoMixer
-	Weight    uint8
-
-	insert   filter.Filter
-	amiga    filter.AmigaLPF
-	resonant filter.ResonantFilter
-}
-
-func (job *VoiceJob) increment() sampling.Increment {
-	if job.Increment != 0 {
-		return job.Increment
-	}
-
-	return sampling.NewIncrement(float64(job.Step))
-}
-
-func (job *VoiceJob) destination(stereo *StereoMixer) *StereoMixer {
-	if job.Send != nil {
-		return job.Send
-	}
-
-	return stereo
-}
-
-func (job *VoiceJob) SaveInsert(insert filter.Filter) bool {
-	switch stage := insert.(type) {
-	case nil:
-	case *filter.AmigaLPF:
-		job.amiga = *stage
-	case *filter.ResonantFilter:
-		job.resonant = *stage
-	default:
-		return false
-	}
-
-	job.insert = insert
-	return true
-}
-
-func (job *VoiceJob) RestoreInsert() {
-	switch stage := job.insert.(type) {
-	case *filter.AmigaLPF:
-		*stage = job.amiga
-	case *filter.ResonantFilter:
-		*stage = job.resonant
-	}
-}
 
 type VoiceWorkers struct {
 	helpers   []voiceWorker
@@ -76,16 +17,6 @@ type VoiceWorkers struct {
 	schedule  workerSchedule
 	ready     sync.WaitGroup
 	stopped   sync.WaitGroup
-}
-
-type voiceWorker struct {
-	start   chan []VoiceJob
-	frames  []StereoFrame
-	integer []mixFrame
-	stereo  StereoMixer
-	premix  Mixer
-	center  panning.PanMixer
-	stats   Telemetry
 }
 
 func NewVoiceWorkers(count, maxVoices, maxFrames int) (*VoiceWorkers, error) {
@@ -119,7 +50,7 @@ func (pool *VoiceWorkers) Close() {
 	}
 
 	pool.stopped.Wait()
-	pool.helpers, pool.jobs, pool.frames = nil, nil, nil
+	pool.helpers, pool.jobs, pool.frames, pool.integer = nil, nil, nil, nil
 	pool.schedule = workerSchedule{}
 }
 
@@ -129,48 +60,6 @@ func (pool *VoiceWorkers) Jobs(frames int) []VoiceJob {
 	}
 
 	return pool.jobs
-}
-
-func (worker *voiceWorker) run(pool *VoiceWorkers) {
-	defer pool.stopped.Done()
-	for jobs := range worker.start {
-		worker.render(jobs)
-		pool.ready.Done()
-	}
-}
-
-func (worker *voiceWorker) render(jobs []VoiceJob) {
-	size := len(worker.frames) / len(jobs)
-	for index := range jobs {
-		job := &jobs[index]
-		if worker.frames == nil {
-			job.Pos = worker.premix.MixVoiceFixed(job.Stem, worker.center, job.Source, job.Filter, job.Pos, job.increment())
-			continue
-		}
-
-		end := (index + 1) * size
-		worker.stereo.Frames = worker.frames[index*size : end : end]
-		clear(worker.stereo.Frames)
-		worker.stereo.integer = nil
-		if worker.integer != nil && VoiceRamp(job.Source) != nil {
-			worker.stereo.integer = worker.integer[index*size : end : end]
-			clear(worker.stereo.integer)
-		}
-
-		job.Pos = worker.stereo.MixVoiceFixed(job.Slot, job.Pan, job.Source, job.Filter, job.Pos, job.increment())
-	}
-
-	worker.center = nil
-}
-
-const monoWeight = 2
-
-func (job *VoiceJob) weight() int {
-	if job.Weight == 0 {
-		return monoWeight
-	}
-
-	return int(job.Weight)
 }
 
 func (pool *VoiceWorkers) width(count, frames, work int) int {
@@ -317,12 +206,8 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 		for index := range count - caller {
 			job := &pool.jobs[caller+index]
 			bus := job.destination(stereo)
-			if integer && VoiceRamp(job.Source) != nil {
-				for frame, sample := range pool.integer[index*size : (index+1)*size] {
-					bus.integer[frame][0] += sample[0]
-					bus.integer[frame][1] += sample[1]
-				}
-
+			if job.integer != nil {
+				integerSum{}.Mix(bus.integer, job.integer)
 				continue
 			}
 
@@ -334,10 +219,7 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 				}
 			}
 
-			for frame, sample := range frames {
-				bus.Frames[frame][0] += sample[0]
-				bus.Frames[frame][1] += sample[1]
-			}
+			StereoSum{}.Mix(bus.Frames, frames)
 		}
 	}
 }
