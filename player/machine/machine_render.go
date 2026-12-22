@@ -22,8 +22,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DrainPremix(s *sampler.Sampler) (bool, error) {
-	if s == nil || s.Stereo != nil || s.OnGenerate == nil || s.SampleRate <= 0 {
-		return false, errors.New("premix drain requires a positive sample rate and OnGenerate")
+	if err := validateSampler(s); err != nil {
+		return false, err
+	}
+
+	if s.Stereo != nil || s.OnGenerate == nil {
+		return false, errors.New("premix drain requires a premix sampler with OnGenerate")
 	}
 
 	remaining := max(m.echoes.pending(), m.buffers.swapOffset.Pending())
@@ -287,7 +291,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queu
 			job.RestoreInsert()
 			err = prior
 		} else {
-			source.Tick()
+			err = voice.FinishTick(source, err)
 		}
 
 		*job = mixing.VoiceJob{}

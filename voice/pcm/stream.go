@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"sync"
 	"sync/atomic"
 
 	"github.com/gotracker/playback/mixing/volume"
@@ -13,23 +12,7 @@ import (
 
 var ErrUnderrun = errors.New("sample page not ready")
 
-type StreamConfig struct {
-	PageFrames int
-	Pages      int
-}
-
 type PageDecoder func(ctx context.Context, first int, dst []volume.Matrix) error
-
-type streamPage struct {
-	mu     sync.RWMutex
-	first  int
-	frames []volume.Matrix
-}
-
-type pageRequest struct {
-	first int
-	ready chan struct{}
-}
 
 type Stream struct {
 	baseSampleData
@@ -41,28 +24,6 @@ type Stream struct {
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
 	done       chan struct{}
-}
-
-func (cfg StreamConfig) normalize(length, channels int) (StreamConfig, error) {
-	if cfg.PageFrames == 0 {
-		cfg.PageFrames = 4096
-	}
-
-	if cfg.Pages == 0 {
-		cfg.Pages = 4
-	}
-
-	if length <= 0 || channels < 1 || channels > len(volume.StaticMatrix{}) || cfg.PageFrames < 1 || cfg.Pages < 2 {
-		return StreamConfig{}, errors.New("invalid sample or stream dimensions")
-	}
-
-	cfg.PageFrames = min(cfg.PageFrames, length)
-	cfg.Pages = min(cfg.Pages, max(2, 1+(length-1)/cfg.PageFrames))
-	if cfg.Pages > math.MaxInt/64 || cfg.PageFrames > math.MaxInt/32/(cfg.Pages+1) {
-		return StreamConfig{}, ErrIndexOutOfRange
-	}
-
-	return cfg, nil
 }
 
 func NewStream(length, channels int, cfg StreamConfig, decode PageDecoder) (*Stream, error) {
@@ -87,7 +48,7 @@ func NewStream(length, channels int, cfg StreamConfig, decode PageDecoder) (*Str
 	}
 
 	for idx := range stream.pages {
-		stream.pages[idx].first = -1
+		stream.pages[idx].first.Store(-1)
 		stream.pages[idx].frames = make([]volume.Matrix, cfg.PageFrames)
 	}
 
@@ -148,7 +109,7 @@ func (s *Stream) run(decode PageDecoder) {
 				return
 			}
 
-			if _, ok := s.lookup(req.first); !ok {
+			if s.pageAt(req.first) == nil {
 				count := min(s.pageFrames, s.length-req.first)
 				if err := decode(s.ctx, req.first, spare[:count:count]); err != nil {
 					s.cancel(err)
@@ -162,15 +123,11 @@ func (s *Stream) run(decode PageDecoder) {
 					}
 				}
 
-				if req.first > 0 && s.pages[next].first == req.first-s.pageFrames {
+				if req.first > 0 && s.pages[next].first.Load() == int64(req.first-s.pageFrames) {
 					next = (next + 1) % len(s.pages)
 				}
 
-				page := &s.pages[next]
-				page.mu.Lock()
-				page.first = req.first
-				page.frames, spare = spare, page.frames
-				page.mu.Unlock()
+				spare = s.pages[next].replace(req.first, spare)
 				next = (next + 1) % len(s.pages)
 			}
 
@@ -182,29 +139,20 @@ func (s *Stream) run(decode PageDecoder) {
 	}
 }
 
-func (s *Stream) lookup(index int) (volume.Matrix, bool) {
-	first := index - index%s.pageFrames
+func (s *Stream) pageAt(first int) *streamPage {
 	for idx := range s.pages {
 		page := &s.pages[idx]
-		if !page.mu.TryRLock() {
-			continue
+		if page.first.Load() == int64(first) {
+			return page
 		}
-
-		if page.first == first {
-			frame := page.frames[index-first]
-			page.mu.RUnlock()
-			return frame, true
-		}
-
-		page.mu.RUnlock()
 	}
 
-	return volume.Matrix{}, false
+	return nil
 }
 
 func (s *Stream) request(first int) {
 	key := int64(first) + 1
-	if s.pending.Swap(key) == key {
+	if s.pending.Load() == key || s.pending.Swap(key) == key {
 		return
 	}
 
@@ -252,17 +200,18 @@ func (s *Stream) ReadFrame(index int) (volume.Matrix, error) {
 		return volume.Matrix{Channels: s.channels}, context.Cause(s.ctx)
 	}
 
-	frame, ok := s.lookup(index)
+	offset := index % s.pageFrames
+	first := index - offset
+	frame, ok := s.pageAt(first).read(first, offset)
 	if !ok {
-		s.request(index - index%s.pageFrames)
+		s.request(first)
 		s.underruns.Add(1)
 		return volume.Matrix{Channels: s.channels}, ErrUnderrun
 	}
 
-	offset := index % s.pageFrames
-	if offset >= s.pageFrames/2 && s.length-(index-offset) > s.pageFrames {
-		next := index - offset + s.pageFrames
-		if _, ready := s.lookup(next); !ready {
+	if offset >= s.pageFrames/2 && s.length-first > s.pageFrames {
+		next := first + s.pageFrames
+		if s.pageAt(next) == nil {
 			s.request(next)
 		}
 	}

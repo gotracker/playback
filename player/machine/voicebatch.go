@@ -31,8 +31,7 @@ func (batch *voiceBatch[TPeriod]) flush(frame *renderFrame) error {
 			}
 		}
 
-		err = source.SetPos(job.Pos)
-		source.Tick()
+		err = voice.FinishTick(source, source.SetPos(job.Pos))
 		if err != nil {
 			for later := index + 1; later < len(jobs); later++ {
 				jobs[later].RestoreInsert()

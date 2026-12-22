@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/gotracker/playback/frequency"
@@ -88,8 +89,11 @@ func (p *stubDetailPanMixer) GetMixingMatrix(pan panning.Position, sep float32) 
 func (p *stubDetailPanMixer) NumChannels() int { return 2 }
 
 type stubFilter struct {
-	calls int
+	calls    int
+	endFrame int
 }
+
+func (f *stubFilter) PrepareSampleEnd(frames int, _ panning.Position) { f.endFrame = frames }
 
 func (f *stubFilter) ApplyFilter(dry volume.Matrix) volume.Matrix {
 	f.calls++
@@ -111,40 +115,184 @@ type stubRenderSampler struct {
 	pan          panning.Position
 	period       stubPeriod
 	tickCount    int
+	tickErr      error
+	posErr       error
+	end          int
+	cut          int
 	sampleCalls  []sampling.Pos
 }
 
+func (s *stubRenderSampler) SampleEnd() int                          { return s.end }
+func (s *stubRenderSampler) CutFrame() int                           { return s.cut }
 func (s *stubRenderSampler) Clone(_ bool) Voice                      { return s }
 func (s *stubRenderSampler) DumpState(index.Channel, tracing.Tracer) {}
 func (s *stubRenderSampler) Reset() error                            { return nil }
+
 func (s *stubRenderSampler) SetPlaybackRate(rate frequency.Frequency) error {
 	s.playbackRate = rate
 	return nil
 }
-func (s *stubRenderSampler) Attack()                            {}
-func (s *stubRenderSampler) Release()                           {}
-func (s *stubRenderSampler) Fadeout()                           {}
-func (s *stubRenderSampler) Stop()                              {}
-func (s *stubRenderSampler) Tick() error                        { s.tickCount++; return nil }
-func (s *stubRenderSampler) RowEnd() error                      { return nil }
-func (s *stubRenderSampler) IsDone() bool                       { return s.done }
-func (s *stubRenderSampler) SetMuted(muted bool) error          { s.muted = muted; return nil }
+
+func (s *stubRenderSampler) Attack()  {}
+func (s *stubRenderSampler) Release() {}
+func (s *stubRenderSampler) Fadeout() {}
+func (s *stubRenderSampler) Stop()    {}
+
+func (s *stubRenderSampler) Tick() error {
+	s.tickCount++
+	return s.tickErr
+}
+
+func (s *stubRenderSampler) RowEnd() error { return nil }
+func (s *stubRenderSampler) IsDone() bool  { return s.done }
+
+func (s *stubRenderSampler) SetMuted(muted bool) error {
+	s.muted = muted
+	return nil
+}
+
 func (s *stubRenderSampler) IsMuted() bool                      { return s.muted }
 func (s *stubRenderSampler) GetSampleRate() frequency.Frequency { return s.sampleRate }
 func (s *stubRenderSampler) IsActive() bool                     { return s.active }
+
 func (s *stubRenderSampler) SetPos(pos sampling.Pos) error {
 	s.setPosValue = pos
 	s.pos = pos
-	return nil
+	return s.posErr
 }
+
 func (s *stubRenderSampler) GetPos() (sampling.Pos, error)       { return s.pos, nil }
 func (s *stubRenderSampler) GetFinalPeriod() (stubPeriod, error) { return s.period, nil }
 func (s *stubRenderSampler) GetFinalVolume() volume.Volume       { return 1 }
 func (s *stubRenderSampler) GetFinalPan() panning.Position       { return s.pan }
+
 func (s *stubRenderSampler) GetSample(pos sampling.Pos) volume.Matrix {
 	s.sampleCalls = append(s.sampleCalls, pos)
 	v := float32(pos.Pos + 1)
 	return volume.Matrix{StaticMatrix: volume.StaticMatrix{volume.Volume(v), volume.Volume(-v)}, Channels: 2}
+}
+
+func TestVoiceTickErrors(t *testing.T) {
+	failure := errors.New("tick failed")
+	position := errors.New("cursor failed")
+	source := &stubRenderSampler{active: true, tickErr: failure}
+	converter := stubPeriodConverter{samplerAdd: 1}
+	details := mixer.Details{SampleRate: 48000, Samples: 1, Mix: &mixing.Mixer{Channels: 2}, Panmixer: mixing.PanMixerStereo}
+	data, err := RenderAndTick[stubPeriod](source, converter, &stubPanMatrix{}, details, &stubFilter{})
+	if data != nil || err != failure || source.tickCount != 1 {
+		t.Fatalf("premix: data %v, tick count %d, err %v",
+			data,
+			source.tickCount,
+			err)
+	}
+
+	var bus mixing.StereoMixer
+	bus.Begin(1, 1)
+	if err := RenderStereoAndTick[stubPeriod](source, converter, details, &stubFilter{}, &bus, 0); err != failure || source.tickCount != 2 {
+		t.Fatalf("stereo: tick count %d, err %v",
+			source.tickCount,
+			err)
+	}
+
+	source.posErr = position
+	err = AdvanceAndTick[stubPeriod](source, converter, details)
+	if !errors.Is(err, failure) || !errors.Is(err, position) || source.tickCount != 3 {
+		t.Fatalf("virtual: tick count %d, err %v",
+			source.tickCount,
+			err)
+	}
+}
+
+func TestReverseSampleEnd(t *testing.T) {
+	position := sampling.Pos{Pos: 7}
+	position.SetPhase(^uint32(0))
+	position.SetReverse(true)
+	source := &stubRenderSampler{active: true, end: 8, pos: position}
+	bus := &mixing.StereoMixer{}
+	sink := &stubFilter{}
+	for tick, want := range []int{0, 4} {
+		bus.Begin(4, 1)
+		err := RenderStereoAndTick[stubPeriod](source, stubPeriodConverter{samplerAdd: 1}, mixer.Details{SampleRate: 48000, Samples: 4}, sink, bus, 0)
+		if err != nil || sink.endFrame != want {
+			t.Fatalf("tick %d: end %d, want %d, err %v",
+				tick,
+				sink.endFrame,
+				want,
+				err)
+		}
+	}
+
+	for _, reverse := range []bool{false, true} {
+		for _, phase := range []uint32{0, 1, 1 << 31, ^uint32(0)} {
+			for _, ratio := range []float64{0.5, 1, 1.25, 3} {
+				start := sampling.Pos{Pos: 2}
+				start.SetPhase(phase)
+				start.SetReverse(reverse)
+				step := sampling.NewIncrement(ratio)
+				count := 0
+				for cursor := start; cursor.Pos >= 0 && cursor.Pos < source.end; cursor.Advance(step) {
+					count++
+				}
+				if got := SampleEndFrame(source, start, step, 16); got != count {
+					t.Fatalf("reverse=%t phase=%x step=%g: end %d, want %d",
+						reverse,
+						phase,
+						ratio,
+						got,
+						count)
+				}
+			}
+		}
+	}
+
+	source.cut = 3
+	if got := SampleEndFrame(source, position, sampling.NewIncrement(1), 8); got != 3 {
+		t.Fatalf("earlier cut lost: %d",
+			got)
+	}
+}
+
+func TestVirtualAdvanceFallback(t *testing.T) {
+	for _, bounce := range []bool{false, true} {
+		for _, ratio := range []float64{0.75, 1.25, -0.25, 1 << 28} {
+			start := sampling.Pos{Pos: 7}
+			start.SetPhase(0xabcdef01)
+			if bounce {
+				start.SetPingPong(2, 9, true)
+			} else {
+				start.SetReverse(ratio > 0 && ratio < 2)
+			}
+
+			source := &stubRenderSampler{active: true, pos: start}
+			details := mixer.Details{SampleRate: 48000, Samples: 27}
+			want := start
+			for range details.Samples {
+				want.Advance(sampling.NewIncrement(ratio))
+			}
+
+			err := AdvanceAndTick[stubPeriod](source, stubPeriodConverter{samplerAdd: ratio}, details)
+			if err != nil || source.pos != want || source.tickCount != 1 || len(source.sampleCalls) != 0 {
+				t.Fatalf("bounce=%t step=%g: pos %+v, want %+v, err %v",
+					bounce,
+					ratio,
+					source.pos,
+					want,
+					err)
+			}
+		}
+	}
+}
+
+func BenchmarkVirtualAdvance(b *testing.B) {
+	source := &stubRenderSampler{active: true}
+	var converter period.PeriodConverter[stubPeriod] = stubPeriodConverter{samplerAdd: 44100.0 / 48000}
+	details := mixer.Details{SampleRate: 48000, Samples: 960}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := AdvanceAndTick(source, converter, details); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func TestRenderFixedPhase(t *testing.T) {

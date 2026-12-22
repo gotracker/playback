@@ -1,7 +1,6 @@
 package pcm
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -154,79 +153,42 @@ func NewSample(data []byte, length int, channels int, format SampleDataFormat) S
 }
 
 func ConvertTo(from Sample, format SampleDataFormat) (Sample, error) {
-	cvt := &bytes.Buffer{}
-	length := from.Length()
-	channels := from.Channels()
+	if int(format) >= len(sampleEncoders) || sampleEncoders[format] == nil {
+		return nil, errors.New("unhandled format type")
+	}
+
+	if from == nil {
+		return nil, errors.New("missing PCM source")
+	}
+
+	length, channels := from.Length(), from.Channels()
+	width := getSampleBytes(format)
+	if channels < 1 || channels > len(volume.StaticMatrix{}) || length < 0 || length > math.MaxInt/channels/width {
+		return nil, ErrIndexOutOfRange
+	}
+
+	encode := sampleEncoders[format]
+	data := make([]byte, length*channels*width)
+	dst := data
 	reader := NewFrameReader(from)
-	for i := 0; i < length; i++ {
-		samp, err := reader.ReadFrame(i)
+	for index := range length {
+		frame, err := reader.ReadFrame(index)
 		if err != nil {
 			return nil, err
 		}
 
-		for c := 0; c < channels; c++ {
-			var vol volume.Volume
-			if samp.Channels > c {
-				vol = samp.StaticMatrix[c]
+		for lane := range channels {
+			var value volume.Volume
+			if lane < frame.Channels {
+				value = frame.Get(lane)
 			}
-			switch format {
-			case SampleDataFormat8BitUnsigned:
-				cv := (vol * 0x80) + 0x80
-				if err := binary.Write(cvt, binary.LittleEndian, uint8(cv)); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat8BitSigned:
-				cv := (vol * 0x80)
-				if err := binary.Write(cvt, binary.LittleEndian, int8(cv)); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat16BitLEUnsigned:
-				cv := (vol * 0x8000) + 0x8000
-				if err := binary.Write(cvt, binary.LittleEndian, uint16(cv)); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat16BitLESigned:
-				cv := (vol * 0x8000)
-				if err := binary.Write(cvt, binary.LittleEndian, int16(cv)); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat16BitBEUnsigned:
-				cv := (vol * 0x8000) + 0x8000
-				if err := binary.Write(cvt, binary.BigEndian, uint16(cv)); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat16BitBESigned:
-				cv := (vol * 0x8000)
-				if err := binary.Write(cvt, binary.BigEndian, int16(cv)); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat32BitLEFloat:
-				cv := vol
-				if err := binary.Write(cvt, binary.LittleEndian, math.Float32bits(float32(cv))); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat32BitBEFloat:
-				cv := vol
-				if err := binary.Write(cvt, binary.BigEndian, math.Float32bits(float32(cv))); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat64BitLEFloat:
-				cv := vol
-				if err := binary.Write(cvt, binary.LittleEndian, math.Float64bits(float64(cv))); err != nil {
-					return nil, err
-				}
-			case SampleDataFormat64BitBEFloat:
-				cv := vol
-				if err := binary.Write(cvt, binary.BigEndian, math.Float64bits(float64(cv))); err != nil {
-					return nil, err
-				}
-			default:
-				return nil, errors.New("unhandled format type")
-			}
+
+			encode(dst[:width], value)
+			dst = dst[width:]
 		}
 	}
-	to := NewSample(cvt.Bytes(), length, channels, format)
-	return to, nil
+
+	return NewSample(data, length, channels, format), nil
 }
 
 func NewSampleFromBase64(channels int, format SampleDataFormat, data string) Sample {

@@ -430,7 +430,16 @@ func (current *workerVoice) Tick() error {
 type workerErrorVoice struct {
 	workerVoice
 	setPosErr error
+	tickErr   error
 	commits   *[]int
+}
+
+func (current *workerErrorVoice) Tick() error {
+	if err := current.workerVoice.Tick(); err != nil {
+		return err
+	}
+
+	return current.tickErr
 }
 
 func (current *workerErrorVoice) SetPos(pos sampling.Pos) error {
@@ -474,6 +483,7 @@ func TestWorkerError(t *testing.T) {
 	out.Workers = pool
 	prepareErr := errors.New("invalid period")
 	commitErr := errors.New("invalid cursor")
+	tickErr := errors.New("invalid tick")
 	for _, test := range []struct {
 		name        string
 		firstErr    error
@@ -483,19 +493,25 @@ func TestWorkerError(t *testing.T) {
 	}{
 		{"Prepare", prepareErr, nil, []int{0}, 1},
 		{"SetPos", commitErr, nil, []int{0, 1}, 4},
+		{"Tick", tickErr, nil, []int{0, 1}, 4},
+		{"TickBeforePrepare", tickErr, prepareErr, []int{0, 1}, 2},
 		{"SetPosBeforePrepare", commitErr, prepareErr, []int{0, 1}, 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			order, commits = nil, nil
-			if test.firstErr == commitErr {
+			switch test.firstErr {
+			case commitErr:
 				voices[1].setPosErr = commitErr
-			} else {
+			case tickErr:
+				voices[1].tickErr = tickErr
+			default:
 				voices[1].err = prepareErr
 			}
 
 			voices[2].err = test.laterErr
 			before := out.Stereo.Telemetry.WorkerVoices
 			err := engine.Render(out)
+			voices[1].tickErr = nil
 			voices[1].err, voices[1].setPosErr, voices[2].err = nil, nil, nil
 			if err != test.firstErr || !slices.Equal(commits, test.wantCommits) || !slices.Equal(order, []int{0, 1}) || out.Stereo.Telemetry.WorkerVoices-before != test.wantJobs {
 				t.Errorf("error=%v commits=%v ticks=%v jobs=%d",

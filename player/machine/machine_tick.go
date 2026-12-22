@@ -8,15 +8,15 @@ import (
 )
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Tick(s *sampler.Sampler) error {
-	if s == nil {
-		return errors.New("sampler is required; call Advance() for sequencing-only")
+	if err := validateSampler(s); err != nil {
+		return err
 	}
 
 	if err := m.Advance(); err != nil {
 		return err
 	}
 
-	return m.Render(s)
+	return m.renderCurrent(s)
 }
 
 // Advance prepares one tick and leaves its position and effects in place for Render.
@@ -42,16 +42,32 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Adva
 	return nil
 }
 
+func validateSampler(s *sampler.Sampler) error {
+	if s == nil {
+		return errors.New("sampler is required; call Advance() for sequencing-only")
+	}
+
+	if s.Stereo != nil {
+		if s.Mixer().Channels != 2 || s.OnGenerate != nil || s.SampleRate <= 0 {
+			return errors.New("direct stereo requires two channels, a positive sample rate and nil OnGenerate")
+		}
+	} else if s.SampleRate <= 0 || s.GetPanMixer() == nil {
+		return errors.New("premix requires a positive sample rate and 1, 2 or 4 channels")
+	}
+
+	return nil
+}
+
 // Render produces audio for the current state using the provided sampler.
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Render(s *sampler.Sampler) error {
-	if s == nil {
-		return errors.New("sampler is nil")
+	if err := validateSampler(s); err != nil {
+		return err
 	}
 
-	if s.Stereo != nil && (s.Mixer().Channels != 2 || s.OnGenerate != nil || s.SampleRate <= 0) {
-		return errors.New("direct stereo requires two channels, a positive sample rate and nil OnGenerate")
-	}
+	return m.renderCurrent(s)
+}
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderCurrent(s *sampler.Sampler) error {
 	if m.opl2Enabled && m.opl2Rate != s.SampleRate && m.ms.OPL2Enabled {
 		if err := m.setupOPL2(s); err != nil {
 			return err
@@ -145,17 +161,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onRo
 		return err
 	}
 
-	for i := range m.actualOutputs {
-		rc := &m.actualOutputs[i]
-		if v := rc.GetVoice(); v != nil {
-			v.RowEnd()
-		}
-	}
-
-	for i := range m.virtualOutputs {
-		rc := &m.virtualOutputs[i]
-		if v := rc.GetVoice(); v != nil {
-			v.RowEnd()
+	for slot := range m.VoiceSlots() {
+		if current := m.voiceChannel(slot).GetVoice(); current != nil {
+			if err := current.RowEnd(); err != nil {
+				return err
+			}
 		}
 	}
 

@@ -11,6 +11,43 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 )
 
+func BenchmarkStreamEightTaps(b *testing.B) {
+	const pageFrames = 1024
+	data := make([]byte, 4*pageFrames)
+	stream, err := NewPCMStream(bytes.NewReader(data), len(data), 1, SampleDataFormat8BitSigned, StreamConfig{PageFrames: pageFrames})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	defer stream.Close()
+	for page := range 4 {
+		if err := stream.Prime(b.Context(), page*pageFrames); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	for _, name := range []string{"FirstHalf", "ReadAhead"} {
+		b.Run(name, func(b *testing.B) {
+			base := 2 * pageFrames
+			if name == "ReadAhead" {
+				base += pageFrames / 2
+			}
+
+			b.ReportAllocs()
+			offset := 0
+			for b.Loop() {
+				for tap := range 8 {
+					if _, err := stream.ReadFrame(base + offset + tap); err != nil {
+						b.Fatal(err)
+					}
+				}
+
+				offset = (offset + 1) % (pageFrames/2 - 7)
+			}
+		})
+	}
+}
+
 func TestStreamBoundedReads(t *testing.T) {
 	data := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
 	stream, err := NewPCMStream(bytes.NewReader(data), 7, 2, SampleDataFormat8BitSigned, StreamConfig{PageFrames: 2, Pages: 2})
@@ -68,6 +105,45 @@ func TestStreamReadAheadAfterSeek(t *testing.T) {
 
 	if _, err := stream.ReadFrame(3); err != nil {
 		t.Fatalf("next page displaced current interpolation tap: %v",
+			err)
+	}
+}
+
+func TestStreamReadAheadAfterEviction(t *testing.T) {
+	data := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	stream, err := NewPCMStream(bytes.NewReader(data), len(data), 1, SampleDataFormat8BitSigned, StreamConfig{PageFrames: 4, Pages: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	prime := func(index int) {
+		t.Helper()
+		if err := stream.Prime(t.Context(), index); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prime(4)
+	if _, err := stream.ReadFrame(3); err != nil {
+		t.Fatal(err)
+	}
+
+	old := stream.pageAt(4)
+	prime(8)
+	prime(0)
+	if _, ok := old.read(4, 0); old == nil || ok || stream.pageAt(4) != nil {
+		t.Fatal("evicted page still readable")
+	}
+
+	if _, err := stream.ReadFrame(3); err != nil {
+		t.Fatal(err)
+	}
+
+	prime(0)
+	if frame, err := stream.ReadFrame(4); err != nil || frame.Get(0) != 5.0/128 || stream.Underruns() != 0 {
+		t.Fatalf("read-ahead after eviction: %v, %v",
+			frame,
 			err)
 	}
 }

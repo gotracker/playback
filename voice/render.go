@@ -1,6 +1,8 @@
 package voice
 
 import (
+	"errors"
+
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
@@ -66,12 +68,16 @@ func SampleEndFrame(source any, pos sampling.Pos, step sampling.Increment, frame
 	}
 
 	end := sample.SampleEnd()
-	if end <= 0 || pos.Pos >= end || frames <= 0 {
+	if end <= 0 || pos.Pos < 0 || pos.Pos >= end || frames <= 0 {
 		return cut
 	}
 
-	distance := uint64(end-pos.Pos)<<32 - uint64(pos.Phase())
-	last := (distance - 1) / uint64(step)
+	lastPhase := uint64(end-1-pos.Pos)<<32 | uint64(^pos.Phase())
+	if pos.IsReverse() {
+		lastPhase = uint64(pos.Pos)<<32 | uint64(pos.Phase())
+	}
+
+	last := lastPhase / uint64(step)
 	if last < uint64(frames) && (cut == 0 || last < uint64(cut)) {
 		return int(last) + 1
 	}
@@ -79,14 +85,32 @@ func SampleEndFrame(source any, pos sampling.Pos, step sampling.Increment, frame
 	return cut
 }
 
+func FinishTick(in Voice, prior error) error {
+	tickErr := in.Tick()
+	if prior == nil {
+		return tickErr
+	}
+
+	if tickErr != nil {
+		return errors.Join(prior, tickErr)
+	}
+
+	return prior
+}
+
 func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	centerAheadPan panning.PanMixer, details mixer.Details, out mixer.ApplyFilter,
-	bus *mixing.StereoMixer, slot int, virtual bool) (*mixing.Data, error) {
+	bus *mixing.StereoMixer, slot int, virtual bool) (result *mixing.Data, err error) {
 	if in.IsDone() {
 		return nil, nil
 	}
 
-	defer in.Tick()
+	defer func() {
+		err = FinishTick(in, err)
+		if err != nil {
+			result = nil
+		}
+	}()
 
 	rs, ok := in.(RenderSampler[TPeriod])
 	if !ok {
@@ -110,8 +134,12 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	}
 
 	if virtual {
-		for range details.Samples {
-			pos.Advance(samplerAdd)
+		if next, ok := pos.ForwardSpan(samplerAdd, details.Samples); ok {
+			pos = next
+		} else {
+			for range details.Samples {
+				pos.Advance(samplerAdd)
+			}
 		}
 
 		return nil, rs.SetPos(pos)

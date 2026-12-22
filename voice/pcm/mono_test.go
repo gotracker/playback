@@ -6,6 +6,21 @@ import (
 	"github.com/gotracker/playback/mixing/volume"
 )
 
+func BenchmarkConvertTo(b *testing.B) {
+	frames := make([]volume.Matrix, 4096)
+	for index := range frames {
+		frames[index] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{0.375, -0.25}}
+	}
+
+	source := NewSampleNative(frames, len(frames), 2)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ConvertTo(source, SampleDataFormat16BitLESigned); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestLegacyReaderBounds(t *testing.T) {
 	sample := NewSample([]byte{32, 64}, 2, 1, SampleDataFormat8BitSigned)
 	sample.Seek(1)
@@ -24,8 +39,8 @@ func TestLegacyReaderBounds(t *testing.T) {
 
 func TestIndexedReadsDuringLegacySeek(t *testing.T) {
 	frames := []volume.Matrix{
-		{Channels: 1, StaticMatrix: volume.StaticMatrix{.25}},
-		{Channels: 1, StaticMatrix: volume.StaticMatrix{-.5}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{0.25}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{-0.5}},
 	}
 
 	matrix := NewSampleNative(frames, len(frames), 1)
