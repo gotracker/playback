@@ -147,9 +147,20 @@ func (m *Mixer) mixMono(dst MixBuffer, pan panning.PanMixer, src sampling.Sample
 	})
 }
 
-func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route StereoMatrix,
+func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route StereoMatrix, ramp *StereoRamp,
 	pos sampling.Pos, step sampling.Increment) (sampling.Pos, FallbackReason) {
 	return m.mono.render(src, out, pos, step, len(m.Frames), m.Telemetry, func(offset int, buf []volume.Volume) {
+		if ramp != nil {
+			for index, sample := range buf {
+				frame := offset + index
+				gain := ramp.at(frame)
+				m.Frames[frame][0] += sample.ApplySingle(gain[0])
+				m.Frames[frame][1] += sample.ApplySingle(gain[1])
+			}
+
+			return
+		}
+
 		m.addMono(m.Frames[offset:offset+len(buf)], buf, route)
 	})
 }

@@ -32,8 +32,13 @@ type Song[TPeriod period.Period] struct {
 
 	InstrumentNoteMap map[uint8]SemitoneSamples
 	ChannelSettings   []ChannelSetting
+	SampleMix         *song.SampleMix
 	FilterPlugins     map[int]filter.Info
 	ChannelPlugins    []uint32
+}
+
+func (s *Song[TPeriod]) GetSampleMix() *song.SampleMix {
+	return s.SampleMix
 }
 
 func (s *Song[TPeriod]) GetFilterPlugins() (map[int]filter.Info, []uint32) {

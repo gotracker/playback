@@ -431,6 +431,47 @@ func TestITFilterTrigger(t *testing.T) {
 	}
 }
 
+func TestITIntegerFilterHistory(t *testing.T) {
+	const unit = 1 << 15
+	for _, highpass := range []bool{false, true} {
+		stage := NewITResonantFilter(0xc0, 0xa0, false, highpass).(*ResonantFilter)
+		stage.UseIntegerMixer()
+		stage.SetPlaybackRate(44100)
+		if stage.coefficients[0] != int32(math.RoundToEven(float64(stage.a0)*(1<<24))) || stage.coefficients[0] == 0 {
+			t.Fatal("incorrect fixed-point feed coefficient")
+		}
+
+		stage.coefficients = [3]int32{1 << 23, 1 << 23, -1 << 22}
+		block := stage.Clone().(*ResonantFilter)
+		input := []volume.Volume{3.0 / unit, -3.0 / unit, 0}
+		want := []volume.Volume{1.0 / unit, 0, 0}
+		if highpass {
+			want[1] = -2.0 / unit
+		}
+
+		for idx, value := range input {
+			got := stage.Filter(volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{value, -value}})
+			if got.Get(0) != want[idx] || got.Get(1) != -want[idx] {
+				t.Fatalf("highpass=%t frame %d: %v",
+					highpass,
+					idx,
+					got)
+			}
+		}
+
+		block.ProcessMono(input[:1])
+		block.ProcessMono(input[1:])
+		if block.channels[0] != stage.channels[0] || input[0] != want[0] || input[1] != want[1] || input[2] != want[2] {
+			t.Fatal("split block lost the fractional feedback history")
+		}
+
+		block.ResetHistory()
+		if block.channels[0] != (itResonantFilterChannelData{}) {
+			t.Fatal("reset retained fixed-point history")
+		}
+	}
+}
+
 func TestITFilterHistory(t *testing.T) {
 	for _, highpass := range []bool{false, true} {
 		stage := NewITResonantFilter(0x80|96, 0x80|100, false, highpass).(*ResonantFilter)

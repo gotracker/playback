@@ -10,8 +10,9 @@ import (
 )
 
 type itResonantFilterChannelData struct {
-	ynz1 volume.Volume
-	ynz2 volume.Volume
+	ynz1  volume.Volume
+	ynz2  volume.Volume
+	fixed [2]int32
 }
 
 // ResonantFilter is a modified 2-pole resonant filter
@@ -21,6 +22,8 @@ type ResonantFilter struct {
 	b0            volume.Volume
 	b1            volume.Volume
 	subtractInput bool
+	integer       bool
+	coefficients  [3]int32
 
 	enabled             bool
 	suspended           bool
@@ -94,6 +97,13 @@ func (f *ResonantFilter) SetPlaybackRate(playback frequency.Frequency) {
 
 func (f *ResonantFilter) ResetHistory() { clear(f.channels[:]) }
 
+func (f *ResonantFilter) UseIntegerMixer() {
+	if !f.integer {
+		f.integer = true
+		f.recalculate(false)
+	}
+}
+
 func (f *ResonantFilter) Clone() Filter {
 	clone := *f
 	return &clone
@@ -129,6 +139,15 @@ func (f *ResonantFilter) ProcessChannel(channel int, buf []volume.Volume) {
 	}
 
 	state := f.channels[channel]
+	if f.integer {
+		for idx, sample := range buf {
+			buf[idx] = f.processInteger(&state.fixed, sample)
+		}
+
+		f.channels[channel] = state
+		return
+	}
+
 	previous := limitFeedback(state.ynz2)
 	for idx, sample := range buf {
 		current := limitFeedback(state.ynz1)
@@ -150,6 +169,10 @@ func (f *ResonantFilter) process(state *itResonantFilterChannelData, sample volu
 		return sample
 	}
 
+	if f.integer {
+		return f.processInteger(&state.fixed, sample)
+	}
+
 	wet := sample*f.a0 + min(max(state.ynz1, -2), 2)*f.b0 + min(max(state.ynz2, -2), 2)*f.b1
 	state.ynz2, state.ynz1 = state.ynz1, wet
 	if f.subtractInput {
@@ -157,6 +180,24 @@ func (f *ResonantFilter) process(state *itResonantFilterChannelData, sample volu
 	}
 
 	return wet
+}
+
+const filterPrecision = 24
+
+func (f *ResonantFilter) processInteger(state *[2]int32, sample volume.Volume) volume.Volume {
+	const sampleUnit, preamp = 1 << 15, 256
+	const lower, upper = math.MinInt16 * 2 * preamp, math.MaxInt16 * 2 * preamp
+	input := int32(sample*sampleUnit) * preamp
+	acc := int64(input)*int64(f.coefficients[0]) +
+		int64(min(max(state[0], lower), upper))*int64(f.coefficients[1]) +
+		int64(min(max(state[1], lower), upper))*int64(f.coefficients[2])
+	wet := int32((acc + 1<<(filterPrecision-1)) >> filterPrecision)
+	state[1], state[0] = state[0], wet
+	if f.subtractInput {
+		state[0] -= input
+	}
+
+	return volume.Volume(wet/preamp) / sampleUnit
 }
 
 func (f *ResonantFilter) recalculate(trigger bool) {
@@ -221,6 +262,15 @@ func (f *ResonantFilter) recalculate(trigger bool) {
 	f.a0 = volume.Volume(feed)
 	f.b0 = volume.Volume((loss + energy + energy) / denominator)
 	f.b1 = volume.Volume(-energy / denominator)
+	if f.integer {
+		for index, value := range [...]volume.Volume{f.a0, f.b0, f.b1} {
+			f.coefficients[index] = int32(math.RoundToEven(float64(value) * (1 << filterPrecision)))
+		}
+
+		if !f.subtractInput {
+			f.coefficients[0] = max(f.coefficients[0], 1)
+		}
+	}
 }
 
 // UpdateEnv updates the filter with the value from the filter envelope

@@ -34,6 +34,34 @@ func TestOpenMPTResampling(t *testing.T) {
 	}
 }
 
+func TestOpenMPTMixLevels(t *testing.T) {
+	var props OpenMPTProperties
+	props.Read(strings.NewReader("STPM.MMP\x04\x00\x00\x00\x00\x00.APS\x04\x00\x2c\x01\x00\x00"), 0)
+	if levels, ok := props.MixLevels.Get(); !ok || levels != 0 {
+		t.Fatalf("original mix levels: %d, set %v",
+			levels,
+			ok)
+	}
+
+	if preamp, ok := props.SamplePreAmp.Get(); !ok || preamp != 300 {
+		t.Fatalf("extended sample preamp: %d, set %v",
+			preamp,
+			ok)
+	}
+
+	var silent OpenMPTProperties
+	silent.Read(strings.NewReader("STPM.APS\x02\x00\x00\x00.MMP\x04\x00\x04"), 0)
+	if preamp, ok := silent.SamplePreAmp.Get(); !ok || preamp != 0 {
+		t.Fatalf("muted sample preamp: %d, set %v",
+			preamp,
+			ok)
+	}
+
+	if _, ok := silent.MixLevels.Get(); ok {
+		t.Fatal("accepted truncated mix levels")
+	}
+}
+
 func TestConvertFeaturesToSettings(t *testing.T) {
 	us := settings.UserSettings{}
 

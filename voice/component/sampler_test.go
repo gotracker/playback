@@ -341,6 +341,33 @@ func TestScalarPreservesSampleCursor(t *testing.T) {
 	}
 }
 
+func TestSamplerIntegerLinear(t *testing.T) {
+	raw := []byte{0, 127, 127, 0, 0, 127, 127, 0}
+	current := makePCMSampler(pcm.NewSample(raw, 4, 2, pcm.SampleDataFormat8BitSigned), &loop.Normal{Settings: loop.Settings{End: 4}}, nil)
+	current.unkeyed.mixVol = 1
+	current.settings.IntegerLinear = true
+	for _, frame := range []int{0, 3} {
+		pos := sampling.Pos{Pos: frame}
+		pos.SetPhase(0x7fffffff)
+		want := [2]volume.Volume{16254.0 / 32768, 16258.0 / 32768}
+		if frame == 3 {
+			want[0], want[1] = want[1], want[0]
+		}
+
+		scalar := current.GetSample(pos)
+		var left, right [1]volume.Volume
+		current.RenderFixed(pos, sampling.NewIncrement(0.25), [4][]volume.Volume{left[:], right[:]})
+		if scalar.Get(0) != want[0] || scalar.Get(1) != want[1] || left[0] != want[0] || right[0] != want[1] {
+			t.Fatalf("frame %d: scalar %v, block %v/%v, want %v",
+				frame,
+				scalar,
+				left,
+				right,
+				want)
+		}
+	}
+}
+
 func TestFixedLoopPhase(t *testing.T) {
 	raw := []byte{0, 0, 16, 32, 64, 96, 112, 0}
 	active := &loop.Normal{Settings: loop.Settings{Begin: 2, End: 6}}

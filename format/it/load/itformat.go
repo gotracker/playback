@@ -22,7 +22,6 @@ import (
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
-	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/feature"
@@ -39,16 +38,11 @@ func moduleHeaderToHeader(fh *itfile.ModuleHeader, linearSlides bool) (*layout.H
 		InitialSpeed:     int(fh.InitialSpeed),
 		InitialTempo:     int(fh.InitialTempo),
 		GlobalVolume:     itVolume.FineVolume(fh.GlobalVolume),
-		MixingVolume:     itVolume.FineVolume(fh.MixingVolume),
+		MixingVolume:     min(itVolume.FineVolume(fh.MixingVolume), itVolume.MaxItFineVolume),
 		LinearFreqSlides: linearSlides,
 		InitialOrder:     0,
 	}
-	switch {
-	case fh.TrackerCompatVersion < 0x200:
-		head.MixingVolume = max(itVolume.FineVolume(fh.MixingVolume*2), itVolume.MaxItFineVolume)
-	case fh.TrackerCompatVersion >= 0x200:
-		head.MixingVolume = itVolume.FineVolume(fh.MixingVolume)
-	}
+
 	return &head, nil
 }
 
@@ -106,7 +100,7 @@ func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *cha
 			return convertItFileToTypedSong[period.Amiga](f, features, true, macros, extensions...)
 		}
 
-		return convertItFileToTypedSong[period.Linear](f, features, linearSlides, macros, extensions...)
+		return convertItFileToTypedSong[period.Hertz](f, features, true, macros, extensions...)
 	}
 
 	legacy := version != 0 && version < 0x01300036 && version != 0x01300000
@@ -134,17 +128,22 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 
 	ms := settings.GetMachineSettings[TPeriod]()
 	if linearFrequencySlides {
-		if converter, ok := any(itPeriod.LegacyLinearConverter{}).(period.PeriodConverter[TPeriod]); ok {
-			legacy := *ms
-			legacy.PeriodConverter = converter
-			ms = &legacy
+		var pitch TPeriod
+		var converter any = itPeriod.LinearHertzConverter{}
+		if _, legacy := any(pitch).(period.Amiga); legacy {
+			converter = itPeriod.LegacyLinearConverter{}
+		}
+
+		if typed, ok := converter.(period.PeriodConverter[TPeriod]); ok {
+			linear := *ms
+			linear.PeriodConverter = typed
+			ms = &linear
 		}
 	}
 
 	songData := &layout.Song[TPeriod]{
 		BaseSong: common.BaseSong[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			System:       itSystem.ITSystem,
-			MixProfile:   panning.Compatible,
 			MS:           ms,
 			Name:         h.Name,
 			InitialBPM:   h.InitialTempo,
@@ -303,7 +302,8 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		sharedMem.LegacyCombinedPorta = date < 20241013
 	}
 
-	channels := make([]layout.ChannelSetting, lastEnabledChannel+1)
+	declaredChannels := max(int(props.Channels), len(songData.ChannelPlugins))
+	channels := make([]layout.ChannelSetting, max(lastEnabledChannel+1, min(declaredChannels, len(f.Head.ChannelPan))))
 	for chNum := range channels {
 		panByte := f.Head.ChannelPan[chNum]
 		disabled := (panByte & 0x80) != 0
@@ -331,6 +331,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	songData.ChannelSettings = channels
+	songData.MixProfile, songData.SampleMix = itMixLevels(&f.Head, props, len(channels), h.MixingVolume)
 	return songData, nil
 }
 

@@ -24,7 +24,21 @@ func (v *itVoice[TPeriod]) SampleEnd() int { return component.SampleEnd(v.voicer
 
 func (v *itVoice[TPeriod]) InterpolationCost() int { return component.InterpolationCost(v.voicer) }
 
-func (v *itVoice[TPeriod]) PostInsertGain() volume.Volume { return v.GetFinalVolume() }
+func (v *itVoice[TPeriod]) PostInsertGain() volume.Volume {
+	if v.gain.useStereo {
+		return v.GetFinalVolume() * v.gain.preamp
+	}
+
+	return v.GetFinalVolume()
+}
+
+func (v *itVoice[TPeriod]) sampleGain() volume.Volume {
+	if v.gain.useStereo {
+		return 1
+	}
+
+	return v.GetFinalVolume()
+}
 
 func (v *itVoice[TPeriod]) VirtualSample() (int, filter.Filter) {
 	if _, ok := v.voicer.(voicerPos); !ok {
@@ -67,6 +81,14 @@ func (v *itVoice[TPeriod]) SetPos(pos sampling.Pos) error {
 }
 
 func (v *itVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
+	if v.cutRamp && v.gain.useStereo && v.gain.cutPending == 0 {
+		if v.gain.cutLeft == 0 {
+			return volume.Matrix{Channels: v.voicer.GetNumChannels()}
+		}
+
+		v.gain.cutLeft--
+	}
+
 	var samp volume.Matrix
 	if sampler, ok := v.voicer.(voicerSampler); ok {
 		samp = sampler.GetSample(pos)
@@ -79,7 +101,11 @@ func (v *itVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
 		samp = v.voiceFilter.Filter(samp)
 	}
 
-	return samp.Apply(v.PostInsertGain())
+	if v.gain.length > 0 {
+		return samp.Apply(v.gain.next(0))
+	}
+
+	return samp.Apply(v.sampleGain())
 }
 
 func (v itVoice[TPeriod]) GetSampleRate() frequency.Frequency {
@@ -92,7 +118,11 @@ func (v *itVoice[TPeriod]) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoSta
 		return nil, mixing.MonoStage{}, false
 	}
 
-	stage, ok := mixing.NewMonoStage(v.voiceFilter, v.PostInsertGain(), nil)
+	stage, ok := mixing.NewMonoStage(v.voiceFilter, v.sampleGain(), nil)
+	if v.gain.length > 0 {
+		stage.Gain, stage.After = 1, &v.gain
+	}
+
 	return source, stage, ok
 }
 
@@ -102,6 +132,10 @@ func (v *itVoice[TPeriod]) PrepareBlockVoice() (mixing.BlockSource, mixing.Block
 		return nil, mixing.BlockStage{}, false
 	}
 
-	stage, ok := mixing.NewBlockStage(v.voiceFilter, v.PostInsertGain(), nil)
+	stage, ok := mixing.NewBlockStage(v.voiceFilter, v.sampleGain(), nil)
+	if v.gain.length > 0 {
+		stage.Gain, stage.After = 1, &v.gain
+	}
+
 	return source, stage, ok
 }

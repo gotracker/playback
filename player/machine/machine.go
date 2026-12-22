@@ -145,6 +145,7 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	channelEnd   func(index.Channel) (bool, error)
 
 	songData       song.Data
+	sampleMix      *song.SampleMix
 	ms             *settings.MachineSettings[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 	us             settings.UserSettings
 	opl2           *opl2.Chip

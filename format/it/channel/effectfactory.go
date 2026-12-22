@@ -6,7 +6,9 @@ import (
 	"github.com/gotracker/playback"
 	itPanning "github.com/gotracker/playback/format/it/panning"
 	itVolume "github.com/gotracker/playback/format/it/volume"
+	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/song"
 )
 
@@ -27,6 +29,25 @@ func (e VolEff[TPeriod]) String() string {
 
 func (e VolEff[TPeriod]) TraceData() string {
 	return e.String()
+}
+
+func (e VolEff[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
+	if delay, ok := e.eff.(NoteDelay[TPeriod]); ok && len(e.Effects) == 2 {
+		start := delay.startTick()
+		if tick < start {
+			return nil
+		}
+
+		if command, ok := e.Effects[0].(interface {
+			Tick(index.Channel, machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], int) error
+		}); ok {
+			return command.Tick(ch, m, tick-start)
+		}
+
+		return nil
+	}
+
+	return e.CombinedEffect.Tick(ch, m, tick)
 }
 
 // Factory produces an effect for the provided channel pattern data

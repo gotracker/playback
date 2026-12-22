@@ -60,6 +60,34 @@ func makeVoice() testVoice {
 	return New[period.Linear](cfg).(testVoice)
 }
 
+func TestITShortCutRamp(t *testing.T) {
+	inst := makeTestInstrument()
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.PrepareVolumeRamp(44100, 32, 1, panning.Compatible)
+	if !current.BeginCutRamp() {
+		t.Fatal("expected audible note")
+	}
+
+	for tick := range 3 {
+		current.PrepareVolumeRamp(44100, 16, 1, panning.Compatible)
+		if current.GetSample(sampling.Pos{}).Get(0) == 0 || current.gain.stereo.Length() != 42-16*tick {
+			t.Fatalf("tick %d: release truncated or restarted",
+				tick)
+		}
+
+		if err := current.Tick(); err != nil || current.IsDone() != (tick == 2) {
+			t.Fatalf("tick %d: unexpected voice retirement: %v",
+				tick,
+				err)
+		}
+	}
+}
+
 func TestITSampleLifetime(t *testing.T) {
 	newVoice := func(whole, sustain loop.Loop) *itVoice[period.Linear] {
 		inst := makeTestInstrument()
@@ -338,6 +366,25 @@ func TestITEnvelopePause(t *testing.T) {
 	}
 }
 
+func TestITLowPitchEnvelope(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.SampleRate = 13488
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	base := itPeriod.LinearConverter.GetPeriod(note.Normal(12))
+	current.pitchEnv.Setup(envelope.Envelope[int8]{Enabled: true, Values: []envelope.Point[int8]{{Y: -32}}}, 8)
+	shifted, ratio := current.applyPitchEnvelope(base)
+	got := itPeriod.LinearConverter.GetSamplerAdd(shifted, inst.SampleRate, 1) * ratio
+	if shifted.IsInvalid() || math.Abs(got-335) > 1e-6 {
+		t.Fatalf("low envelope: period %v, frequency %v, want 335 Hz",
+			shifted,
+			got)
+	}
+}
+
 func TestITPitchEnvelope(t *testing.T) {
 	for _, key := range []note.Normal{36, 60} {
 		for _, level := range []int8{-32, -24, -3, 0, 3, 24, 32} {
@@ -356,7 +403,7 @@ func TestITPitchEnvelope(t *testing.T) {
 
 				want := math.Exp2(float64(steps) / 192)
 				hz := itPeriod.HertzConverter{}.GetPeriodAtRate(key, 22050)
-				if shifted := hertz.applyPitchEnvelope(hz); shifted != period.Hertz(int64(hz)*int64(math.Round(want*65536))>>16) {
+				if shifted, _ := hertz.applyPitchEnvelope(hz); shifted != period.Hertz(int64(hz)*int64(math.Round(want*65536))>>16) {
 					t.Fatalf("%d Hz pitch envelope %d: got %d Hz",
 						hz,
 						steps,
@@ -364,9 +411,10 @@ func TestITPitchEnvelope(t *testing.T) {
 				}
 
 				root := itPeriod.LinearConverter.GetPeriod(key)
-				got := float64(itPeriod.LinearConverter.GetFrequency(linear.applyPitchEnvelope(root))) / float64(itPeriod.LinearConverter.GetFrequency(root))
+				adjusted, ratio := linear.applyPitchEnvelope(root)
+				got := ratio * float64(itPeriod.LinearConverter.GetFrequency(adjusted)) / float64(itPeriod.LinearConverter.GetFrequency(root))
 				base := itPeriod.AmigaConverter.GetPeriod(key)
-				shifted := amiga.applyPitchEnvelope(base)
+				shifted, _ := amiga.applyPitchEnvelope(base)
 				if math.Abs(got-want) > 1e-5 || math.Abs(float64(shifted)-float64(base)/want) > 1 || steps == 0 && shifted != base {
 					t.Fatalf("key=%v value=%d filter=%t ratio=%f period=%d from %d want %f",
 						key,
@@ -557,6 +605,37 @@ func TestITAutoVibratoIncrement(t *testing.T) {
 	}
 }
 
+func TestITPanEnvelopeSteps(t *testing.T) {
+	inst := makeTestInstrument()
+	data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+	data.PanEnv = envelope.Envelope[itPanning.Panning]{
+		Enabled: true,
+		Length:  8,
+		Values: []envelope.Point[itPanning.Panning]{
+			{Y: 128, Length: 4},
+			{Pos: 4, Y: 124, Length: 4},
+			{Pos: 8, Y: 128},
+		},
+	}
+
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	for tick, want := range []itPanning.Panning{128, 128, 128, 124, 124, 124, 128, 128, 128} {
+		if got := current.GetCurrentPanEnvelope(); got != want {
+			t.Fatalf("tick %d: got %d, want %d",
+				tick,
+				got,
+				want)
+		}
+
+		current.panEnv.Advance()
+	}
+}
+
 func TestITPanbrelloEnvelope(t *testing.T) {
 	for _, point := range []itPanning.Panning{128, 192} {
 		inst := makeTestInstrument()
@@ -717,7 +796,7 @@ func TestITNoteVariation(t *testing.T) {
 
 			if amounts[1] != 0 {
 				draw := int(int8(control.Uint64() >> 56))
-				pan = min(max(128+draw*int(amounts[1])/32, 0), 255)
+				pan = min(max(128+draw*int(amounts[1])/32, 0), 256)
 			}
 
 			current.Attack()

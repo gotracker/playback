@@ -225,6 +225,30 @@ func TestQuadSeparationAfterSumming(t *testing.T) {
 	}
 }
 
+func TestStereoRamp(t *testing.T) {
+	var ramp StereoRamp
+	center, right := panning.CenterAhead, panning.MakeStereoPosition(1, 0, 1)
+	ramp.Prepare(44100, 835, false, 1, 0.375, center, panning.Compatible)
+	if ramp.at(0) != (StereoFrame{48.0 / 4096, 48.0 / 4096}) || ramp.at(15) != (StereoFrame{0.1875, 0.1875}) {
+		t.Fatal("incorrect preamp or first increment")
+	}
+
+	ramp.Prepare(44100, 835, false, 1, 0.375, right, panning.Compatible)
+	if ramp.length != 835 || ramp.start != [2]int{767 * rampUnit, 769 * rampUnit} || ramp.at(834) != (StereoFrame{-1.0 / 4096, 0.375}) || ramp.at(835) != (StereoFrame{0, 0.375}) {
+		t.Fatal("incorrect smooth pan or endpoint correction", ramp)
+	}
+
+	ramp.Prepare(44100, 8, true, 1, 0.375, center, panning.Compatible)
+	if ramp.length != 16 || ramp.target != (StereoFrame{0.09375, 0.28125}) {
+		t.Fatal("interrupted pan did not retain its intermediate levels", ramp)
+	}
+
+	ramp.Prepare(44100, 835, true, 0.25, 0.375, center, panning.Compatible)
+	if ramp.length != 42 || ramp.at(42) != (StereoFrame{0.046875, 0.046875}) {
+		t.Fatal("incorrect fast volume drop", ramp)
+	}
+}
+
 func TestStereoMatchesPanStages(t *testing.T) {
 	pans := []panning.Position{
 		panning.CenterAhead, panning.SurroundPosition,

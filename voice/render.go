@@ -55,23 +55,28 @@ func PrepareSample[TPeriod Period](source RenderSampler[TPeriod], pc period.Peri
 }
 
 func SampleEndFrame(source any, pos sampling.Pos, step sampling.Increment, frames int) int {
+	cut := 0
+	if ramp, ok := source.(interface{ CutFrame() int }); ok {
+		cut = ramp.CutFrame()
+	}
+
 	sample, ok := source.(interface{ SampleEnd() int })
 	if !ok || step <= 0 {
-		return 0
+		return cut
 	}
 
 	end := sample.SampleEnd()
 	if end <= 0 || pos.Pos >= end || frames <= 0 {
-		return 0
+		return cut
 	}
 
 	distance := uint64(end-pos.Pos)<<32 - uint64(pos.Phase())
 	last := (distance - 1) / uint64(step)
-	if last < uint64(frames) {
+	if last < uint64(frames) && (cut == 0 || last < uint64(cut)) {
 		return int(last) + 1
 	}
 
-	return 0
+	return cut
 }
 
 func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],

@@ -63,17 +63,21 @@ func (LegacyLinearConverter) PortaToNote(pitch period.Amiga, delta period.Delta,
 }
 
 func slideLegacyLinear(pitch period.Amiga, delta int64) period.Amiga {
+	return period.Amiga(slideLinear(int64(pitch), -delta, math.MaxUint16))
+}
+
+func slideLinear(pitch, delta, limit int64) int64 {
 	if pitch == 0 || delta == 0 {
 		return pitch
 	}
 
-	direction := int64(-1)
+	direction := int64(1)
 	if delta < 0 {
-		direction = 1
+		direction = -1
 		delta = -delta
 	}
 
-	value := int64(pitch)
+	value := pitch
 	if delta < 16 {
 		ratio := int64(math.Round(65536 * math.Exp2(float64(direction*delta)/768)))
 		if direction < 0 {
@@ -87,7 +91,7 @@ func slideLegacyLinear(pitch period.Amiga, delta int64) period.Amiga {
 
 		value = (value*ratio + 32768) >> 16
 	} else {
-		for steps := delta / 4; steps > 0 && value > 0 && value <= math.MaxUint16; {
+		for steps := delta / 4; steps > 0 && value > 0 && value <= limit; {
 			count := min(steps, 255)
 			ratio := int64(math.Round(65536 * math.Exp2(float64(direction*count)/192)))
 			value = (value*ratio + 32768) >> 16
@@ -95,9 +99,9 @@ func slideLegacyLinear(pitch period.Amiga, delta int64) period.Amiga {
 		}
 	}
 
-	if value == int64(pitch) {
+	if value == pitch {
 		value += direction
 	}
 
-	return period.Amiga(min(max(value, 1), math.MaxUint16))
+	return min(max(value, 1), limit)
 }

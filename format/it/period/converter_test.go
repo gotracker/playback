@@ -57,6 +57,48 @@ func TestITHertzPitch(t *testing.T) {
 	}
 }
 
+func TestITLinearHertzSlides(t *testing.T) {
+	converter := LinearHertzConverter{}
+	if got := converter.GetPeriodAtRate(note.Normal(66), 13488); got != 19074 {
+		t.Fatalf("F#5: got %d Hz, want 19074",
+			got)
+	}
+
+	for _, test := range []struct {
+		start period.Hertz
+		delta period.Delta
+		up    period.Hertz
+		down  period.Hertz
+	}{
+		{0, 4, 0, 0},
+		{1, 1, 2, 1},
+		{19074, 0, 19074, 19074},
+		{19074, 4, 19143, 19005},
+		{13488, 768, 26976, 6744},
+		{13488, 771, 26976, 6744},
+	} {
+		up, _ := converter.PortaUp(test.start, test.delta)
+		down, _ := converter.PortaDown(test.start, test.delta)
+		bend, _ := converter.AddDelta(test.start, -test.delta)
+		if up != test.up || down != test.down || bend != down {
+			t.Errorf("%+v: up %d, down %d, bend %d",
+				test,
+				up,
+				down,
+				bend)
+		}
+	}
+
+	for _, target := range []period.Hertz{842, 844} {
+		if got, err := converter.PortaToNote(843, 64, target); err != nil || got != target {
+			t.Errorf("target %d Hz: got %d (%v)",
+				target,
+				got,
+				err)
+		}
+	}
+}
+
 func TestLegacyLinearPitch(t *testing.T) {
 	converter := LegacyLinearConverter{}
 	for _, test := range []struct {

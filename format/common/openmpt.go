@@ -5,12 +5,16 @@ import (
 	"io"
 
 	"github.com/gotracker/playback/mixing/sampling"
+	optional "github.com/heucuva/optional"
 )
 
 type OpenMPTProperties struct {
 	PluginSlots          []uint32
 	InstrumentResamplers []*sampling.Resampler
 	SongResampler        *sampling.Resampler
+	MixLevels            optional.Value[uint32]
+	SamplePreAmp         optional.Value[uint32]
+	Channels             uint16
 }
 
 func (props *OpenMPTProperties) Read(reader io.Reader, instruments int) {
@@ -53,7 +57,8 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 	}
 
 	width := int(binary.LittleEndian.Uint16(size[:]))
-	wanted := song && tag == "RSMP" || !song && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
+	wanted := song && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C") ||
+		!song && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
 	if !wanted || (width != 1 && width != 2 && width != 4) {
 		_, err := io.CopyN(io.Discard, reader, int64(width)*int64(count))
 		return err == nil
@@ -72,13 +77,24 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		var raw [4]byte
 		copy(raw[:], data[index*width:(index+1)*width])
 		value := binary.LittleEndian.Uint32(raw[:])
-		if tag == ".PiM" {
+		switch tag {
+		case ".MMP":
+			props.MixLevels.Set(value)
+		case ".APS":
+			props.SamplePreAmp.Set(value)
+		case "...C":
+			props.Channels = uint16(value)
+		case ".PiM":
 			if value > 250 {
 				value = 0
 			}
 
 			props.PluginSlots[index] = value
-		} else if value <= uint32(sampling.SINC8) {
+		default:
+			if value > uint32(sampling.SINC8) {
+				continue
+			}
+
 			resampler := sampling.NewResampler(sampling.Mode(value))
 			if song {
 				props.SongResampler = resampler

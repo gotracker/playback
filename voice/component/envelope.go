@@ -78,6 +78,26 @@ func (e *baseEnvelope[TIn, TOut]) Setup(settings EnvelopeSettings[TIn, TOut]) {
 	e.Reset()
 }
 
+func (e *baseEnvelope[TIn, TOut]) ReplaceEnvelope(data envelope.Envelope[TIn]) {
+	e.settings.Envelope = data
+	e.ensureDefaults()
+	e.keyed.active = data.Enabled
+	e.keyed.hasApplied = false
+	e.keyed.done = len(data.Values) == 0
+	active := e.settings.Loop
+	if e.keyOn && e.settings.Sustain.Enabled() {
+		active = e.settings.Sustain
+	}
+
+	if normal, ok := active.(*loop.Normal); ok && e.keyed.pos >= normal.End {
+		e.keyed.pos = normal.Begin
+	} else {
+		e.keyed.pos = min(e.keyed.pos, e.settings.Length)
+	}
+
+	e.updateValue()
+}
+
 func (e baseEnvelope[TIn, TOut]) Clone(onFinished voice.Callback) baseEnvelope[TIn, TOut] {
 	e.settings.OnFinished = onFinished
 	e.ensureDefaults()

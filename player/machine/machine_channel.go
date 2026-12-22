@@ -248,6 +248,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if panMod, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 			orig := panMod.GetPan()
 			traceChannelValueChangeWithComment(m, ch, "pan", orig, pan, "SetChannelPan")
+			if m.ticker.mode == LoopIT && orig != pan && !c.cv.IsDone() {
+				if ramp, ok := c.cv.(interface{ FastVolumeRamp() }); ok {
+					ramp.FastVolumeRamp()
+				}
+			}
+
 			if m.ticker.mode == LoopIT || m.ticker.mode == LoopFT2 {
 				if c.surround && !m.surroundPan {
 					if err := m.SetChannelSurround(ch, false); err != nil {
@@ -497,17 +503,28 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) StartChannelPortaToNote(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if m.ticker.mode == LoopIT && c.newNote.Pos.IsSet() && c.cv.IsDone() {
+			return nil
+		}
+
 		c.target.PortaActive = true
 		if incoming, set := c.newNote.Inst.Get(); set && c.target.Inst != nil {
 			switch m.ticker.mode {
 			case LoopIT:
 				if incoming != nil && c.newNote.Pos.IsSet() && incoming != c.target.Inst {
 					profile, ok := c.memory.(interface{ ITPortaSettings() (bool, bool, bool) })
-					if !ok || c.cv.IsDone() {
+					if !ok {
 						return nil
 					}
 
 					compatible, restart, _ := profile.ITPortaSettings()
+					if current, ok := c.cv.(interface {
+						ChangePortaInstrument(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) bool
+					}); ok && !compatible && current.ChangePortaInstrument(incoming) {
+						c.playing.instrument = incoming.InstrumentNumber()
+						break
+					}
+
 					if compatible {
 						c.newNote.Inst.Set(c.target.Inst)
 						_, key := m.songData.GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)

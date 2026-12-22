@@ -64,9 +64,12 @@ type itVoice[TPeriod Period] struct {
 	voiceFilter        filter.Filter
 	localFilters       bool
 	cubicInterpolation bool
+	integerMixer       bool
 	resampler          *sampling.Resampler
 
 	// finals
+	gain        gainRamp
+	cutRamp     bool
 	finalVol    volume.Volume
 	finalPeriod TPeriod
 	pitchRatio  float64
@@ -90,6 +93,7 @@ var (
 func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) voice.RenderVoice[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
 	v := &itVoice[TPeriod]{
 		cubicInterpolation:      config.CubicInterpolation,
+		integerMixer:            config.IntegerMixer,
 		resampler:               config.Resampler,
 		pitchAndFilterEnvShared: true,
 		panEnabled:              config.PanEnabled,
@@ -158,6 +162,8 @@ func (v *itVoice[TPeriod]) randomizeNote() {
 }
 
 func (v *itVoice[TPeriod]) doAttack() {
+	v.gain = gainRamp{}
+	v.cutRamp = false
 	v.vol0Opt.Reset()
 	v.autoVibrato.ResetAutoVibrato()
 	v.randomizeNote()
@@ -214,10 +220,42 @@ func (v *itVoice[TPeriod]) getFadeoutEnabled() bool {
 
 func (v *itVoice[TPeriod]) SetPlaybackRate(outputRate frequency.Frequency) error {
 	if v.voiceFilter != nil {
+		if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok && v.integerMixer {
+			stage.UseIntegerMixer()
+		}
+
 		v.voiceFilter.SetPlaybackRate(outputRate)
 	}
 
 	return nil
+}
+
+func (v *itVoice[TPeriod]) ChangePortaInstrument(inst *instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) bool {
+	data, ok := inst.GetData().(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+	if !ok || v.inst == nil || v.inst.Static.ID == nil || inst.Static.ID == nil {
+		return false
+	}
+
+	_, previous := v.inst.Static.ID.GetIndexAndSample()
+	_, next := inst.Static.ID.GetIndexAndSample()
+	if previous != next {
+		return false
+	}
+
+	v.inst = inst
+	v.filterEnvActive = data.PitchFiltMode
+	v.fadeOnEnvelopeEnd = data.VolEnvFinishFadesOut
+	v.volEnv.ReplaceEnvelope(data.VolEnv)
+	v.panEnv.ReplaceEnvelope(data.PanEnv)
+	v.pitchEnv.ReplaceEnvelope(data.PitchFiltEnv)
+	v.filterEnv.ReplaceEnvelope(data.PitchFiltEnv)
+	v.instrumentGain = 1
+	if gain, set := data.MixingVolume.Get(); set {
+		v.instrumentGain = gain.ToVolume()
+	}
+
+	v.applyFilterEnvelope(false)
+	return true
 }
 
 func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
@@ -243,7 +281,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 		v.volEnv.Setup(d.VolEnv, 4)
 		v.pitchEnv.Setup(d.PitchFiltEnv, 8)
 
-		v.panEnv.Setup(component.EnvelopeSettings[itPanning.Panning, itPanning.Panning]{
+		v.panEnv.SetupIT(component.EnvelopeSettings[itPanning.Panning, itPanning.Panning]{
 			Envelope: d.PanEnv,
 		})
 
@@ -262,6 +300,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 		}
 
 		sample.Setup(component.SamplerSettings[TPeriod, itVolume.FineVolume, itVolume.Volume]{
+			IntegerLinear:       v.integerMixer,
 			Sample:              d.Sample,
 			CubicInterpolation:  v.cubicInterpolation,
 			Resampler:           v.resampler,
@@ -353,6 +392,14 @@ func (v itVoice[TPeriod]) IsMuted() bool {
 }
 
 func (v *itVoice[TPeriod]) Tick() error {
+	if v.cutRamp {
+		if v.gain.cutPending == 0 {
+			v.Stop()
+		}
+
+		return nil
+	}
+
 	v.fadeout.Advance()
 	v.autoVibrato.Advance()
 	v.pitchPan.Advance()
@@ -424,6 +471,7 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		KeyModulator:            dst.KeyModulator,
 		fadeoutActive:           dst.fadeoutActive,
 		cubicInterpolation:      v.cubicInterpolation,
+		integerMixer:            v.integerMixer,
 		resampler:               v.resampler,
 		inst:                    v.inst,
 		background:              background,
@@ -437,6 +485,7 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		fadeOnEnvelopeEnd:       v.fadeOnEnvelopeEnd,
 		stopped:                 v.stopped,
 		amp:                     v.amp.Clone(),
+		gain:                    v.gain,
 		finalVol:                v.finalVol,
 		finalPan:                v.finalPan,
 		surround:                v.surround,
@@ -482,7 +531,7 @@ func (v *itVoice[TPeriod]) RefreshFinal() error {
 }
 
 func (v *itVoice[TPeriod]) updateFinal() error {
-	if v.IsDone() {
+	if v.cutRamp || v.IsDone() {
 		v.finalVol = 0
 		return nil
 	}
@@ -500,10 +549,13 @@ func (v *itVoice[TPeriod]) updateFinal() error {
 		return err
 	}
 
-	v.finalPeriod, v.pitchRatio, err = v.autoVibrato.AdjustITPitch(v.applyPitchEnvelope(p))
+	shifted, envelopeRatio := v.applyPitchEnvelope(p)
+	v.finalPeriod, v.pitchRatio, err = v.autoVibrato.AdjustITPitch(shifted)
 	if err != nil {
 		return err
 	}
+
+	v.pitchRatio *= envelopeRatio
 
 	// panning
 	v.updateFinalPan()

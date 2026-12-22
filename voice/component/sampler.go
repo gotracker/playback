@@ -37,6 +37,7 @@ type SamplerSettings[TPeriod types.Period, TMixingVolume, TVolume types.Volume] 
 	WholeLoop           loop.Loop
 	SustainLoop         loop.Loop
 	CubicInterpolation  bool
+	IntegerLinear       bool
 	Resampler           *sampling.Resampler
 	InstrumentResampler *sampling.Resampler
 	Paula               *sampling.PaulaSettings
@@ -301,8 +302,23 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 		}
 	}
 
+	if s.settings.IntegerLinear && v0.Channels == v1.Channels {
+		for channel := range v0.Channels {
+			v0.Set(channel, integerLinear(v0.Get(channel), v1.Get(channel), pos.Phase()))
+		}
+
+		return v0.Apply(s.unkeyed.mixVol)
+	}
+
 	lerped := v0.Lerp(v1, pos.Frac)
 	return lerped.Apply(s.unkeyed.mixVol)
+}
+
+func integerLinear(start, end volume.Volume, phase uint32) volume.Volume {
+	const sampleUnit = 1 << 15
+	fraction := int32(phase >> 18)
+	delta := int32((end - start) * sampleUnit)
+	return start + volume.Volume(fraction*delta/(1<<14))/sampleUnit
 }
 
 func catmullRom(prev, start, end, next volume.Volume, frac float32) volume.Volume {

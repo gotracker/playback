@@ -431,7 +431,7 @@ func (graph *BusGraph) TailFrames() int {
 	return graph.remaining
 }
 
-func (graph *BusGraph) process(stereo []StereoFrame, gain volume.Volume, draining bool) {
+func (graph *BusGraph) process(stereo []StereoFrame, gain volume.Volume, prefix []volume.Volume, draining bool) {
 	graph.lastGain = gain
 	graph.remaining = max(0, graph.remaining-len(stereo))
 	master, channels := graph.MasterFrames()
@@ -468,8 +468,13 @@ func (graph *BusGraph) process(stereo []StereoFrame, gain volume.Volume, drainin
 	}
 
 	for index := range master {
+		level := gain
+		if index < len(prefix) {
+			level = prefix[index]
+		}
+
 		for channel := range channels {
-			master[index][channel] = gain.ApplySingle(master[index][channel])
+			master[index][channel] = level.ApplySingle(master[index][channel])
 		}
 
 		mixed := (volume.Matrix{Channels: channels, StaticMatrix: master[index]}).AsStereo()

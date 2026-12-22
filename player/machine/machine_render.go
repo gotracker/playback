@@ -104,10 +104,19 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		m.buffers.lastGain = frame.premix.MixerVolume
 	}
 
+	var prefix []volume.Volume
+	if !frame.draining && m.sampleMix != nil && !m.sampleMix.GlobalVolumeOnSamples {
+		prefix = m.buffers.global.prepare(s.SampleRate, frame.details.Samples, m.gv.ToVolume(), m.mv, m.sampleMix.LegacyGlobalRamp)
+	}
+
 	if frame.stereo != nil {
-		frame.stereo.ApplyMaster(frame.premix.MixerVolume)
+		frame.stereo.ApplyMasterRamp(frame.premix.MixerVolume, prefix)
 	} else {
 		m.normalizePremix(&frame)
+		if len(prefix) != 0 && m.mv != 0 {
+			applyPremixRamp(&frame.premix, prefix)
+		}
+
 		for _, group := range frame.premix.Data {
 			for idx := range group {
 				group[idx].SetOutputSeparation(s.StereoSeparation)
@@ -140,7 +149,78 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	return &result, nil
 }
 
+type globalRamp struct {
+	started              bool
+	current, destination int
+	remaining, amount    int
+	levels               []volume.Volume
+}
+
+func (r *globalRamp) prepare(rate, frames int, global, master volume.Volume, legacy bool) []volume.Volume {
+	const unity = 256 << 12
+	target := int(global * unity)
+	if !r.started {
+		r.started, r.current, r.destination = true, target, target
+	}
+
+	if target != r.destination {
+		r.amount = mixing.RampSamples(rate, target > r.destination)
+		r.destination, r.remaining = target, r.amount
+	}
+
+	if r.remaining == 0 {
+		return nil
+	}
+
+	delta := target - r.current
+	if legacy {
+		limit := max(50, 10000/(r.amount+1))
+		minimum := max(delta, -delta)/(limit+1) + 1
+		if minimum > r.remaining {
+			r.remaining += ((minimum - r.remaining + r.amount - 1) / r.amount) * r.amount
+		}
+	}
+
+	step := delta / r.remaining
+	count := min(frames, r.remaining)
+	r.levels = slices.Grow(r.levels[:0], count)[:count]
+	for index := range r.levels {
+		r.current += step
+		r.levels[index] = volume.Volume(r.current) / unity * master
+	}
+
+	r.remaining -= count
+	if r.remaining == 0 {
+		r.current = target
+	}
+
+	return r.levels
+}
+
+func applyPremixRamp(block *output.PremixData, prefix []volume.Volume) {
+	gain := block.MixerVolume
+	if gain == 0 {
+		block.MixerVolume = 1
+	}
+
+	for _, group := range block.Data {
+		for _, stem := range group {
+			count := min(len(stem.Data), max(0, len(prefix)-stem.Pos))
+			for index := range count {
+				stem.Data[index] = stem.Data[index].Apply(prefix[stem.Pos+index] / block.MixerVolume)
+			}
+
+			if gain == 0 {
+				for index := count; index < len(stem.Data); index++ {
+					stem.Data[index].StaticMatrix = volume.StaticMatrix{}
+				}
+			}
+		}
+	}
+}
+
 type renderBuffers struct {
+	global     globalRamp
 	workerRate int
 	lastGain   volume.Volume
 	row        render.RowRender
@@ -159,6 +239,7 @@ func (buf *renderBuffers) prepare(slots int) {
 
 type renderFrame struct {
 	draining       bool
+	sampleGain     volume.Volume
 	buffers        *renderBuffers
 	renderRow      render.RowRender
 	premix         output.PremixData
@@ -246,13 +327,23 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 		tickDuration = time.Duration(float64(time.Second) * float64(samples) / float64(s.SampleRate))
 	}
 
+	sampleGain, global := volume.Volume(1), m.gv.ToVolume()
+	if mix := m.sampleMix; mix != nil {
+		sampleGain = mix.PreAmp
+		if mix.GlobalVolumeOnSamples {
+			sampleGain *= global
+			global = 1
+		}
+	}
+
 	frame := renderFrame{
-		draining: tailFrames > 0,
-		stereo:   s.Stereo,
-		workers:  s.Workers,
+		draining:   tailFrames > 0,
+		sampleGain: sampleGain,
+		stereo:     s.Stereo,
+		workers:    s.Workers,
 		premix: output.PremixData{
 			SamplesLen:  samples,
-			MixerVolume: m.gv.ToVolume() * m.mv,
+			MixerVolume: global * m.mv,
 		},
 		details: mixer.Details{
 			Mix:              s.Mixer(),
@@ -349,6 +440,7 @@ func (frame *renderFrame) workerJobs() []mixing.VoiceJob {
 
 type voiceBatch[TPeriod Period] struct {
 	jobs   []mixing.VoiceJob
+	stems  mixing.ChannelData
 	queued int
 }
 
@@ -363,6 +455,12 @@ func (batch *voiceBatch[TPeriod]) flush(frame *renderFrame) error {
 	for index := range jobs {
 		job := &jobs[index]
 		source := job.Source.(voice.RenderSampler[TPeriod])
+		if batch.stems != nil {
+			if ramp := mixing.VoiceRamp(source); ramp != nil {
+				ramp.ApplyStem(&batch.stems[job.Slot], frame.centerAheadPan)
+			}
+		}
+
 		err = source.SetPos(job.Pos)
 		source.Tick()
 		if err != nil {
@@ -438,7 +536,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		m.selectVoices(frame)
 	}
 
-	var batch voiceBatch[TPeriod]
+	batch := voiceBatch[TPeriod]{stems: mixData}
 	if m.us.Tracer == nil {
 		batch.jobs = frame.workerJobs()
 	}
@@ -482,9 +580,24 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 				countVoice(&stats.Voices, v, slot >= actual, virtual)
 			}
 
-			rc.GlobalVolume = 1
-			if slot < len(m.channels) && m.channels[slot].volumeGated {
+			rc.GlobalVolume = frame.sampleGain
+			if slot < len(m.channels) && m.channels[slot].volumeGated || m.sampleMix != nil && v.IsMuted() {
 				rc.GlobalVolume = 0
+			}
+
+			if m.sampleMix != nil {
+				if source, ok := v.(interface {
+					PrepareVolumeRamp(frequency.Frequency, int, volume.Volume, panning.MixProfile) bool
+				}); ok {
+					profile := m.us.MixProfile
+					if rc.PluginFilter != nil || rc.OutputFilter != nil || frame.stereo != nil && frame.stereo.Route != nil || frame.stereo == nil && frame.details.Mix.Channels != 2 {
+						profile = panning.Default
+					}
+
+					if source.PrepareVolumeRamp(frame.details.SampleRate, frame.details.Samples, rc.GlobalVolume, profile) {
+						rc.GlobalVolume = 1
+					}
+				}
 			}
 
 			if slot < actual {
@@ -523,6 +636,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 				err = rc.RenderStereoAndTick(m.ms.PeriodConverter, frame.details, frame.stereo, slot)
 			default:
 				data, err = rc.RenderAndTick(m.ms.PeriodConverter, frame.centerAheadPan, frame.details)
+				if data != nil {
+					if ramp := mixing.VoiceRamp(v); ramp != nil {
+						ramp.ApplyStem(data, frame.centerAheadPan)
+					}
+				}
 			}
 
 			if err != nil {

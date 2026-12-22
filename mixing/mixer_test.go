@@ -139,8 +139,8 @@ func TestMixerFlattenToInts(t *testing.T) {
 		t.Fatalf("expected 2 output channels, got %d", len(out))
 	}
 
-	expectedLeft := []int32{16339, 32678}
-	expectedRight := []int32{8169, 16339}
+	expectedLeft := []int32{16384, 32767}
+	expectedRight := []int32{8192, 16384}
 
 	if !bytes.Equal(int32ToBytes(out[0]), int32ToBytes(expectedLeft)) {
 		t.Fatalf("unexpected left channel: got %v want %v", out[0], expectedLeft)

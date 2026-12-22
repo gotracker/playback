@@ -138,6 +138,12 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	switch na.Action {
 	case note.ActionCut:
 		m.actualOutputs[ch].CancelSampleEnd()
+		if m.sampleMix != nil && !c.volumeGated && !c.cv.IsDone() {
+			if source, ok := c.cv.(interface{ BeginCutRamp() bool }); ok && source.BeginCutRamp() {
+				return nil
+			}
+		}
+
 		c.cv.Stop()
 		return nil
 
@@ -231,6 +237,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) star
 	}
 
 	if c.nna == note.ActionCut {
+		if m.sampleMix != nil {
+			c.rampPastNote(m)
+		}
+
 		c.cv.Stop()
 		return
 	}

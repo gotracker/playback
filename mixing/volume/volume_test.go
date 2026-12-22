@@ -16,7 +16,9 @@ func TestWithOverflowProtectionClamps(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.in.WithOverflowProtection(); got != tt.exp {
-				t.Fatalf("WithOverflowProtection() = %v, want %v", got, tt.exp)
+				t.Fatalf("WithOverflowProtection() = %v, want %v",
+					got,
+					tt.exp)
 			}
 		})
 	}
@@ -25,13 +27,34 @@ func TestWithOverflowProtectionClamps(t *testing.T) {
 func TestToSampleConversions(t *testing.T) {
 	v := Volume(0.5)
 	if got := v.ToSample(8).(int8); got != 64 {
-		t.Fatalf("8-bit sample = %d, want 64", got)
+		t.Fatalf("8-bit sample = %d, want 64",
+			got)
 	}
-	if got := v.ToSample(16).(int16); got != 16339 {
-		t.Fatalf("16-bit sample = %d, want 16339", got)
-	}
-	if got := Volume(2).ToSample(16).(int16); got != 32678 {
-		t.Fatalf("16-bit clamped sample = %d, want 32678", got)
+
+	for _, test := range []struct {
+		input Volume
+		want  int32
+	}{
+		{-2, -32768},
+		{-1, -32768},
+		{-0.5, -16384},
+		{-1.5 / 32768, -1},
+		{-0.5 / 32768, 0},
+		{0.5 / 32768, 1},
+		{1.5 / 32768, 2},
+		{0.5, 16384},
+		{1, 32767},
+		{2, 32767},
+	} {
+		typed := test.input.ToSample(16).(int16)
+		integer := test.input.ToIntSample(16)
+		if int32(typed) != test.want || integer != test.want {
+			t.Fatalf("16-bit sample for %g = %d/%d, want %d",
+				test.input,
+				typed,
+				integer,
+				test.want)
+		}
 	}
 }
 

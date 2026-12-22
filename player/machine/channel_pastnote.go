@@ -16,6 +16,34 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 	c.playPastNote(m, m.selectPastNote(), pn)
 }
 
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rampPastNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) {
+	source, ok := c.cv.(interface {
+		CloneBackground(voice.Voice) voice.Voice
+		CanCutRamp() bool
+	})
+	if !ok || c.volumeGated || !source.CanCutRamp() {
+		return
+	}
+
+	for slot := range m.virtualOutputs {
+		output := &m.virtualOutputs[slot]
+		if current := output.GetVoice(); current != nil && !current.IsDone() || output.TailFrames() > 0 {
+			continue
+		}
+
+		entry := &m.pastNotes[slot]
+		output.StopVoice()
+		entry.reusable = source.CloneBackground(entry.reusable)
+		if cut, ok := entry.reusable.(interface{ BeginCutRamp() bool }); ok && cut.BeginCutRamp() {
+			c.playPastNote(m, entry, entry.reusable)
+		} else {
+			entry.reusable.Stop()
+		}
+
+		return
+	}
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) selectPastNote() *pastNote {
 	var lowest int
 	var quietest volume.Volume

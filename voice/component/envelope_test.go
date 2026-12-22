@@ -84,6 +84,28 @@ func TestEnvelopeSustainCursor(t *testing.T) {
 	}
 }
 
+func TestReplaceEnvelopeShorterSustain(t *testing.T) {
+	data := envelope.Envelope[testVolume]{
+		Enabled: true, Length: 16,
+		Values: []envelope.Point[testVolume]{{Length: 16}, {Pos: 16, Y: 1}},
+	}
+
+	var env VolumeEnvelope[testVolume]
+	env.Setup(EnvelopeSettings[testVolume, testVolume]{Envelope: data})
+	env.Attack()
+	for range 11 {
+		env.Advance()
+	}
+
+	data.Sustain = &loop.Normal{Settings: loop.Settings{Begin: 4, End: 8}}
+	env.ReplaceEnvelope(data)
+	if env.GetEnvelopePosition() != 4 || env.GetCurrentValue() != 0.25 || !env.IsKeyOn() {
+		t.Fatalf("carried cursor %d, value %v",
+			env.GetEnvelopePosition(),
+			env.GetCurrentValue())
+	}
+}
+
 func TestEnvelopeSustainToLoop(t *testing.T) {
 	for _, test := range []struct {
 		begin, end int

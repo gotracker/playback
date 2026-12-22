@@ -6,10 +6,10 @@ import (
 	"github.com/gotracker/playback/voice/types"
 )
 
-func RelativePan[Pan ~uint8](base, value Pan) Pan {
+func RelativePan[Pan ~uint8 | ~uint16](base, value Pan) Pan {
 	pan := int(base)
 	pan += (int(value) - 128) * min(pan, 256-pan) / 128
-	return Pan(min(max(pan, 0), 255))
+	return Pan(min(max(pan, 0), 256, int(^Pan(0))))
 }
 
 // PanEnvelope is a spatial modulation envelope
@@ -18,10 +18,17 @@ type PanEnvelope[TPanning types.Panning] struct {
 }
 
 func (e *PanEnvelope[TPanning]) Setup(settings EnvelopeSettings[TPanning, TPanning]) {
-	if e.updater == nil {
-		e.updater = func(start, end TPanning, fraction float64) TPanning {
-			return util.Lerp(fraction, start, end)
-		}
+	e.updater = func(start, end TPanning, fraction float64) TPanning {
+		return util.Lerp(fraction, start, end)
+	}
+
+	e.baseEnvelope.Setup(settings)
+}
+
+func (e *PanEnvelope[TPanning]) SetupIT(settings EnvelopeSettings[TPanning, TPanning]) {
+	e.updater = func(start, end TPanning, fraction float64) TPanning {
+		fixed := int(start)*256 + int(fraction*float64((int(end)-int(start))*256))
+		return TPanning(((fixed + 512) >> 10) * 4)
 	}
 
 	e.baseEnvelope.Setup(settings)

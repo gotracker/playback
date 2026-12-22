@@ -160,6 +160,11 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 			orig := ampMod.GetVolume()
 			traceChannelValueChangeWithComment(m, ch, "vol", orig, vol, "channel.RowStart")
 			ampMod.SetVolume(vol)
+			if info.explicitVolume {
+				if ramp, ok := c.cv.(interface{ FastVolumeRamp() }); ok {
+					ramp.FastVolumeRamp()
+				}
+			}
 		}
 	}
 

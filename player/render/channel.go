@@ -86,6 +86,11 @@ func (c *Channel[TPeriod]) CancelSampleEnd() {
 func (c *Channel[TPeriod]) PrepareSampleEnd(frames int, pan panning.Position) {
 	c.endAfter = frames
 	c.tail.pan = pan
+	if ramp := mixing.VoiceRamp(c.v); ramp != nil {
+		c.tail.gainRamp = ramp.FinishAt(frames)
+		c.tail.stereoGain = true
+	}
+
 	if numbered, ok := c.v.(interface{ InstrumentNumber() int }); ok {
 		c.tail.instrument = numbered.InstrumentNumber()
 	}

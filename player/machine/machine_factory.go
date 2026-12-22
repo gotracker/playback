@@ -139,12 +139,21 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			return nil, err
 		}
 
-		mv, err := song.GetMixingVolume[TMixingVolume](songData)
-		if err != nil {
-			return nil, err
+		if provider, ok := songData.(interface{ GetSampleMix() *song.SampleMix }); ok {
+			m.sampleMix = provider.GetSampleMix()
 		}
 
-		if err := m.SetMixingVolume(mv.ToVolume()); err != nil {
+		master := volume.Volume(1)
+		if m.sampleMix == nil {
+			mv, err := song.GetMixingVolume[TMixingVolume](songData)
+			if err != nil {
+				return nil, err
+			}
+
+			master = mv.ToVolume()
+		}
+
+		if err := m.SetMixingVolume(master); err != nil {
 			return nil, err
 		}
 
@@ -220,6 +229,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 				InitialPan:         initialPan,
 				Vol0Optimization:   cs.GetVol0OptimizationSettings(),
 				CubicInterpolation: us.CubicInterpolation,
+				IntegerMixer:       m.sampleMix != nil,
 				Resampler:          resampler,
 				Paula:              m.paula,
 			})

@@ -1,0 +1,115 @@
+package mixing
+
+import (
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/volume"
+)
+
+const rampUnit = 1 << 12
+
+func RampSamples(rate int, rising bool) int {
+	micros := 952
+	if rising {
+		micros = 363
+	}
+
+	return max(1, (rate*micros+500000)/1000000)
+}
+
+type StereoRamp struct {
+	start, step [2]int
+	target      StereoFrame
+	destination StereoFrame
+	length      int
+	pending     int
+}
+
+func (r *StereoRamp) Length() int { return r.length }
+
+func (r *StereoRamp) Target() StereoFrame { return r.target }
+
+func (r *StereoRamp) FinishAt(frames int) StereoRamp {
+	r.target = r.at(frames - 1)
+	r.length = min(r.length, frames)
+	r.pending = 0
+	return StereoRamp{target: r.target}
+}
+
+func VoiceRamp(source any) *StereoRamp {
+	if voice, ok := source.(interface{ StereoGainRamp() *StereoRamp }); ok {
+		return voice.StereoGainRamp()
+	}
+
+	return nil
+}
+
+func (r *StereoRamp) ApplyStem(data *Data, unity panning.PanMixer) {
+	data.PanMatrix = unity
+	for frame := range data.Data {
+		gain := r.at(frame)
+		sample := &data.Data[frame]
+		sample.Channels = 2
+		sample.StaticMatrix[0] = sample.StaticMatrix[0].ApplySingle(gain[0])
+		sample.StaticMatrix[1] = sample.StaticMatrix[1].ApplySingle(gain[1])
+	}
+}
+
+func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Volume, pan panning.Position, profile panning.MixProfile) {
+	levels := stereoLevels(pan, profile)
+	voice := int(gain * 16384)
+	combined := int(volume.Volume(voice) * preamp / 2)
+	var target StereoFrame
+	for lane, level := range levels {
+		target[lane] = volume.Volume(int(volume.Volume(combined)*level)/2) / rampUnit
+	}
+
+	if r.pending > 0 && target == r.destination {
+		for lane := range r.start {
+			r.start[lane] += (r.length - r.pending) * r.step[lane]
+		}
+
+		r.length = r.pending
+		r.pending = max(0, r.length-frames)
+		r.target = target
+		if r.pending > 0 {
+			r.target = r.at(frames - 1)
+		}
+
+		return
+	}
+
+	previous := r.target
+	r.target, r.destination, r.length, r.pending = target, target, 0, 0
+	if target == previous {
+		return
+	}
+
+	length := RampSamples(rate, target[0] > previous[0] || target[1] > previous[1])
+	if !fast && previous != (StereoFrame{}) && target != (StereoFrame{}) {
+		length = min(max(frames, length), 2048)
+	}
+
+	r.length = length
+	for lane := range target {
+		end := int(target[lane] * rampUnit)
+		delta := end - int(previous[lane]*rampUnit)
+		r.step[lane] = delta * rampUnit / length
+		r.start[lane] = (end - r.step[lane]*length/rampUnit) * rampUnit
+	}
+
+	if frames < length {
+		r.pending = length - frames
+		r.target = r.at(frames - 1)
+	}
+}
+
+func (r *StereoRamp) at(frame int) StereoFrame {
+	if frame >= r.length {
+		return r.target
+	}
+
+	return StereoFrame{
+		volume.Volume((r.start[0]+(frame+1)*r.step[0])>>12) / rampUnit,
+		volume.Volume((r.start[1]+(frame+1)*r.step[1])>>12) / rampUnit,
+	}
+}

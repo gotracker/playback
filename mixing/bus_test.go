@@ -79,6 +79,24 @@ func TestBusFanOut(t *testing.T) {
 	}
 }
 
+func TestBusMasterRamp(t *testing.T) {
+	effect := &busTestEffect{add: 1, gain: 1}
+	graph, err := NewBusGraph([]Bus{{Kind: MasterBus, Channels: 2, Effects: []BusEffect{effect.prepare}}}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bus := StereoMixer{Graph: graph}
+	bus.Begin(3, 0.5)
+	bus.ApplyMasterRamp(0, []volume.Volume{1, 0.5})
+	want := []StereoFrame{{0.75, 0.25}, {0.375, 0.125}, {}}
+	if effect.calls != 1 || !slices.Equal(bus.Frames, want) {
+		t.Fatalf("post-effect master fade: got %v, want %v",
+			bus.Frames,
+			want)
+	}
+}
+
 func TestBusTail(t *testing.T) {
 	left := BusMatrix{{1}}
 	graph, err := NewBusGraph([]Bus{

@@ -80,7 +80,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos,
 
 	length := s.settings.Sample.Length()
 	if !s.settings.CubicInterpolation {
-		return fillLinear(lanes, pos, step, &view, length, active, s.unkeyed.mixVol)
+		return fillLinear(lanes, pos, step, &view, length, active, s.unkeyed.mixVol, s.settings.IntegerLinear)
 	}
 
 	next := pos
@@ -123,7 +123,7 @@ func fillCubicLane(dst []volume.Volume, pos sampling.Pos, step sampling.Incremen
 }
 
 func fillLinear(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
-	length int, active loop.Loop, gain volume.Volume) sampling.Pos {
+	length int, active loop.Loop, gain volume.Volume, integer bool) sampling.Pos {
 	end := length
 	first := pos.Pos
 	switch current := active.(type) {
@@ -141,6 +141,19 @@ func fillLinear(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increme
 	if stride <= 2 && first >= 0 && first < end-1 {
 		next, ok := pos.ForwardSpan(step, len(lanes[0]))
 		if ok && next.Pos-pos.Pos < end-1-first {
+			if integer {
+				for channel, dst := range lanes {
+					phase := uint64(pos.Phase())
+					for index := range dst {
+						offset := (first+int(phase>>32))*stride + channel
+						dst[index] = gain.ApplySingle(integerLinear(src.At(offset), src.At(offset+stride), uint32(phase)))
+						phase += uint64(step)
+					}
+				}
+
+				return next
+			}
+
 			fillSpan(lanes, pos, step, src, first, gain)
 			return next
 		}
@@ -172,7 +185,12 @@ func fillLinear(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increme
 		for channel, dst := range lanes {
 			value := src.At(frame*stride + channel)
 			if pos.Frac > 0 && next != frame {
-				value += volume.Volume(pos.Frac) * (src.At(next*stride+channel) - value)
+				other := src.At(next*stride + channel)
+				if integer {
+					value = integerLinear(value, other, pos.Phase())
+				} else {
+					value += volume.Volume(pos.Frac) * (other - value)
+				}
 			}
 
 			dst[idx] = gain.ApplySingle(value)

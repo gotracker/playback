@@ -194,6 +194,35 @@ func TestITMacroSelection(t *testing.T) {
 	}
 }
 
+func TestITDelayedVolumeSlides(t *testing.T) {
+	for _, test := range []struct {
+		delay  NoteDelay[period.Hertz]
+		column uint8
+		want   [6]float32
+	}{
+		{0xd0, 0x67, [6]float32{0, 0, -8, -16, -24, -32}},
+		{0xd1, 0x67, [6]float32{0, 0, -8, -16, -24, -32}},
+		{0xd2, 0x57, [6]float32{0, 0, 0, 2, 4, 6}},
+		{0xd2, 0x4d, [6]float32{0, 0, -2, -2, -2, -2}},
+		{0xd6, 0x44, [6]float32{}},
+	} {
+		mix := &slideMachine[period.Hertz]{mem: Memory{Shared: &SharedMemory{}}}
+		effect := VolEff[period.Hertz]{eff: test.delay}
+		effect.Effects = []EffectIT{volPanEffectFactory[period.Hertz](&mix.mem, test.column), test.delay}
+		for tick, want := range test.want {
+			if err := effect.Tick(0, mix, tick); err != nil || mix.volume != want {
+				t.Fatalf("%v column %02x tick %d: volume %v, want %v (%v)",
+					test.delay,
+					test.column,
+					tick,
+					mix.volume,
+					want,
+					err)
+			}
+		}
+	}
+}
+
 func TestITSlideTiming(t *testing.T) {
 	t.Run("linear", testITSlideTiming[period.Linear])
 	t.Run("amiga", testITSlideTiming[period.Amiga])
@@ -407,7 +436,14 @@ func (m *effectMachine) SetChannelPan(ch index.Channel, value itPanning.Panning)
 }
 
 func TestITPanCommands(t *testing.T) {
-	for _, test := range []struct{ column, direct byte }{{128, 0}, {160, 128}, {192, 255}} {
+	for _, test := range []struct {
+		column byte
+		direct itPanning.Panning
+	}{
+		{128, 0},
+		{160, 128},
+		{192, 256},
+	} {
 		got := volPanEffectFactory[period.Amiga](&Memory{}, test.column)
 		if got != SetPanPosition[period.Amiga](test.direct) {
 			t.Fatalf("column %d: got %v, want X%02X",
@@ -417,22 +453,32 @@ func TestITPanCommands(t *testing.T) {
 		}
 	}
 
-	for _, test := range []struct{ coarse, direct byte }{{0x80, 0}, {0x87, 119}, {0x88, 136}, {0x8f, 255}} {
-		coarse, direct := &effectMachine{pan: 42}, &effectMachine{}
+	for _, test := range []struct {
+		coarse byte
+		want   itPanning.Panning
+	}{
+		{0x80, 0},
+		{0x87, 120},
+		{0x88, 137},
+		{0x8f, 256},
+	} {
+		coarse := &effectMachine{pan: 42}
 		if err := SetCoarsePanPosition[period.Amiga](test.coarse).RowStart(0, coarse); err != nil {
 			t.Fatal(err)
 		}
 
-		if err := SetPanPosition[period.Amiga](test.direct).RowStart(0, direct); err != nil {
-			t.Fatal(err)
-		}
-
-		if coarse.pan != direct.pan {
-			t.Fatalf("S%02X: got %d, want X%02X",
+		if coarse.pan != test.want {
+			t.Fatalf("S%02X: got %d, want %d",
 				test.coarse,
 				coarse.pan,
-				test.direct)
+				test.want)
 		}
+	}
+	direct := &effectMachine{}
+	if err := SetPanPosition[period.Amiga](0xff).RowStart(0, direct); err != nil || direct.pan != 255 || direct.pan.ToPosition() == itPanning.FromPan64(64).ToPosition() {
+		t.Fatalf("XFF should be one step short of full right: %d (%v)",
+			direct.pan,
+			err)
 	}
 }
 

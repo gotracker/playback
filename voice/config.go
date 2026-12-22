@@ -26,6 +26,7 @@ type VoiceConfig[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, T
 	InitialPan         TPanning
 	Vol0Optimization   vol0optimization.Vol0OptimizationSettings
 	CubicInterpolation bool
+	IntegerMixer       bool
 	Resampler          *sampling.Resampler
 	Paula              *sampling.PaulaSettings
 }

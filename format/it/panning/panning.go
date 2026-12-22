@@ -21,10 +21,10 @@ var (
 	// DefaultPanningRightPosition is the default panning value for right channels
 	DefaultPanningRightPosition = FromItPanning(itfile.PanValue(DefaultPanningRight))
 
-	MaxPanning = Panning(0xFF)
+	MaxPanning = Panning(256)
 )
 
-type Panning uint8
+type Panning uint16
 
 func FromPan64(value uint8) Panning {
 	return Panning(min(int(value)*4, int(MaxPanning)))
@@ -36,11 +36,11 @@ var (
 )
 
 func (p Panning) IsInvalid() bool {
-	return false
+	return p > MaxPanning
 }
 
 func (p Panning) ToPosition() panning.Position {
-	return panning.MakeStereoPosition(float32(p), 0, 0xFF)
+	return panning.MakeStereoPosition(float32(p), 0, 256)
 }
 
 func (Panning) GetDefault() Panning {
@@ -52,11 +52,11 @@ func (Panning) GetMax() Panning {
 }
 
 func (p Panning) FMA(multiplier, add float32) Panning {
-	return Panning(min(max(math.FMA(float64(p), float64(multiplier), float64(add)), 0), 0xFF))
+	return Panning(min(max(math.FMA(float64(p), float64(multiplier), float64(add)), 0), float64(MaxPanning)))
 }
 
 func (p Panning) AddDelta(d types.PanDelta) Panning {
-	return Panning(min(max(int16(p)+int16(d), 0), int16(MaxPanning)))
+	return Panning(min(max(int(p)+int(d), 0), int(MaxPanning)))
 }
 
 // FromItPanning returns a radian panning position from an it panning value

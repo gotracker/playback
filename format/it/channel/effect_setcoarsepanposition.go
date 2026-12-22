@@ -18,7 +18,7 @@ func (e SetCoarsePanPosition[TPeriod]) String() string {
 }
 
 func (e SetCoarsePanPosition[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
-	pan := itPanning.Panning(e&0x0f) * 17
+	pan := (itPanning.Panning(e&0x0f)*256 + 8) / 15
 	return m.SetChannelPan(ch, pan)
 }
 

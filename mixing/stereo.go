@@ -121,15 +121,32 @@ func (m *StereoMixer) MixVoiceFixed(slot int, pan panning.Position, src sampling
 }
 
 func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step sampling.Increment) sampling.Pos {
+	ramp := VoiceRamp(src)
+	if ramp != nil && ramp.length == 0 {
+		a = StereoMatrix{{ramp.target[0], 0}, {0, ramp.target[1]}}
+		ramp = nil
+	}
+
 	if m.DisableBlockVoices {
 		m.Telemetry.fallback(FallbackDisabled)
 	} else {
-		next, reason := m.mixMono(src, filter, a, pos, step)
+		next, reason := m.mixMono(src, filter, a, ramp, pos, step)
 		if reason == noFallback {
 			return next
 		}
 
 		if next, ok := m.multi.mix(src, filter, pos, step, len(m.Frames), m.Telemetry, reason, func(offset, size int, lanes blockBuffer) {
+			if ramp != nil {
+				for index := range size {
+					frame := offset + index
+					gain := ramp.at(frame)
+					m.Frames[frame][0] += lanes[0][index].ApplySingle(gain[0])
+					m.Frames[frame][1] += lanes[1][index].ApplySingle(gain[1])
+				}
+
+				return
+			}
+
 			m.addBlock(offset, size, lanes, a)
 		}); ok {
 			return next
@@ -137,6 +154,19 @@ func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter
 	}
 
 	dst, center := m.Frames, m.center
+	if ramp != nil {
+		for frame := range dst {
+			sample := filter.ApplyFilter(src.GetSample(pos.WithIncrement(step)))
+			left, right := centered(&sample, center[0], center[1])
+			gain := ramp.at(frame)
+			dst[frame][0] += left.ApplySingle(gain[0])
+			dst[frame][1] += right.ApplySingle(gain[1])
+			pos.Advance(step)
+		}
+
+		return pos
+	}
+
 	if a[0][1] == 0 && a[1][0] == 0 {
 		l, r := a[0][0], a[1][1]
 		for i := range dst {
@@ -207,18 +237,28 @@ func (m *StereoMixer) AddPremix(d Data) error {
 
 // ApplyMaster applies the final gain once, after all synth adjustments.
 func (m *StereoMixer) ApplyMaster(gain volume.Volume) {
+	m.ApplyMasterRamp(gain, nil)
+}
+
+func (m *StereoMixer) ApplyMasterRamp(gain volume.Volume, prefix []volume.Volume) {
 	m.tailGain = gain
 	if m.Graph != nil {
-		m.Graph.process(m.Frames, gain, false)
+		m.Graph.process(m.Frames, gain, prefix, false)
 		m.applyWidth()
 		return
 	}
 
+	prefix = prefix[:min(len(prefix), len(m.Frames))]
+	for index, value := range prefix {
+		m.Frames[index][0] = value.ApplySingle(m.Frames[index][0])
+		m.Frames[index][1] = value.ApplySingle(m.Frames[index][1])
+	}
+
 	m.applyWidth()
-	dst := m.Frames
-	for i := range dst {
-		dst[i][0] = gain.ApplySingle(dst[i][0])
-		dst[i][1] = gain.ApplySingle(dst[i][1])
+	dst := m.Frames[len(prefix):]
+	for index := range dst {
+		dst[index][0] = gain.ApplySingle(dst[index][0])
+		dst[index][1] = gain.ApplySingle(dst[index][1])
 	}
 }
 
@@ -259,7 +299,7 @@ func (m *StereoMixer) Drain() bool {
 	}
 
 	m.Begin(size, m.separation)
-	graph.process(m.Frames, graph.lastGain, true)
+	graph.process(m.Frames, graph.lastGain, nil, true)
 	m.applyWidth()
 	return true
 }

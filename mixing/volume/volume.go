@@ -29,6 +29,10 @@ type Int24 struct {
 	Lo uint16
 }
 
+func signed16(value float64) int32 {
+	return min(int32(math.Floor(value*32768+0.5)), math.MaxInt16)
+}
+
 // ToSample returns a volume as a typed value supporting the bits per sample provided
 func (v Volume) ToSample(bitsPerSample int) interface{} {
 	val := v.WithOverflowProtection()
@@ -36,7 +40,7 @@ func (v Volume) ToSample(bitsPerSample int) interface{} {
 	case 8:
 		return int8(val * 128.0)
 	case 16:
-		return int16(val * 32678.0)
+		return int16(signed16(val))
 	case 24:
 		s := int32(val * 8388608.0)
 		return Int24{Hi: int8(s >> 16), Lo: uint16(s & 65535)}
@@ -53,7 +57,7 @@ func (v Volume) ToIntSample(bitsPerSample int) int32 {
 	case 8:
 		return int32(val * 128.0)
 	case 16:
-		return int32(val * 32678.0)
+		return signed16(val)
 	case 24:
 		return int32(val * 8388608.0)
 	case 32:
