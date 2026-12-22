@@ -18,15 +18,15 @@ type PanEnvelope[TPanning types.Panning] struct {
 }
 
 func (e *PanEnvelope[TPanning]) Setup(settings EnvelopeSettings[TPanning, TPanning]) {
-	e.baseEnvelope.Setup(settings, e.calc)
+	if e.updater == nil {
+		e.updater = func(start, end TPanning, fraction float64) TPanning {
+			return util.Lerp(fraction, start, end)
+		}
+	}
+
+	e.baseEnvelope.Setup(settings)
 }
 
 func (e PanEnvelope[TPanning]) Clone(onFinished voice.Callback) PanEnvelope[TPanning] {
-	var m PanEnvelope[TPanning]
-	m.baseEnvelope = e.baseEnvelope.Clone(m.calc, onFinished)
-	return m
-}
-
-func (e *PanEnvelope[TPanning]) calc(y0, y1 TPanning, t float64) TPanning {
-	return util.Lerp(t, y0, y1)
+	return PanEnvelope[TPanning]{e.baseEnvelope.Clone(onFinished)}
 }

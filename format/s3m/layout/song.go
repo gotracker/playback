@@ -130,16 +130,7 @@ func (s Song) GetChannelSettings(channelNum index.Channel) song.ChannelSettings 
 
 func (s Song) GetRowRenderStringer(row song.Row, channels int, longFormat bool) render.RowStringer {
 	nch := min(s.NumChannels, channels)
-	vm := render.NewRowViewModel[channel.Data](nch)
-	song.ForEachRowChannel(row, func(ch index.Channel, d song.ChannelData[s3mVolume.Volume]) (bool, error) {
-		if int(ch) >= nch || !s.ChannelSettings[ch].Enabled || s.ChannelSettings[ch].Muted {
-			return true, nil
-		}
-
-		vm.Channels[ch] = d.(channel.Data)
-		return true, nil
-	})
-	return render.FormatRowText(vm, longFormat)
+	return render.SnapshotRow[Row, channel.Data, s3mVolume.Volume](row, nch, longFormat, s.ChannelSettings)
 }
 
 func (s Song) ForEachChannel(enabledOnly bool, fn func(ch index.Channel) (bool, error)) error {

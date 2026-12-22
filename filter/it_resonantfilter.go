@@ -109,15 +109,23 @@ func (f *ResonantFilter) ProcessMono(buf []volume.Volume) {
 	f.ProcessChannel(0, buf)
 }
 
+func limitFeedback(value volume.Volume) volume.Volume {
+	if value >= -2 && value <= 2 {
+		return value
+	}
+
+	return min(max(value, -2), 2)
+}
+
 func (f *ResonantFilter) ProcessChannel(channel int, buf []volume.Volume) {
 	if !f.enabled {
 		return
 	}
 
 	state := f.channels[channel]
-	previous := min(max(state.ynz2, -2), 2)
+	previous := limitFeedback(state.ynz2)
 	for idx, sample := range buf {
-		current := min(max(state.ynz1, -2), 2)
+		current := limitFeedback(state.ynz1)
 		wet := sample*f.a0 + current*f.b0 + previous*f.b1
 		previous = current
 		state.ynz2, state.ynz1 = state.ynz1, wet

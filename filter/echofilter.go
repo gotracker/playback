@@ -118,42 +118,53 @@ func (e *EchoFilter) ResetHistory() {
 func (e *EchoFilter) PendingFrames() int { return e.pending }
 
 func (e *EchoFilter) Filter(dry volume.Matrix) volume.Matrix {
-	if dry.Channels == 0 || len(e.delay[0].buf) == 0 {
-		return dry
+	e.filterChannels(dry.StaticMatrix[:dry.Channels])
+	return dry
+}
+
+func (e *EchoFilter) FilterStereo(pair [2]volume.Volume) [2]volume.Volume {
+	e.filterChannels(pair[:])
+	return pair
+}
+
+func (e *EchoFilter) filterChannels(samples []volume.Volume) {
+	bufferLen := len(e.delay[0].buf)
+	if len(samples) == 0 || bufferLen == 0 {
+		return
 	}
 
 	wetMix := volume.Volume(e.WetDryMix)
 	dryMix := 1 - wetMix
-	wet := dry.Apply(dryMix)
-
 	feedback := volume.Volume(e.Feedback)
-
 	crossEcho := e.PanDelay > 0.5
 
-	bufferLen := len(e.delay[0].buf)
 	e.pending = max(0, e.pending-1)
 
 	if e.writePos == bufferLen {
 		e.writePos = 0
 	}
 
-	for c := 0; c < min(dry.Channels, 2); c++ {
-		readChannel := c
+	for channel, input := range samples {
+		samples[channel] = dryMix.ApplySingle(input)
+		if channel >= len(e.delay) {
+			continue
+		}
+
+		readChannel := channel
 		if crossEcho {
-			readChannel = 1 - c
+			readChannel = 1 - channel
 		}
 		read := &e.delay[readChannel]
-		write := &e.delay[c]
+		write := &e.delay[channel]
 
 		readPos := e.writePos - read.delay
 		if readPos < 0 {
 			readPos += bufferLen
 		}
 
-		chnInput := dry.StaticMatrix[c]
 		chnDelay := read.buf[readPos]
 
-		chnOutput := chnInput * e.initialFeedback
+		chnOutput := input * e.initialFeedback
 		chnOutput += chnDelay * feedback
 		if math.Abs(float64(chnOutput)) < 1e-24 {
 			chnOutput = 0
@@ -163,12 +174,10 @@ func (e *EchoFilter) Filter(dry volume.Matrix) volume.Matrix {
 
 		write.buf[e.writePos] = chnOutput
 
-		wet.StaticMatrix[c] += chnDelay * wetMix
+		samples[channel] += chnDelay * wetMix
 	}
 
 	e.writePos++
-
-	return wet
 }
 
 func (e *EchoFilter) UpdateEnv(val uint8) {

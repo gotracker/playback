@@ -12,12 +12,16 @@ func trace[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPannin
 }
 
 func traceOptionalValueClear[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], name string, before optional.Value[T]) {
-	if v, set := before.Get(); set {
+	if v, set := before.Get(); m.us.Tracer != nil && set {
 		m.us.TraceValueChange(name, v, nil)
 	}
 }
 
 func traceOptionalValueChange[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], name string, before optional.Value[T], after T) {
+	if m.us.Tracer == nil {
+		return
+	}
+
 	if v, set := before.Get(); set {
 		traceValueChange(m, name, v, after)
 		return
@@ -31,19 +35,24 @@ func traceWithComment[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volu
 }
 
 func traceValueChange[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], name string, before T, after T) {
-	if reflect.DeepEqual(before, after) {
+	if m.us.Tracer == nil || reflect.DeepEqual(before, after) {
 		return
 	}
+
 	m.us.TraceValueChange(name, before, after)
 }
 
 func traceOptionalValueResetWithComment[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], name string, before optional.Value[T], commentFmt string, commentParams ...any) {
-	if v, set := before.Get(); set {
+	if v, set := before.Get(); m.us.Tracer != nil && set {
 		m.us.TraceValueChangeWithComment(name, v, nil, commentFmt, commentParams...)
 	}
 }
 
 func traceOptionalValueChangeWithComment[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], name string, before optional.Value[T], after T, commentFmt string, commentParams ...any) {
+	if m.us.Tracer == nil {
+		return
+	}
+
 	if v, set := before.Get(); set {
 		traceValueChangeWithComment(m, name, v, after, commentFmt, commentParams...)
 		return
@@ -53,7 +62,7 @@ func traceOptionalValueChangeWithComment[T any, TPeriod Period, TGlobalVolume, T
 }
 
 func traceValueChangeWithComment[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], name string, before, after T, commentFmt string, commentParams ...any) {
-	if reflect.DeepEqual(before, after) {
+	if m.us.Tracer == nil || reflect.DeepEqual(before, after) {
 		return
 	}
 
@@ -69,12 +78,16 @@ func traceChannelWithComment[TPeriod Period, TGlobalVolume, TMixingVolume, TVolu
 }
 
 func traceChannelOptionalValueReset[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], ch index.Channel, name string, before optional.Value[T]) {
-	if v, set := before.Get(); set {
+	if v, set := before.Get(); m.us.Tracer != nil && set {
 		m.us.TraceChannelValueChange(ch, name, v, nil)
 	}
 }
 
 func traceChannelOptionalValueChange[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], ch index.Channel, name string, before optional.Value[T], after T) {
+	if m.us.Tracer == nil {
+		return
+	}
+
 	if v, set := before.Get(); set {
 		traceChannelValueChange(m, ch, name, v, after)
 		return
@@ -84,7 +97,7 @@ func traceChannelOptionalValueChange[T any, TPeriod Period, TGlobalVolume, TMixi
 }
 
 func traceChannelValueChange[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], ch index.Channel, name string, before, after T) {
-	if reflect.DeepEqual(before, after) {
+	if m.us.Tracer == nil || reflect.DeepEqual(before, after) {
 		return
 	}
 
@@ -92,12 +105,16 @@ func traceChannelValueChange[T any, TPeriod Period, TGlobalVolume, TMixingVolume
 }
 
 func traceChannelOptionalValueResetWithComment[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], ch index.Channel, name string, before optional.Value[T], commentFmt string, commentParams ...any) {
-	if v, set := before.Get(); set {
+	if v, set := before.Get(); m.us.Tracer != nil && set {
 		m.us.TraceChannelValueChangeWithComment(ch, name, v, nil, commentFmt, commentParams...)
 	}
 }
 
 func traceChannelOptionalValueChangeWithComment[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], ch index.Channel, name string, before optional.Value[T], after T, commentFmt string, commentParams ...any) {
+	if m.us.Tracer == nil {
+		return
+	}
+
 	if v, set := before.Get(); set {
 		traceChannelValueChangeWithComment(m, ch, name, v, after, commentFmt, commentParams...)
 		return
@@ -107,7 +124,7 @@ func traceChannelOptionalValueChangeWithComment[T any, TPeriod Period, TGlobalVo
 }
 
 func traceChannelValueChangeWithComment[T any, TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], ch index.Channel, name string, before, after T, commentFmt string, commentParams ...any) {
-	if reflect.DeepEqual(before, after) {
+	if m.us.Tracer == nil || reflect.DeepEqual(before, after) {
 		return
 	}
 

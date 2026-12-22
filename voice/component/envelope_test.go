@@ -8,6 +8,28 @@ import (
 	"github.com/gotracker/playback/voice/loop"
 )
 
+func TestScaledEnvelopeClone(t *testing.T) {
+	data := envelope.Envelope[int8]{
+		Enabled: true,
+		Length:  4,
+		Values:  []envelope.Point[int8]{{Length: 4}, {Pos: 4, Y: 8}},
+	}
+
+	var current ScaledEnvelope[int8]
+	current.Setup(data, 4)
+	current.Attack()
+	past := current.Clone(nil)
+	current.Setup(data, 8)
+	current.Attack()
+	current.Advance()
+	past.Advance()
+	if current.GetCurrentValue() != 16 || past.GetCurrentValue() != 8 {
+		t.Fatalf("current %d, past note %d",
+			current.GetCurrentValue(),
+			past.GetCurrentValue())
+	}
+}
+
 func TestEnvelopeSustainCursor(t *testing.T) {
 	for _, end := range []int{8, 9, 12} {
 		var env VolumeEnvelope[testVolume]

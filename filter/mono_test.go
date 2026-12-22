@@ -22,6 +22,10 @@ func TestBlockFilterHistory(t *testing.T) {
 				dry := volume.Matrix{Channels: len(lanes)}
 				for channel := range lanes {
 					sample := volume.Volume((idx+channel*3)%17-8) / 4
+					if pass == 2 && idx < 8 {
+						sample *= 64
+					}
+
 					dry.StaticMatrix[channel] = sample
 					lanes[channel][idx] = sample
 				}

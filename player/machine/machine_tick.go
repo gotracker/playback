@@ -25,17 +25,16 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Adva
 		return err
 	}
 
-	if err := m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
-		c := &m.channels[ch]
-		if err := c.DoNoteAction(ch, m); err != nil {
-			return false, err
-		}
-		return true, nil
-	}); err != nil {
+	if m.noteAction == nil {
+		m.noteAction = m.doChannelNoteAction
+		m.channelTick = m.tickChannel
+	}
+
+	if err := m.songData.ForEachChannel(true, m.noteAction); err != nil {
 		return err
 	}
 
-	if err := m.onTick(); err != nil {
+	if err := m.songData.ForEachChannel(true, m.channelTick); err != nil {
 		return err
 	}
 
@@ -71,16 +70,19 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Rend
 	return nil
 }
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onTick() error {
-	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
-		c := &m.channels[ch]
-		if err := c.Tick(ch, m); err != nil {
-			return false, err
-		}
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doChannelNoteAction(ch index.Channel) (bool, error) {
+	err := m.channels[ch].DoNoteAction(ch, m)
+	return err == nil, err
+}
 
-		c.updatePastNotes(m)
-		return true, nil
-	})
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) tickChannel(ch index.Channel) (bool, error) {
+	current := &m.channels[ch]
+	if err := current.Tick(ch, m); err != nil {
+		return false, err
+	}
+
+	current.updatePastNotes(m)
+	return true, nil
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onOrderStart() error {
@@ -102,7 +104,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onRo
 
 	m.rowStringer = m.songData.GetRowRenderStringer(rowData, len(m.channels), m.us.LongChannelOutput)
 
-	trace(m, m.rowStringer.String())
+	if m.us.Tracer != nil {
+		trace(m, m.rowStringer.String())
+	}
 
 	if err := m.singleRowRowStart(); err != nil {
 		return err
@@ -112,23 +116,29 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onRo
 		return err
 	}
 
-	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
-		c := &m.channels[ch]
-		if err := c.RowStart(ch, m); err != nil {
-			return false, err
-		}
-		return true, nil
-	})
+	if m.channelStart == nil {
+		m.channelStart = m.startChannelRow
+	}
+
+	return m.songData.ForEachChannel(true, m.channelStart)
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) startChannelRow(ch index.Channel) (bool, error) {
+	err := m.channels[ch].RowStart(ch, m)
+	return err == nil, err
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) endChannelRow(ch index.Channel) (bool, error) {
+	err := m.channels[ch].RowEnd(ch, m)
+	return err == nil, err
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onRowEnd() error {
-	if err := m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
-		c := &m.channels[ch]
-		if err := c.RowEnd(ch, m); err != nil {
-			return false, err
-		}
-		return true, nil
-	}); err != nil {
+	if m.channelEnd == nil {
+		m.channelEnd = m.endChannelRow
+	}
+
+	if err := m.songData.ForEachChannel(true, m.channelEnd); err != nil {
 		return err
 	}
 

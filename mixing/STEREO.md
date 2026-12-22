@@ -248,6 +248,13 @@ then the quietest live note with the lowest slot breaking ties. Reassignment
 ends the old lifetime. A new attack on the same foreground object also
 changes its generation.
 
+Each used IT past-note slot can retain one stopped background voice until
+reuse or machine disposal. The slot stops the old note before copying the
+new one. The sampler cursor, filter history, envelope state and deferred key
+events remain independent of the foreground voice. No live voice is reused
+as scratch. The first use of a slot, a new filter or a private sample reader
+can still require storage.
+
 Use the optional `machine.VoiceController` on the render owner. Capture the
 handle when scheduling an action, not when delivering it:
 
@@ -696,6 +703,10 @@ their matrices; custom panners and callbacks control their own allocations.
   `(render.RowRender, *mixing.StereoMixer)` and leave `s.OnGenerate` nil.
   It runs once after hardware and master gain. Row text is present on tick
   zero only. Hardware bypasses `Route` and uses separate reusable scratch.
+- Built-in rows expose `PlaybackChannel` for synchronous, read-only decoding.
+  Do not retain or modify the borrowed cell. `song.ForEachRowChannel` still
+  yields values for these rows. A display snapshot owns copies of the visible
+  cells and remains valid after the pattern or mute settings change.
 - The GoTracker CLI swaps the mastered stereo frames into an output slot.
   Mono and quad borrow stems and flatten once into the slot. `--num-buffers`
   bounds outstanding slots (minimum one). Each device keeps its slot until
@@ -792,6 +803,14 @@ song construction, PCM conversion and device I/O. One pattern is 256 ticks.
 `Buffered4` and `Empty4` use a four-worker ceiling with three ticks queued or
 an empty queue, respectively. The channel count in a workload name does not
 include overlapping past notes.
+
+`TestITSteadyTickAllocations` checks warmed ticks between row changes with
+filtered IT voices, both inline and with helper capacity available.
+`TestITBackgroundReuse` checks repeated replacement of a stopped IT voice
+with resident PCM and a private resonant filter. Both operations should take
+zero heap allocations after warm-up. This does not apply to whole songs:
+row snapshots, instructions, new instruments and buffer growth can allocate.
+Use `-benchmem` on the render loads to include row and note transitions.
 
 ```sh
 export CGO_ENABLED=0

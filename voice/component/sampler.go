@@ -79,15 +79,23 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Reset() {
 }
 
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixingVolume, TVolume] {
-	m := s
-	m.reader = pcm.NewFrameReader(s.settings.Sample)
-	if s.paula != nil {
-		state := *s.paula
-		m.paula = &state
+	return s.CloneInto(nil)
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) CloneInto(dst *Sampler[TPeriod, TMixingVolume, TVolume]) *Sampler[TPeriod, TMixingVolume, TVolume] {
+	if dst == nil || dst == s {
+		dst = new(Sampler[TPeriod, TMixingVolume, TVolume])
 	}
 
-	m.misses = 0
-	return &m
+	*dst = *s
+	dst.reader = pcm.NewFrameReader(s.settings.Sample)
+	if s.paula != nil {
+		state := *s.paula
+		dst.paula = &state
+	}
+
+	dst.misses = 0
+	return dst
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Underruns() uint64 { return s.misses }

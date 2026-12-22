@@ -257,6 +257,28 @@ func TestStreamInterpolationUnderrun(t *testing.T) {
 	}
 }
 
+func TestDeferredKeyReentry(t *testing.T) {
+	var key KeyModulator
+	releases := 0
+	key.Setup(KeyModulatorSettings{
+		DeferredAttack:  key.Release,
+		DeferredRelease: func() { releases++ },
+	})
+
+	for round := range 3 {
+		key.Attack()
+		key.DeferredUpdate()
+		if releases != round {
+			t.Fatal("processed a release in the same batch that queued it")
+		}
+
+		key.DeferredUpdate()
+		if releases != round+1 {
+			t.Fatal("lost a release queued during deferred attack")
+		}
+	}
+}
+
 func TestDeferredRetriggerClone(t *testing.T) {
 	var foreground, background []bool
 	settings := func(dst *[]bool) KeyModulatorSettings {

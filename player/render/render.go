@@ -3,6 +3,7 @@ package render
 import (
 	"strings"
 
+	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/song"
 )
 
@@ -32,6 +33,28 @@ func FormatRowText[TChannelData song.ChannelDataIntf](vm RowViewModel[TChannelDa
 		ViewModel:  vm,
 		longFormat: longFormat,
 	}
+}
+
+func SnapshotRow[Row ~[]Cell, Cell song.ChannelData[Volume], Volume song.Volume, Settings song.ChannelSettings](
+	row song.Row, channels int, longFormat bool, settings []Settings) RowStringer {
+	view := NewRowViewModel[Cell](channels)
+	if cells, ok := row.(Row); ok {
+		for slot := range min(len(cells), channels, len(settings)) {
+			if settings[slot].IsEnabled() && !settings[slot].IsMuted() {
+				view.Channels[slot] = cells[slot]
+			}
+		}
+	} else {
+		song.ForEachRowChannel(row, func(ch index.Channel, cell song.ChannelData[Volume]) (bool, error) {
+			if int(ch) < min(channels, len(settings)) && settings[ch].IsEnabled() && !settings[ch].IsMuted() {
+				view.Channels[ch] = cell.(Cell)
+			}
+
+			return true, nil
+		})
+	}
+
+	return FormatRowText(view, longFormat)
 }
 
 func (rt RowText[TChannelData]) String() string {

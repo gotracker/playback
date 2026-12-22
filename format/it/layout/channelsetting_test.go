@@ -4,9 +4,54 @@ import (
 	"testing"
 
 	"github.com/gotracker/playback/filter"
+	"github.com/gotracker/playback/format/it/channel"
 	itPanning "github.com/gotracker/playback/format/it/panning"
 	itVolume "github.com/gotracker/playback/format/it/volume"
+	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/song"
 )
+
+func TestRowSnapshotVisibility(t *testing.T) {
+	const cell = "C-4 01 .. ..."
+	text := StringRow[period.Linear](cell + "|" + cell + "|" + cell + "|" + cell + "|")
+	note, err := text.decodeChannel(cell)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	row := Row[period.Linear]{note, note, note, note}
+	track := Song[period.Linear]{ChannelSettings: []ChannelSetting{
+		{Enabled: true}, {Enabled: true, Muted: true}, {}, {Enabled: true},
+	}}
+
+	visits := 0
+	err = song.ForEachRowChannel(row, func(ch index.Channel, data song.ChannelData[itVolume.Volume]) (bool, error) {
+		if data != note || int(ch) != visits {
+			t.Fatalf("unexpected public cell %d: %T", ch, data)
+		}
+
+		visits++
+		return visits < 2, nil
+	})
+	if err != nil || visits != 2 {
+		t.Fatalf("visits %d: %v",
+			visits,
+			err)
+	}
+
+	short := track.GetRowRenderStringer(row, 3, false)
+	long := track.GetRowRenderStringer(row, 3, true)
+	fromText := track.GetRowRenderStringer(text, 3, true)
+	row[0] = channel.Data[period.Linear]{}
+	track.ChannelSettings[0].Muted = true
+	if short.String() != "|"+note.ShortString()+"|...|...|" || long.String() != fromText.String() {
+		t.Fatalf("short %q, long %q, parsed %q",
+			short,
+			long,
+			fromText)
+	}
+}
 
 func TestChannelSettingGetters(t *testing.T) {
 	cs := ChannelSetting{

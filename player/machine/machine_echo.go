@@ -567,15 +567,15 @@ func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequenc
 		buffer = make(mixing.MixBuffer, samples)
 	}
 
+	mix := prepareSlotMix(slot)
 	subtractMiddle := mixAudio && slot.Mode == 4
 	for frame, pair := range path.bus.Frames {
 		result := pair
 		if mixAudio {
 			if path.processor != nil {
-				result = mixEchoFrame(slot, pair, path.processed[frame])
+				result = mix.frame(pair, path.processed[frame])
 			} else {
-				wet := path.effect.Filter(volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{pair[0], pair[1]}})
-				result = mixEchoFrame(slot, pair, mixing.StereoFrame{wet.StaticMatrix[0], wet.StaticMatrix[1]})
+				result = mix.frame(pair, path.effect.FilterStereo(pair))
 			}
 
 			if subtractMiddle {
@@ -611,7 +611,13 @@ func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequenc
 	return buffer, subtractMiddle
 }
 
-func mixEchoFrame(slot filter.SlotMix, input, effect mixing.StereoFrame) mixing.StereoFrame {
+type slotMix struct {
+	wet, dry volume.Volume
+	mode     uint8
+	addDry   bool
+}
+
+func prepareSlotMix(slot filter.SlotMix) slotMix {
 	gain := volume.Volume(slot.Gain) * 0.1
 	if gain == 0 {
 		gain = 1
@@ -631,10 +637,14 @@ func mixEchoFrame(slot filter.SlotMix, input, effect mixing.StereoFrame) mixing.
 		}
 	}
 
-	wet, dry = wet*gain, dry*gain
+	return slotMix{wet: wet * gain, dry: dry * gain, mode: slot.Mode, addDry: slot.Flags&4 != 0 && slot.Mode != 6}
+}
+
+func (mix slotMix) frame(input, effect mixing.StereoFrame) mixing.StereoFrame {
+	wet, dry := mix.wet, mix.dry
 	var result mixing.StereoFrame
 	for side := range result {
-		switch slot.Mode {
+		switch mix.mode {
 		case 1:
 			result[side] = input[side] - effect[side]*wet
 		case 2:
@@ -653,7 +663,7 @@ func mixEchoFrame(slot filter.SlotMix, input, effect mixing.StereoFrame) mixing.
 			result[side] = effect[side]*wet + input[side]*dry
 		}
 
-		if slot.Flags&4 != 0 && slot.Mode != 6 {
+		if mix.addDry {
 			result[side] += input[side]
 		}
 	}

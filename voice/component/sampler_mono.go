@@ -206,13 +206,7 @@ func fillSpan(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment
 
 	right := lanes[1]
 	for index := range left {
-		base := (first + int(phase>>32)) * 2
-		leftValue, rightValue := src.At(base), src.At(base+1)
-		if pos.Frac > 0 {
-			leftValue += volume.Volume(pos.Frac) * (src.At(base+2) - leftValue)
-			rightValue += volume.Volume(pos.Frac) * (src.At(base+3) - rightValue)
-		}
-
+		leftValue, rightValue := src.LinearStereo(first+int(phase>>32), volume.Volume(pos.Frac))
 		left[index] = gain.ApplySingle(leftValue)
 		right[index] = gain.ApplySingle(rightValue)
 		phase += uint64(step)

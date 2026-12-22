@@ -62,17 +62,7 @@ func (s Song[TPeriod]) GetInstrument(instID int, st note.Semitone) (instrument.I
 }
 
 func (s Song[TPeriod]) GetRowRenderStringer(row song.Row, channels int, longFormat bool) render.RowStringer {
-	vm := render.NewRowViewModel[channel.Data[TPeriod]](channels)
-	rowData := vm.Channels
-	song.ForEachRowChannel(row, func(ch index.Channel, d song.ChannelData[xmVolume.XmVolume]) (bool, error) {
-		if int(ch) >= channels || !s.ChannelSettings[ch].Enabled || s.ChannelSettings[ch].Muted {
-			return true, nil
-		}
-		rowData[ch] = d.(channel.Data[TPeriod])
-		return true, nil
-	})
-	vm.Channels = rowData
-	return render.FormatRowText(vm, longFormat)
+	return render.SnapshotRow[Row[TPeriod], channel.Data[TPeriod], xmVolume.XmVolume](row, channels, longFormat, s.ChannelSettings)
 }
 
 func (s Song[TPeriod]) ForEachChannel(enabledOnly bool, fn func(ch index.Channel) (bool, error)) error {

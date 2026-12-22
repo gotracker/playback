@@ -51,6 +51,10 @@ func (k *KeyModulator) DeferredUpdate() {
 			}
 		}
 	}
+
+	if k.deferredUpdates == nil {
+		k.deferredUpdates = deferredUpdates[:0]
+	}
 }
 
 func (k *KeyModulator) Attack() {
@@ -102,6 +106,13 @@ func (k KeyModulator) Clone(settings KeyModulatorSettings) KeyModulator {
 	m.settings = settings
 	m.deferredUpdates = slices.Clone(k.deferredUpdates)
 	return m
+}
+
+func (k *KeyModulator) CopyStateFrom(source *KeyModulator) {
+	k.slimKeyModulator = source.slimKeyModulator
+	k.attackTriggersRelease = source.attackTriggersRelease
+	k.fadeout = source.fadeout
+	k.deferredUpdates = append(k.deferredUpdates[:0], source.deferredUpdates...)
 }
 
 func (k KeyModulator) DumpState(ch index.Channel, t tracing.Tracer, comment string) {

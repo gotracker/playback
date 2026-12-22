@@ -13,6 +13,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 		return
 	}
 
+	c.playPastNote(m, m.selectPastNote(), pn)
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) selectPastNote() *pastNote {
 	var lowest int
 	var quietest volume.Volume
 	draining := -1
@@ -52,8 +56,21 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 		m.voiceSteals++
 	}
 
-	entry := &m.pastNotes[lowest]
-	m.virtualOutputs[lowest].StartVoice(pn, entry.onStop)
+	return &m.pastNotes[lowest]
+}
+
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) playPastNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], entry *pastNote, past voice.Voice) {
+	switch c.nna {
+	case note.ActionRelease:
+		past.Release()
+	case note.ActionFadeout:
+		past.Fadeout()
+	case note.ActionRetrigger:
+		past.Release()
+		past.Attack()
+	}
+
+	m.virtualOutputs[entry.slot].StartVoice(past, entry.onStop)
 	entry.playing = c.playing
 	entry.pluginSlot = c.pluginSlot
 	entry.reverb = c.reverb

@@ -139,6 +139,11 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	ticker ticker
 	age    int
 
+	noteAction   func(index.Channel) (bool, error)
+	channelTick  func(index.Channel) (bool, error)
+	channelStart func(index.Channel) (bool, error)
+	channelEnd   func(index.Channel) (bool, error)
+
 	songData       song.Data
 	ms             *settings.MachineSettings[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 	us             settings.UserSettings
@@ -248,37 +253,53 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) upda
 
 	numRowChannels := song.GetRowNumChannels(rowData)
 	rowChannels := min(m.songData.GetNumChannels(), numRowChannels)
+	if row, ok := rowData.(interface {
+		PlaybackChannel(int) song.ChannelData[TVolume]
+	}); ok {
+		for slot := range rowChannels {
+			if err := m.updateChannelInstructions(index.Channel(slot), row.PlaybackChannel(slot)); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
 	return song.ForEachRowChannel(rowData, func(ch index.Channel, d song.ChannelData[TVolume]) (bool, error) {
 		if int(ch) >= rowChannels {
 			return true, nil
 		}
 
-		c := &m.channels[ch]
-		if !c.enabled || d == nil || (m.ms.Quirks.DoNotProcessEffectsOnMutedChannels && c.cv.IsMuted()) {
-			return true, nil
-		}
-
-		process, err := c.decodeNote(m, d)
-		if err != nil {
-			return false, fmt.Errorf("channel[%d] decode error: %w",
-				ch,
-				err)
-		}
-
-		if !process {
-			return true, nil
-		}
-
-		if gen, ok := d.(dataInstructionGenerator[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]); ok {
-			insts, err := gen.ToInstructions(m, ch, m.songData)
-			if err != nil {
-				return false, fmt.Errorf("channel[%d] instruction error: %w", ch, err)
-			}
-
-			c.instructions = insts
-		}
-		return true, nil
+		err := m.updateChannelInstructions(ch, d)
+		return err == nil, err
 	})
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) updateChannelInstructions(ch index.Channel, data song.ChannelData[TVolume]) error {
+	current := &m.channels[ch]
+	if !current.enabled || data == nil || (m.ms.Quirks.DoNotProcessEffectsOnMutedChannels && current.cv.IsMuted()) {
+		return nil
+	}
+
+	process, err := current.decodeNote(m, data)
+	if err != nil {
+		return fmt.Errorf("channel[%d] decode error: %w", ch, err)
+	}
+
+	if !process {
+		return nil
+	}
+
+	if gen, ok := data.(dataInstructionGenerator[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]); ok {
+		insts, err := gen.ToInstructions(m, ch, m.songData)
+		if err != nil {
+			return fmt.Errorf("channel[%d] instruction error: %w", ch, err)
+		}
+
+		current.instructions = insts
+	}
+
+	return nil
 }
 
 func GetPeriodCalculator[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m Machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) song.PeriodCalculator[TPeriod] {

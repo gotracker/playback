@@ -2398,6 +2398,28 @@ func TestWorkerPremix(t *testing.T) {
 	}
 }
 
+func TestITSteadyTickAllocations(t *testing.T) {
+	work := itWorkload{channels: 8, speed: 128, noteRows: 4, envelopes: true}
+	for _, queued := range []int64{0, 4800} {
+		player := work.player(t)
+		out := pullOutput(48000)
+		out.Workers = voiceWorkers(t, 4, 8, 960)
+		out.Workers.SetPlaybackQueue(func() int64 { return queued })
+		tick := func() {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		tick()
+		if allocs := testing.AllocsPerRun(100, tick); allocs != 0 {
+			t.Fatalf("queued=%d: %g allocations per steady tick",
+				queued,
+				allocs)
+		}
+	}
+}
+
 func BenchmarkITRenderLoads(b *testing.B) {
 	for _, load := range []struct {
 		name string

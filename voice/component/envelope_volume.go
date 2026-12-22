@@ -12,15 +12,15 @@ type VolumeEnvelope[TVolume types.Volume] struct {
 }
 
 func (e *VolumeEnvelope[TVolume]) Setup(settings EnvelopeSettings[TVolume, TVolume]) {
-	e.baseEnvelope.Setup(settings, e.calc)
+	if e.updater == nil {
+		e.updater = func(start, end TVolume, fraction float64) TVolume {
+			return util.Lerp(fraction, start, end)
+		}
+	}
+
+	e.baseEnvelope.Setup(settings)
 }
 
 func (e VolumeEnvelope[TVolume]) Clone(onFinished voice.Callback) VolumeEnvelope[TVolume] {
-	var m VolumeEnvelope[TVolume]
-	m.baseEnvelope = e.baseEnvelope.Clone(m.calc, onFinished)
-	return m
-}
-
-func (e *VolumeEnvelope[TVolume]) calc(y0, y1 TVolume, t float64) TVolume {
-	return util.Lerp(t, y0, y1)
+	return VolumeEnvelope[TVolume]{e.baseEnvelope.Clone(onFinished)}
 }

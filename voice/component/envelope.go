@@ -53,32 +53,35 @@ type EnvelopeSettings[TIn, TOut any] struct {
 
 type ScaledEnvelope[T ~uint8 | ~int8] struct {
 	baseEnvelope[T, int]
+	scale int
 }
 
 func (e *ScaledEnvelope[T]) Setup(data envelope.Envelope[T], scale int) {
-	e.baseEnvelope.Setup(EnvelopeSettings[T, int]{Envelope: data}, func(start, end T, fraction float64) int {
-		fixed := int(start)*1024 + int(fraction*float64((int(end)-int(start))*1024))
-		return (fixed*scale + 512) >> 10
-	})
+	if e.updater == nil || e.scale != scale {
+		e.scale = scale
+		e.updater = func(start, end T, fraction float64) int {
+			fixed := int(start)*1024 + int(fraction*float64((int(end)-int(start))*1024))
+			return (fixed*scale + 512) >> 10
+		}
+	}
+
+	e.baseEnvelope.Setup(EnvelopeSettings[T, int]{Envelope: data})
 }
 
 func (e ScaledEnvelope[T]) Clone(onFinished voice.Callback) ScaledEnvelope[T] {
-	return ScaledEnvelope[T]{e.baseEnvelope.Clone(e.updater, onFinished)}
+	e.baseEnvelope = e.baseEnvelope.Clone(onFinished)
+	return e
 }
 
-func (e *baseEnvelope[TIn, TOut]) Setup(settings EnvelopeSettings[TIn, TOut], update func(TIn, TIn, float64) TOut) {
+func (e *baseEnvelope[TIn, TOut]) Setup(settings EnvelopeSettings[TIn, TOut]) {
 	e.settings = settings
-	e.ensureDefaults()
-	e.updater = update
 	e.Reset()
 }
 
-func (e baseEnvelope[TIn, TOut]) Clone(update func(TIn, TIn, float64) TOut, onFinished voice.Callback) baseEnvelope[TIn, TOut] {
-	m := e
-	m.settings.OnFinished = onFinished
-	m.ensureDefaults()
-	m.updater = update
-	return m
+func (e baseEnvelope[TIn, TOut]) Clone(onFinished voice.Callback) baseEnvelope[TIn, TOut] {
+	e.settings.OnFinished = onFinished
+	e.ensureDefaults()
+	return e
 }
 
 // Reset resets the state to defaults based on the envelope provided

@@ -382,6 +382,55 @@ func TestITPitchEnvelope(t *testing.T) {
 	}
 }
 
+func TestITBackgroundReuse(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.Static.VoiceFilter = filter.Info{Name: "itresonant", Params: filter.ITResonantFilterParams{Cutoff: 0xc0, Resonance: 0xa0}}
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.SetPeriod(itPeriod.LinearConverter.GetPeriod(note.Normal(60)))
+	current.Attack()
+	current.SetPlaybackRate(48000)
+	current.GetSample(sampling.Pos{})
+	past := current.CloneBackground(nil).(*itVoice[period.Linear])
+	if current.CloneBackground(past) == past || current.CloneBackground(current) == current {
+		t.Fatal("reused an active voice")
+	}
+
+	previousSampler, previousFilter := past.voicer, past.voiceFilter
+	if previousSampler == current.voicer || previousFilter == nil || previousFilter == current.voiceFilter {
+		t.Fatal("shared sample or filter state")
+	}
+
+	replace := func() {
+		past.Stop()
+		if current.CloneBackground(past) != past || past.voicer != previousSampler || past.voiceFilter != previousFilter {
+			t.Fatal("stopped voice storage was not reused")
+		}
+
+		past.Release()
+		past.SetPos(sampling.Pos{Pos: 1})
+		past.GetSample(sampling.Pos{})
+	}
+
+	if allocs := testing.AllocsPerRun(100, replace); allocs != 0 {
+		t.Fatalf("%g allocations per warmed replacement",
+			allocs)
+	}
+
+	if pos, err := current.GetPos(); err != nil || pos.Pos != 0 || current.IsKeyFadeout() {
+		t.Fatal("replacement modified the foreground voice", pos, err)
+	}
+
+	past.Stop()
+	current.CloneBackground(past)
+	if past.IsDone() || past.GetSample(sampling.Pos{}) != current.GetSample(sampling.Pos{}) {
+		t.Fatal("replacement failed to restore the current sample and filter history")
+	}
+}
+
 func TestITAutoVibratoClone(t *testing.T) {
 	inst := makeTestInstrument()
 	auto := &inst.Static.AutoVibrato

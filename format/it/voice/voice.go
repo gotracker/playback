@@ -46,6 +46,7 @@ type itVoice[TPeriod Period] struct {
 
 	component.KeyModulator
 
+	fadeoutActive      func() bool
 	stopped            bool
 	voicer             component.Voicer[TPeriod, itVolume.FineVolume, itVolume.Volume]
 	amp                component.AmpModulator[itVolume.FineVolume, itVolume.Volume]
@@ -95,13 +96,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 		random:                  *rand.NewPCG(rand.Uint64(), rand.Uint64()),
 	}
 
-	v.KeyModulator.Setup(component.KeyModulatorSettings{
-		Attack:          v.doAttack,
-		Release:         v.doRelease,
-		Fadeout:         v.doFadeout,
-		DeferredAttack:  v.doDeferredAttack,
-		DeferredRelease: v.doDeferredRelease,
-	})
+	v.bindCallbacks()
 
 	v.amp.Setup(component.AmpModulatorSettings[itVolume.FineVolume, itVolume.Volume]{
 		Active:              true,
@@ -121,6 +116,17 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 	v.vol0Opt.Setup(config.Vol0Optimization)
 
 	return v
+}
+
+func (v *itVoice[TPeriod]) bindCallbacks() {
+	v.fadeoutActive = v.getFadeoutEnabled
+	v.KeyModulator.Setup(component.KeyModulatorSettings{
+		Attack:          v.doAttack,
+		Release:         v.doRelease,
+		Fadeout:         v.doFadeout,
+		DeferredAttack:  v.doDeferredAttack,
+		DeferredRelease: v.doDeferredRelease,
+	})
 }
 
 func (v *itVoice[TPeriod]) PrepareEnvelopeCarry() {
@@ -217,7 +223,6 @@ func (v *itVoice[TPeriod]) SetPlaybackRate(outputRate frequency.Frequency) error
 func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
 	v.inst = inst
 
-	v.voicer = nil
 	switch d := inst.GetData().(type) {
 	case *instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning]:
 		v.filterEnvActive = d.PitchFiltMode
@@ -225,7 +230,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 
 		v.fadeout.Setup(component.FadeoutModulatorSettings{
 			Enabled:   d.FadeOut.Mode != fadeout.ModeDisabled,
-			GetActive: v.getFadeoutEnabled,
+			GetActive: v.fadeoutActive,
 			Amount:    d.FadeOut.Amount,
 		})
 
@@ -249,8 +254,14 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 			v.instrumentGain = gain.ToVolume()
 		}
 
-		var s component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume]
-		s.Setup(component.SamplerSettings[TPeriod, itVolume.FineVolume, itVolume.Volume]{
+		sample, _ := v.voicer.(*component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume])
+		if sample == nil {
+			sample = new(component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume])
+		} else {
+			*sample = component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume]{}
+		}
+
+		sample.Setup(component.SamplerSettings[TPeriod, itVolume.FineVolume, itVolume.Volume]{
 			Sample:              d.Sample,
 			CubicInterpolation:  v.cubicInterpolation,
 			Resampler:           v.resampler,
@@ -260,9 +271,10 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 			WholeLoop:           d.Loop,
 			SustainLoop:         d.SustainLoop,
 		})
-		v.voicer = &s
+		v.voicer = sample
 
 	default:
+		v.voicer = nil
 		return fmt.Errorf("unhandled instrument type: %T", d)
 	}
 
@@ -392,7 +404,25 @@ func (v *itVoice[TPeriod]) RowEnd() error {
 }
 
 func (v *itVoice[TPeriod]) Clone(background bool) voice.Voice {
-	vv := itVoice[TPeriod]{
+	return v.cloneInto(nil, background)
+}
+
+func (v *itVoice[TPeriod]) CloneBackground(previous voice.Voice) voice.Voice {
+	dst, _ := previous.(*itVoice[TPeriod])
+	return v.cloneInto(dst, true)
+}
+
+func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *itVoice[TPeriod] {
+	if dst == nil || dst == v || !dst.background || !dst.stopped {
+		dst = new(itVoice[TPeriod])
+		dst.bindCallbacks()
+	}
+
+	previousSampler, _ := dst.voicer.(*component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume])
+	previousFilter, _ := dst.voiceFilter.(*filter.ResonantFilter)
+	*dst = itVoice[TPeriod]{
+		KeyModulator:            dst.KeyModulator,
+		fadeoutActive:           dst.fadeoutActive,
 		cubicInterpolation:      v.cubicInterpolation,
 		resampler:               v.resampler,
 		inst:                    v.inst,
@@ -422,31 +452,29 @@ func (v *itVoice[TPeriod]) Clone(background bool) voice.Voice {
 		vol0Opt:                 v.vol0Opt.Clone(),
 	}
 
-	vv.fadeout = v.fadeout.CloneFor(vv.getFadeoutEnabled)
-	vv.volEnv = v.volEnv.Clone(nil)
+	dst.fadeout = v.fadeout.CloneFor(dst.fadeoutActive)
+	dst.volEnv = v.volEnv.Clone(nil)
+	dst.KeyModulator.CopyStateFrom(&v.KeyModulator)
 
-	vv.KeyModulator = v.KeyModulator.Clone(component.KeyModulatorSettings{
-		Attack:          vv.doAttack,
-		Release:         vv.doRelease,
-		Fadeout:         vv.doFadeout,
-		DeferredAttack:  vv.doDeferredAttack,
-		DeferredRelease: vv.doDeferredRelease,
-	})
-
-	if v.voicer != nil {
-		vv.voicer = v.voicer.Clone()
+	if source, ok := v.voicer.(*component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume]); ok {
+		dst.voicer = source.CloneInto(previousSampler)
+	} else if v.voicer != nil {
+		dst.voicer = v.voicer.Clone()
 	}
 
-	if v.voiceFilter != nil {
-		vv.voiceFilter = v.voiceFilter.Clone()
+	if source, ok := v.voiceFilter.(*filter.ResonantFilter); ok && previousFilter != nil && previousFilter != source {
+		*previousFilter = *source
+		dst.voiceFilter = previousFilter
+	} else if v.voiceFilter != nil {
+		dst.voiceFilter = v.voiceFilter.Clone()
 	}
 
-	if background && vv.pan.GetPanDelta() != 0 {
-		vv.pan.SetPanDelta(0)
-		vv.updateFinalPan()
+	if background && dst.pan.GetPanDelta() != 0 {
+		dst.pan.SetPanDelta(0)
+		dst.updateFinalPan()
 	}
 
-	return &vv
+	return dst
 }
 
 func (v *itVoice[TPeriod]) RefreshFinal() error {

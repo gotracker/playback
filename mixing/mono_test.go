@@ -274,6 +274,38 @@ func TestBusBlockSends(t *testing.T) {
 	}
 }
 
+type quietOutput struct{ scalarInterface }
+
+func (quietOutput) ProcessMono(buf []volume.Volume) {
+	buf[0], buf[1] = -0.75e-18, 1e-18
+}
+
+func (effect quietOutput) ProcessChannel(_ int, buf []volume.Volume) {
+	effect.ProcessMono(buf)
+}
+
+func TestBlockPostFilterCleanup(t *testing.T) {
+	for _, source := range []sampling.SampleStream{
+		&monoTestVoice{insert: filter.NewAmigaLPF(48000)},
+		&stereoTestSource{insert: filter.NewAmigaLPF(48000), channels: 2},
+	} {
+		var bus mixing.StereoMixer
+		bus.Begin(2, 1)
+		bus.SetMixProfile(panning.Compatible)
+		bus.Route = func(int, mixing.StereoMatrix) mixing.StereoMatrix {
+			return mixing.StereoMatrix{{4, 0}, {0, 4}}
+		}
+
+		out := &render.Channel[period.Amiga]{GlobalVolume: 1, OutputFilter: quietOutput{filter.NewAmigaLPF(48000)}}
+		bus.MixVoice(0, panning.CenterAhead, source, out, sampling.Pos{}, 1)
+		if bus.Frames[0] != (mixing.StereoFrame{}) || bus.Frames[1] != (mixing.StereoFrame{4e-18, 4e-18}) {
+			t.Fatalf("%T: output cleanup failed before routing: %v",
+				source,
+				bus.Frames)
+		}
+	}
+}
+
 func TestStereoBlockOrderAndFallback(t *testing.T) {
 	insert := filter.NewITResonantFilter(0xc0, 0xa0, true, true)
 	insert.SetPlaybackRate(48000)

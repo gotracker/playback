@@ -225,6 +225,32 @@ func TestEchoDelays(t *testing.T) {
 	}
 }
 
+func TestEchoStereoHistory(t *testing.T) {
+	for _, pan := range []float32{0, 1} {
+		stage := EchoFilter{EchoFilterSettings: EchoFilterSettings{
+			WetDryMix: 0.75, Feedback: 0.6, PanDelay: pan, LeftDelay: 1, RightDelay: 0.25,
+		}}
+		stage.SetPlaybackRate(64)
+		ref := stage.Clone().(*EchoFilter)
+		for frame := range 1024 {
+			var pair [2]volume.Volume
+			if frame < 256 {
+				pair = [2]volume.Volume{volume.Volume(frame%11-5) / 8, volume.Volume(frame%17-8) / 16}
+			}
+
+			want := ref.Filter(volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{pair[0], pair[1]}})
+			got := stage.FilterStereo(pair)
+			if got[0] != want.Get(0) || got[1] != want.Get(1) || stage.PendingFrames() != ref.PendingFrames() {
+				t.Fatalf("pan %g frame %d: got %v, want %v",
+					pan,
+					frame,
+					got,
+					want)
+			}
+		}
+	}
+}
+
 func TestEchoHistory(t *testing.T) {
 	stage := EchoFilter{EchoFilterSettings: EchoFilterSettings{WetDryMix: 1, Feedback: 0.6, PanDelay: 1}}
 	stage.SetPlaybackRate(48000)

@@ -67,7 +67,7 @@ func TestEchoMixModes(t *testing.T) {
 		{5, 8, mixing.StereoFrame{0.25, -0.25}},
 	} {
 		slot := filter.SlotMix{Flags: test.flags, Mode: test.mode, DryRatio: 0.25, Gain: 20}
-		if got := mixEchoFrame(slot, input, effect); got != test.want {
+		if got := prepareSlotMix(slot).frame(input, effect); got != test.want {
 			t.Errorf("mode %d flags %d: %v, want %v",
 				test.mode,
 				test.flags,

@@ -235,18 +235,15 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) star
 		return
 	}
 
-	past := c.cv.Clone(true)
-	switch c.nna {
-	case note.ActionRelease:
-		past.Release()
-	case note.ActionFadeout:
-		past.Fadeout()
-	case note.ActionRetrigger:
-		past.Release()
-		past.Attack()
+	if source, ok := c.cv.(interface{ CloneBackground(voice.Voice) voice.Voice }); ok {
+		entry := m.selectPastNote()
+		m.virtualOutputs[entry.slot].StopVoice()
+		entry.reusable = source.CloneBackground(entry.reusable)
+		c.playPastNote(m, entry, entry.reusable)
+		return
 	}
 
-	c.addPastNote(m, past)
+	c.addPastNote(m, c.cv.Clone(true))
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doSetupInstrument(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {

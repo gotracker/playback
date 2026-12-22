@@ -115,6 +115,9 @@ func (scratch *blockBuffer) mix(src sampling.SampleStream, out SampleFilter, pos
 			voiceStage.process(lane, buf)
 			if !skipChannel {
 				channelStage.process(lane, buf)
+				if channelStage.After != nil {
+					cleanOutput(buf)
+				}
 			}
 		}
 
@@ -219,7 +222,7 @@ func (m *Mixer) mixBlocks(dst MixBuffer, pan panning.PanMixer, src sampling.Samp
 		for idx := range size {
 			dry := volume.Matrix{Channels: len(lanes)}
 			for channel := range lanes {
-				dry.StaticMatrix[channel] = lanes[channel][idx].ApplySingle(1)
+				dry.StaticMatrix[channel] = lanes[channel][idx]
 			}
 
 			dst[offset+idx].Accumulate(pan.ApplyToMatrix(dry))
@@ -230,26 +233,35 @@ func (m *Mixer) mixBlocks(dst MixBuffer, pan panning.PanMixer, src sampling.Samp
 func (m *StereoMixer) addBlock(offset, size int, lanes blockBuffer, route StereoMatrix) {
 	center := m.center
 	diagonal := route[0][1] == 0 && route[1][0] == 0
-	if len(lanes) == 2 && diagonal && center == (StereoFrame{1, 1}) {
+	dst := m.Frames[offset : offset+size]
+	if len(lanes) == 2 && diagonal {
 		left, right := lanes[0][:size], lanes[1][:size]
-		for index := range m.Frames[offset : offset+size] {
-			frame := &m.Frames[offset+index]
-			frame[0] += left[index].ApplySingle(1).ApplySingle(route[0][0])
-			frame[1] += right[index].ApplySingle(1).ApplySingle(route[1][1])
+		if center == (StereoFrame{1, 1}) {
+			for index := range dst {
+				dst[index][0] += left[index].ApplySingle(route[0][0])
+				dst[index][1] += right[index].ApplySingle(route[1][1])
+			}
+
+			return
+		}
+
+		for index := range dst {
+			dst[index][0] += left[index].ApplySingle(center[0]).ApplySingle(route[0][0])
+			dst[index][1] += right[index].ApplySingle(center[1]).ApplySingle(route[1][1])
 		}
 
 		return
 	}
 
-	for idx := range size {
-		left, right := lanes[0][idx].ApplySingle(1), lanes[1][idx].ApplySingle(1)
+	for idx := range dst {
+		left, right := lanes[0][idx], lanes[1][idx]
 		if len(lanes) == 4 {
-			left = (left + lanes[2][idx].ApplySingle(1)) / 2
-			right = (right + lanes[3][idx].ApplySingle(1)) / 2
+			left = (left + lanes[2][idx]) / 2
+			right = (right + lanes[3][idx]) / 2
 		}
 
 		left, right = left.ApplySingle(center[0]), right.ApplySingle(center[1])
-		frame := &m.Frames[offset+idx]
+		frame := &dst[idx]
 		if diagonal {
 			frame[0] += left.ApplySingle(route[0][0])
 			frame[1] += right.ApplySingle(route[1][1])
