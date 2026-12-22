@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/gotracker/playback/mixing/volume"
@@ -19,7 +21,8 @@ type Stream struct {
 	pageFrames int
 	pages      []streamPage
 	requests   chan pageRequest
-	pending    atomic.Int64
+	pendingMu  sync.Mutex
+	pending    []int
 	underruns  atomic.Uint64
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
@@ -42,6 +45,7 @@ func NewStream(length, channels int, cfg StreamConfig, decode PageDecoder) (*Str
 		pageFrames:     cfg.PageFrames,
 		pages:          make([]streamPage, cfg.Pages),
 		requests:       make(chan pageRequest, cfg.Pages),
+		pending:        make([]int, 0, cfg.Pages+1),
 		ctx:            ctx,
 		cancel:         cancel,
 		done:           make(chan struct{}),
@@ -131,9 +135,12 @@ func (s *Stream) run(decode PageDecoder) {
 				next = (next + 1) % len(s.pages)
 			}
 
-			s.pending.CompareAndSwap(int64(req.first)+1, 0)
 			if req.ready != nil {
 				close(req.ready)
+			} else {
+				s.pendingMu.Lock()
+				s.pending = slices.Delete(s.pending, 0, 1)
+				s.pendingMu.Unlock()
 			}
 		}
 	}
@@ -151,15 +158,19 @@ func (s *Stream) pageAt(first int) *streamPage {
 }
 
 func (s *Stream) request(first int) {
-	key := int64(first) + 1
-	if s.pending.Load() == key || s.pending.Swap(key) == key {
+	if !s.pendingMu.TryLock() {
+		return
+	}
+
+	defer s.pendingMu.Unlock()
+	if slices.Contains(s.pending, first) {
 		return
 	}
 
 	select {
 	case s.requests <- pageRequest{first: first}:
+		s.pending = append(s.pending, first)
 	default:
-		s.pending.CompareAndSwap(key, 0)
 	}
 }
 
@@ -220,12 +231,8 @@ func (s *Stream) ReadFrame(index int) (volume.Matrix, error) {
 }
 
 func (s *Stream) Underruns() uint64        { return s.underruns.Load() }
-func (s *Stream) Channels() int            { return s.channels }
-func (s *Stream) Length() int              { return s.length }
 func (s *Stream) Format() SampleDataFormat { return SampleDataFormatNative }
 func (s *Stream) Base64() string           { return "" }
-func (s *Stream) Tell() int                { return s.pos }
-func (s *Stream) Seek(index int)           { s.pos = index }
 
 func (s *Stream) Read() (volume.Matrix, error) {
 	frame, err := s.ReadFrame(s.pos)

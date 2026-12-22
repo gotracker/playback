@@ -32,11 +32,15 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowS
 		pd := freqMod.GetPeriodDelta()
 		var reset period.Delta
 		traceChannelValueChangeWithComment(m, ch, "pd", pd, reset, "channel.RowStart")
-		freqMod.SetPeriodDelta(reset)
+		if err := freqMod.SetPeriodDelta(reset); err != nil {
+			return err
+		}
 	}
 
 	if amp, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok && amp.GetVolumeDelta() != 0 {
-		amp.SetVolumeDelta(0)
+		if err := amp.SetVolumeDelta(0); err != nil {
+			return err
+		}
 	}
 
 	for _, i := range c.instructions {
@@ -107,7 +111,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			orig := freqMod.GetPeriod()
 			traceChannelStateChange(m, ch, "target.Period", orig, tp, "channel.RowStart")
-			freqMod.SetPeriod(tp)
+			if err := freqMod.SetPeriod(tp); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -149,7 +155,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 
 			orig := ampMod.GetMixingVolume()
 			traceChannelValueChangeWithComment(m, ch, "mv", orig, mv, "channel.RowStart")
-			ampMod.SetMixingVolume(mv)
+			if err := ampMod.SetMixingVolume(mv); err != nil {
+				return err
+			}
 		}
 
 		if vol, set := info.Vol.Get(); set {
@@ -170,7 +178,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 			}
 
 			traceChannelValueChangeWithComment(m, ch, "vol", orig, vol, "channel.RowStart")
-			ampMod.SetVolume(vol)
+			if err := ampMod.SetVolume(vol); err != nil {
+				return err
+			}
+
 			if info.explicitVolume {
 				if ramp, ok := c.cv.(interface{ FastVolumeRamp() }); ok {
 					ramp.FastVolumeRamp()
@@ -187,7 +198,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 		if panMod, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 			orig := panMod.GetPan()
 			traceChannelValueChangeWithComment(m, ch, "pan", orig, pan, "channel.RowStart")
-			panMod.SetPan(pan)
+			if err := panMod.SetPan(pan); err != nil {
+				return err
+			}
 		}
 	}
 

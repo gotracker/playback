@@ -100,39 +100,43 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos,
 		return fillLinear(lanes, pos, step, &view, length, active, s.unkeyed.mixVol, s.settings.IntegerLinear)
 	}
 
-	next := pos
-	for channel, dst := range lanes {
-		next = fillCubicLane(dst, pos, step, &view, length, active, s.unkeyed.mixVol, channel, len(lanes))
-	}
-
-	return next
+	return fillCubic(lanes, pos, step, &view, length, active, s.unkeyed.mixVol)
 }
 
-func fillCubicLane(dst []volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
-	length int, active loop.Loop, gain volume.Volume, channel, stride int) sampling.Pos {
+func fillCubic(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
+	length int, active loop.Loop, gain volume.Volume) sampling.Pos {
+	stride := len(lanes)
 	_, pingPong := active.(*loop.PingPong)
-	for idx := range dst {
+	for idx := range lanes[0] {
 		frame, frac := pos.Pos, pos.Frac
 		if pingPong {
 			frame, frac = pos.InterpolationPosition()
 		}
 
 		if active == nil && (frame < 0 || frame >= length) {
-			dst[idx] = 0
+			for _, dst := range lanes {
+				dst[idx] = 0
+			}
+
 			pos.Advance(step)
 			continue
 		}
 
-		at := func(delta int) volume.Volume {
-			return src.At(loop.Tap(active, frame, delta, length)*stride + channel)
-		}
-
-		value := at(0)
+		start := loop.Tap(active, frame, 0, length) * stride
 		if frac > 0 {
-			value = catmullRom(at(-1), value, at(1), at(2), frac)
+			prev := loop.Tap(active, frame, -1, length) * stride
+			end := loop.Tap(active, frame, 1, length) * stride
+			next := loop.Tap(active, frame, 2, length) * stride
+			for channel, dst := range lanes {
+				value := catmullRom(src.At(prev+channel), src.At(start+channel), src.At(end+channel), src.At(next+channel), frac)
+				dst[idx] = gain.ApplySingle(value)
+			}
+		} else {
+			for channel, dst := range lanes {
+				dst[idx] = gain.ApplySingle(src.At(start + channel))
+			}
 		}
 
-		dst[idx] = gain.ApplySingle(value)
 		pos.Advance(step)
 	}
 

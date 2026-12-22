@@ -876,6 +876,36 @@ func TestITPingPongPlayback(t *testing.T) {
 	}
 }
 
+func BenchmarkCubicBlock(b *testing.B) {
+	for _, layout := range []struct {
+		name     string
+		channels int
+	}{
+		{"Mono", 1},
+		{"Stereo", 2},
+		{"Quad", 4},
+	} {
+		b.Run(layout.name, func(b *testing.B) {
+			data := make([]byte, 256*layout.channels*2)
+			for index := range data {
+				data[index] = byte(71*index + index/5)
+			}
+
+			raw := pcm.NewSample(data, 256, layout.channels, pcm.SampleDataFormat16BitLESigned)
+			current := makePCMSampler(raw, &loop.Normal{Settings: loop.Settings{Begin: 4, End: 252}}, nil)
+			current.settings.CubicInterpolation = true
+			var samples [4][512]volume.Volume
+			lanes := [4][]volume.Volume{samples[0][:], samples[1][:], samples[2][:], samples[3][:]}
+			pos := sampling.Pos{Pos: 4, Frac: 0.5}
+			step := sampling.NewIncrement(44100.0 / 48000)
+			b.ReportAllocs()
+			for b.Loop() {
+				current.RenderFixed(pos, step, lanes)
+			}
+		})
+	}
+}
+
 func TestPCMBlocksMatchScalar(t *testing.T) {
 	data := make([]byte, 64)
 	for idx := range data {
@@ -959,6 +989,48 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 
 		if next != pos {
 			t.Fatalf("cursor %v != %v",
+				next,
+				pos)
+		}
+	}
+}
+
+func TestCubicQuadTurns(t *testing.T) {
+	data := make([]byte, 32)
+	for index := range data {
+		data[index] = byte(13*index + 3)
+	}
+
+	raw := pcm.NewSample(data, 8, 4, pcm.SampleDataFormat8BitSigned)
+	for _, mode := range []loop.Mode{loop.ModePingPong, loop.ModeITPingPong} {
+		current := makePCMSampler(raw, loop.NewLoop(mode, loop.Settings{Begin: 2, End: 7}), nil)
+		current.settings.CubicInterpolation = true
+		pos := current.GetPos()
+		pos.Pos = 6
+		pos.SetPhase(0xabcdef01)
+		step := sampling.NewIncrement(44100.0 / 48000)
+		var block [4][29]volume.Volume
+		lanes := [4][]volume.Volume{block[0][:], block[1][:], block[2][:], block[3][:]}
+		next := current.RenderFixed(pos, step, lanes)
+		for index := range block[0] {
+			want := current.GetSample(pos.WithIncrement(step))
+			for channel, lane := range lanes {
+				if lane[index] != want.Get(channel) {
+					t.Fatalf("mode %d frame %d lane %d: %g != %g",
+						mode,
+						index,
+						channel,
+						lane[index],
+						want.Get(channel))
+				}
+			}
+
+			pos.Advance(step)
+		}
+
+		if next != pos {
+			t.Fatalf("mode %d: cursor %+v, want %+v",
+				mode,
 				next,
 				pos)
 		}

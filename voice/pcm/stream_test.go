@@ -148,6 +148,72 @@ func TestStreamReadAheadAfterEviction(t *testing.T) {
 	}
 }
 
+func TestStreamAlternatingRequests(t *testing.T) {
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	stream, err := NewStream(24, 1, StreamConfig{PageFrames: 4, Pages: 3}, func(ctx context.Context, first int, dst []volume.Matrix) error {
+		if first == 0 {
+			close(started)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-resume:
+			}
+		}
+
+		for index := range dst {
+			dst[index] = volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{volume.Volume(first + index)}}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	<-started
+	miss := func(index int) {
+		if _, err := stream.ReadFrame(index); err != ErrUnderrun {
+			t.Fatalf("expected a miss at %d, got %v",
+				index,
+				err)
+		}
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		miss(4)
+		miss(0)
+		miss(8)
+	}); allocs != 0 || len(stream.requests) != 2 {
+		t.Fatalf("alternating misses: %d queued requests, %g allocations",
+			len(stream.requests),
+			allocs)
+	}
+
+	miss(12)
+	miss(16)
+	if len(stream.requests) != 3 {
+		t.Fatal("expected three distinct queued pages")
+	}
+
+	close(resume)
+	if err := stream.Prime(t.Context(), 12); err != nil {
+		t.Fatal(err)
+	}
+
+	miss(16)
+	if err := stream.Prime(t.Context(), 12); err != nil {
+		t.Fatal(err)
+	}
+
+	if frame, err := stream.ReadFrame(16); err != nil || frame.Get(0) != 16 {
+		t.Fatalf("retry after full queue: %v, %v",
+			frame,
+			err)
+	}
+}
+
 func TestStreamUnderrunAndRecovery(t *testing.T) {
 	blocked := make(chan struct{})
 	started := make(chan struct{})

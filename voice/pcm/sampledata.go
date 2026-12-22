@@ -20,13 +20,6 @@ type Sample interface {
 	Base64() string
 }
 
-// SampleData is the presentation of the core data of the sample
-type baseSampleData struct {
-	pos      int // in multichannel samples
-	length   int // in multichannel samples
-	channels int
-}
-
 type SampleData struct {
 	baseSampleData
 	byteOrder binary.ByteOrder
@@ -34,26 +27,6 @@ type SampleData struct {
 }
 
 func (*SampleData) CanSkipSamples() bool { return true }
-
-// Channels returns the channel count from the sample data
-func (s *SampleData) Channels() int {
-	return s.channels
-}
-
-// Length returns the sample length from the sample data
-func (s *SampleData) Length() int {
-	return s.length
-}
-
-// Seek sets the current position in the sample data
-func (s *SampleData) Seek(pos int) {
-	s.pos = pos
-}
-
-// Tell returns the current position in the sample data
-func (s *SampleData) Tell() int {
-	return s.pos
-}
 
 func (s *SampleData) Base64() string {
 	return base64.StdEncoding.EncodeToString(s.data)
@@ -68,85 +41,25 @@ func NewSample(data []byte, length int, channels int, format SampleDataFormat) S
 
 	switch format {
 	case SampleDataFormat8BitSigned:
-		return &PCMReader[Sample8BitSigned]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.LittleEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample8BitSigned](base, data, binary.LittleEndian)
 	case SampleDataFormat8BitUnsigned:
-		return &PCMReader[Sample8BitUnsigned]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.LittleEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample8BitUnsigned](base, data, binary.LittleEndian)
 	case SampleDataFormat16BitLESigned:
-		return &PCMReader[Sample16BitSigned]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.LittleEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample16BitSigned](base, data, binary.LittleEndian)
 	case SampleDataFormat16BitLEUnsigned:
-		return &PCMReader[Sample16BitUnsigned]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.LittleEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample16BitUnsigned](base, data, binary.LittleEndian)
 	case SampleDataFormat16BitBESigned:
-		return &PCMReader[Sample16BitSigned]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.BigEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample16BitSigned](base, data, binary.BigEndian)
 	case SampleDataFormat16BitBEUnsigned:
-		return &PCMReader[Sample16BitUnsigned]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.BigEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample16BitUnsigned](base, data, binary.BigEndian)
 	case SampleDataFormat32BitLEFloat:
-		return &PCMReader[Sample32BitFloat]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.LittleEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample32BitFloat](base, data, binary.LittleEndian)
 	case SampleDataFormat32BitBEFloat:
-		return &PCMReader[Sample32BitFloat]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.BigEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample32BitFloat](base, data, binary.BigEndian)
 	case SampleDataFormat64BitLEFloat:
-		return &PCMReader[Sample64BitFloat]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.LittleEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample64BitFloat](base, data, binary.LittleEndian)
 	case SampleDataFormat64BitBEFloat:
-		return &PCMReader[Sample64BitFloat]{
-			SampleData: SampleData{
-				baseSampleData: base,
-				byteOrder:      binary.BigEndian,
-				data:           data,
-			},
-		}
+		return newPCMReader[Sample64BitFloat](base, data, binary.BigEndian)
 	default:
 		panic("unhandled sampler type")
 	}

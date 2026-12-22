@@ -194,7 +194,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 			}
 		}
 
-		c.cv.Reset()
+		if err := c.cv.Reset(); err != nil {
+			return err
+		}
 
 		m.actualOutputs[ch].BeginNote()
 		if source, ok := c.cv.(interface{ PrepareFilterAttack(bool) }); ok {
@@ -211,14 +213,18 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	}
 
 	if pitchPanMod, ok := c.cv.(voice.PitchPanModulator[TPanning]); ok {
-		pitchPanMod.SetPitchPanNote(c.prev.Semitone)
+		if err := pitchPanMod.SetPitchPanNote(c.prev.Semitone); err != nil {
+			return err
+		}
 	}
 
 	if pos, set := c.target.Pos.Get(); set {
 		if samp, ok := c.cv.(voice.Sampler); ok {
 			prevPos, _ := samp.GetPos()
 			traceChannelValueChangeWithComment(m, ch, "pos", prevPos, pos, "DoNoteAction")
-			samp.SetPos(pos)
+			if err := samp.SetPos(pos); err != nil {
+				return err
+			}
 		}
 		traceChannelOptionalValueResetWithComment(m, ch, "target.Pos", c.target.Pos, "DoNoteAction")
 		c.target.Pos.Reset()
