@@ -41,12 +41,51 @@ func GetDefaultMixerVolume(numMixedChannels int) volume.Volume {
 	return 1.0 / volume.Volume(numMixedChannels)
 }
 
+func (data MixBuffer) addIntegerStems(stems ChannelData) {
+	for start := 0; start < len(data); start += offsetBlockSize {
+		var sums [offsetBlockSize]mixFrame
+		end := min(start+offsetBlockSize, len(data))
+		for _, stem := range stems {
+			if len(stem.Data) == 0 || stem.Volume == 0 {
+				continue
+			}
+
+			gain := stem.PanMatrix.Apply(stem.Volume)
+			for index := max(start, stem.Pos); index < min(end, stem.Pos+len(stem.Data)); index++ {
+				pair := gain.ApplyToMatrix(stem.Data[index-stem.Pos]).AsStereo()
+				sums[index-start][0] += int32(pair.Get(0) * MixScale)
+				sums[index-start][1] += int32(pair.Get(1) * MixScale)
+			}
+
+			for _, residual := range stem.residuals {
+				index := stem.Pos + residual.frame
+				if index < start || index >= end || residual.frame >= len(stem.Data) || gain.Get(residual.lane) != 1 {
+					continue
+				}
+
+				value := stem.Data[residual.frame].Get(residual.lane)
+				if value == volume.Volume(residual.units)/MixScale {
+					sums[index-start][residual.lane] += residual.units - int32(value*MixScale)
+				}
+			}
+		}
+
+		for index, pair := range sums[:end-start] {
+			data[start+index].Accumulate(volume.Matrix{
+				Channels:     2,
+				StaticMatrix: volume.StaticMatrix{volume.Volume(pair[0]) / MixScale, volume.Volume(pair[1]) / MixScale},
+			})
+		}
+	}
+}
+
 func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 	data.Reset(samplesLen)
 	var width stereoWidth
 	applyWidth := false
 	for _, rdata := range row {
-		for _, cdata := range rdata {
+		first := 0
+		for index, cdata := range rdata {
 			if cdata.hasWidth {
 				width, applyWidth = cdata.outputWidth, true
 			}
@@ -55,6 +94,15 @@ func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 				cdata.Flush()
 			}
 
+			if cdata.integerStem {
+				if index+1 == len(rdata) || !rdata[index+1].integerStem {
+					data.addIntegerStems(rdata[first : index+1])
+				}
+
+				continue
+			}
+
+			first = index + 1
 			if len(cdata.Data) > 0 {
 				volMtx := cdata.PanMatrix.Apply(cdata.Volume)
 				data.Add(cdata.Pos, cdata.Data, volMtx)

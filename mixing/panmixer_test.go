@@ -12,6 +12,34 @@ func almostEqual(a, b float64, tol float64) bool {
 	return math.Abs(a-b) <= tol
 }
 
+func TestIntegerOutputSeparation(t *testing.T) {
+	width := newStereoWidth(0.5)
+	width.integer = true
+	left, right := width.apply(-13.5/MixScale, 6.75/MixScale)
+	if left*MixScale != -7 || right*MixScale != 1 {
+		t.Fatalf("truncated mid and side: %v, %v",
+			left*MixScale,
+			right*MixScale)
+	}
+
+	for _, base := range []int64{-16000, -4097, 4096, 16000} {
+		boundary := base*4096 + 2048
+		for _, delta := range []int64{-1, 0, 1} {
+			want := int32(base)
+			if delta >= 0 {
+				want++
+			}
+
+			if got := mixerVolume(boundary + delta).ToIntSample(16); got != want {
+				t.Fatalf("Q27 sample %d: got %d, want %d",
+					boundary+delta,
+					got,
+					want)
+			}
+		}
+	}
+}
+
 func TestTrackerPanProfiles(t *testing.T) {
 	for _, position := range []int{0, 64, 128, 192, 256} {
 		pan := panning.MakeStereoPosition(float32(position), 0, 256)

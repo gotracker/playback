@@ -3,6 +3,7 @@ package machine
 import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
@@ -226,8 +227,17 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	return nil
 }
 
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) startPastNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) {
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) startPastNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], slot int) {
 	if !m.canPastNote() || c.cv.IsDone() {
+		return
+	}
+
+	if source, ok := c.cv.(interface{ SilentPastNote() bool }); ok && source.SilentPastNote() {
+		if ramp := mixing.VoiceRamp(c.cv); ramp != nil && m.actualOutputs[slot].TailFrames() == 0 {
+			m.transferOffset(slot, ramp.LastFrame())
+		}
+
+		c.cv.Stop()
 		return
 	}
 

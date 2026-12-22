@@ -790,12 +790,14 @@ func TestITModPlugNoteVariation(t *testing.T) {
 	inst := makeTestInstrument()
 	inst.Static.LegacySwing, inst.Static.VolumeVariation = true, 50
 	current := makeVoice().(*itVoice[period.Linear])
+	current.integerMixer = true
 	current.random = *rand.NewPCG(11, 12)
 	control := rand.NewPCG(11, 12)
 	if err := current.Setup(&inst); err != nil {
 		t.Fatal(err)
 	}
 
+	audibleAtZero := false
 	for trigger := range 16 {
 		base := 32
 		if trigger%2 == 0 {
@@ -806,7 +808,7 @@ func TestITModPlugNoteVariation(t *testing.T) {
 		current.Attack()
 		draw := int(int8(control.Uint64() >> 56))
 		delta := (draw*50/64 + 1) * (base * 2) / 199
-		for _, level := range []itVolume.Volume{32, 64, 1} {
+		for _, level := range []itVolume.Volume{32, 64, 1, 0} {
 			if err := current.SetVolume(level); err != nil {
 				t.Fatal(err)
 			}
@@ -816,6 +818,14 @@ func TestITModPlugNoteVariation(t *testing.T) {
 			}
 
 			want := volume.Volume(min(max(int(level)*4+delta, 0), 256)) / 256 * current.instrumentGain * current.GetMixingVolume().ToVolume()
+			if current.SilentPastNote() != (level == 0) {
+				t.Fatalf("trigger %d level %d: background eligibility followed swing %d",
+					trigger,
+					level,
+					delta)
+			}
+
+			audibleAtZero = audibleAtZero || level == 0 && current.finalVol > 0
 			if current.finalVol != want {
 				t.Fatalf("trigger %d level %d: %g, want %g",
 					trigger,
@@ -828,6 +838,10 @@ func TestITModPlugNoteVariation(t *testing.T) {
 		if err := current.SetVolume(32); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	if !audibleAtZero {
+		t.Fatal("no positive swing at zero base volume")
 	}
 }
 

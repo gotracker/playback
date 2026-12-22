@@ -23,7 +23,7 @@ type echoSlot struct {
 }
 
 type echoPath struct {
-	swapOffset                        swapOffset
+	swapOffset                        mixing.SampleOffsets
 	inputDelay, outputDelay, dryDelay frameDelay
 	processor                         plugin.Processor
 	processed                         []mixing.StereoFrame
@@ -327,7 +327,7 @@ func (slot *echoSlot) path(route mixing.SourceRoute) *echoPath {
 			return path
 		}
 
-		if !path.active && path.pending() == 0 && path.swapOffset == (swapOffset{}) {
+		if !path.active && path.pending() == 0 && !path.swapOffset.Active() {
 			idle = path
 		}
 	}
@@ -377,7 +377,7 @@ func (slot *echoPath) begin(samples int, rate frequency.Frequency, separation fl
 }
 
 func (path *echoPath) pending() int {
-	return max(path.inputDelay.pending, path.outputDelay.pending, path.processorPending())
+	return max(path.inputDelay.pending, path.outputDelay.pending, path.processorPending(), path.swapOffset.Pending())
 }
 
 func (path *echoPath) processorPending() int {
@@ -448,6 +448,22 @@ func (path *echoPath) takeMaster(output *mixing.StereoMixer, stems mixing.Channe
 
 func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequency.Frequency, stems mixing.ChannelData) mixing.ChannelData {
 	rack.rate = rate
+	for _, slot := range rack.slots {
+		if slot == nil {
+			continue
+		}
+
+		for _, path := range slot.paths {
+			if path.swapOffset.Active() {
+				path.begin(samples, rate, path.separation, output)
+			}
+
+			if path.active {
+				path.bus.FinishIntegerMix(&path.swapOffset)
+			}
+		}
+	}
+
 	if len(rack.slots) > 0 {
 		latency := rack.alignInputs(output, samples, int(rate))
 		if output != nil {
@@ -489,11 +505,6 @@ func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequen
 		}
 
 		for _, path := range slot.paths {
-			if path.swapOffset != (swapOffset{}) {
-				path.begin(samples, rate, path.separation, output)
-				path.swapOffset.mix(path.bus.Frames)
-			}
-
 			if !path.active && path.pending() == 0 {
 				continue
 			}

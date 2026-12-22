@@ -23,6 +23,133 @@ func (s *testStream) ApplyFilter(x volume.Matrix) volume.Matrix {
 	return x
 }
 
+func TestSampleOffsets(t *testing.T) {
+	for _, test := range []struct{ input, want int64 }{
+		{1, 0},
+		{255, 254},
+		{256, 255},
+		{257, 255},
+	} {
+		for _, sign := range []int64{-1, 1} {
+			if got := decayOffset(sign * test.input); got != sign*test.want {
+				t.Fatalf("decay of %d = %d, want %d",
+					sign*test.input,
+					got,
+					sign*test.want)
+			}
+		}
+	}
+
+	var dry, send SampleOffsets
+	for _, offsets := range []*SampleOffsets{&dry, &send} {
+		for _, frame := range []int{510, 511, 512} {
+			offsets.Add(frame, StereoFrame{8.0 / MixScale, -8.0 / MixScale})
+		}
+	}
+
+	var bus StereoMixer
+	bus.Begin(514, 1)
+	bus.SetMixProfile(panning.Compatible)
+	bus.BeginIntegerMix()
+	bus.FinishIntegerMix(&dry)
+	stem := make(MixBuffer, 514)
+	send.MixStem(stem)
+	for frame, sample := range bus.Frames {
+		var want volume.Volume
+		if frame >= 510 {
+			want = [...]volume.Volume{7, 13, 20, 19}[frame-510] / MixScale
+		}
+
+		if sample != (StereoFrame{want, -want}) || stem[frame].Channels != 2 || stem[frame].Get(0) != want || stem[frame].Get(1) != -want {
+			t.Fatalf("frame %d: dry %v stem %v want +/-%g",
+				frame,
+				sample,
+				stem[frame],
+				want)
+		}
+	}
+
+	if dry.Pending() != 19 || send.Pending() != 19 {
+		t.Fatalf("pending dry=%d send=%d",
+			dry.Pending(),
+			send.Pending())
+	}
+
+	dry.MixStem(make(MixBuffer, 18))
+	if dry.Pending() != 1 || send.Pending() != 19 {
+		t.Fatal("draining dry offsets affected an independent send")
+	}
+
+	dry.MixStem(make(MixBuffer, 1))
+	if dry.Active() || dry.Pending() != 0 {
+		t.Fatal("offset did not drain on the last frame")
+	}
+}
+
+func TestIntegerStemPrecision(t *testing.T) {
+	const input, level = 32767.0 / 32768, 1025.0 / 4096
+	const rounded = 33586176.0 / MixScale
+	var bus StereoMixer
+	bus.Begin(1, 1)
+	bus.SetMixProfile(panning.Compatible)
+	bus.BeginIntegerMix()
+	bus.addGain(0, input, -input, StereoFrame{level, level})
+	bus.addGain(0, -rounded, rounded, StereoFrame{1, 1})
+	bus.FinishIntegerMix(&SampleOffsets{})
+	if bus.Frames[0] != (StereoFrame{-1.0 / MixScale, 1.0 / MixScale}) {
+		t.Fatalf("lost signed gain product before cancellation: %v",
+			bus.Frames[0])
+	}
+
+	unity := &volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}
+	stems := ChannelData{
+		{
+			Volume: 1,
+			Data: MixBuffer{
+				{
+					Channels:     2,
+					StaticMatrix: volume.StaticMatrix{input, -input},
+				},
+			},
+		},
+		{
+			Volume:    1,
+			PanMatrix: unity,
+			Data: MixBuffer{
+				{
+					Channels:     2,
+					StaticMatrix: volume.StaticMatrix{-rounded, rounded},
+				},
+			},
+		},
+	}
+
+	ramp := StereoRamp{IntegerMixer: true, target: StereoFrame{level, level}}
+	ramp.ApplyStem(&stems[0], unity)
+	stems.UseIntegerStems()
+	var flat MixBuffer
+	check := func(want StereoFrame) {
+		t.Helper()
+		flat.Flatten(1, []ChannelData{stems})
+		if got := (StereoFrame{flat[0].Get(0), flat[0].Get(1)}); got != want {
+			t.Fatalf("flattened %v, want %v",
+				got,
+				want)
+		}
+	}
+
+	check(bus.Frames[0])
+	stems[0].Volume, stems[1].Volume = 0.5, 0.5
+	check(StereoFrame{})
+	stems[0].Volume, stems[1].Volume = 1, 0
+	stems[0].Data[0].StaticMatrix = volume.StaticMatrix{0, 0}
+	check(StereoFrame{})
+	stems[0].Reset(1)
+	if len(stems[0].residuals) != 0 {
+		t.Fatal("reused stem retained previous gain residuals")
+	}
+}
+
 func TestVoiceWorkersIncludeCaller(t *testing.T) {
 	for _, count := range []int{1, 2, 4} {
 		pool, err := NewVoiceWorkers(count, 4, 1)

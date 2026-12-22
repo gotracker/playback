@@ -266,7 +266,7 @@ func (f *ResonantFilter) recalculate(trigger bool) {
 	f.b1 = volume.Volume(-energy / denominator)
 	if f.integer {
 		for index, value := range [...]volume.Volume{f.a0, f.b0, f.b1} {
-			f.coefficients[index] = int32(math.RoundToEven(float64(value) * (1 << filterPrecision)))
+			f.coefficients[index] = int32(math.Round(float64(value) * (1 << filterPrecision)))
 		}
 
 		if !f.subtractInput {

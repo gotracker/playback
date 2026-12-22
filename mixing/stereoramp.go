@@ -7,6 +7,16 @@ import (
 
 const rampUnit = 1 << 12
 
+const MixScale = 1 << 27
+
+func decayOffset(units int64) int64 {
+	if units > 0 {
+		return units - (units+255)/256
+	}
+
+	return units - (units-255)/256
+}
+
 func RampSamples(rate int, rising bool) int {
 	micros := 952
 	if rising {
@@ -17,13 +27,14 @@ func RampSamples(rate int, rising bool) int {
 }
 
 type StereoRamp struct {
-	OriginalMix bool
-	start, step [2]int
-	target      StereoFrame
-	destination StereoFrame
-	last        StereoFrame
-	length      int
-	pending     int
+	OriginalMix  bool
+	IntegerMixer bool
+	start, step  [2]int
+	target       StereoFrame
+	destination  StereoFrame
+	last         StereoFrame
+	length       int
+	pending      int
 }
 
 func (r *StereoRamp) Length() int { return r.length }
@@ -36,7 +47,7 @@ func (r *StereoRamp) FinishAt(frames int) StereoRamp {
 	r.target = r.at(frames - 1)
 	r.length = min(r.length, frames)
 	r.pending = 0
-	return StereoRamp{target: r.target}
+	return StereoRamp{target: r.target, IntegerMixer: r.IntegerMixer}
 }
 
 func VoiceRamp(source any) *StereoRamp {
@@ -53,8 +64,18 @@ func (r *StereoRamp) ApplyStem(data *Data, unity panning.PanMixer) {
 		gain := r.at(frame)
 		sample := &data.Data[frame]
 		sample.Channels = 2
-		sample.StaticMatrix[0] = sample.StaticMatrix[0].ApplySingle(gain[0])
-		sample.StaticMatrix[1] = sample.StaticMatrix[1].ApplySingle(gain[1])
+		for lane, level := range gain {
+			input := sample.StaticMatrix[lane]
+			value := input.ApplySingle(level)
+			if r.IntegerMixer && (value >= 0.125 || value <= -0.125) {
+				units := int32(float64(input) * float64(level) * MixScale)
+				if int32(value*MixScale) != units {
+					data.residuals = append(data.residuals, stemResidual{frame, lane, units})
+				}
+			}
+
+			sample.StaticMatrix[lane] = value
+		}
 	}
 
 	if size := len(data.Data); size != 0 {

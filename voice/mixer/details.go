@@ -47,7 +47,6 @@ func (d Details) PrepareData() *mixing.Data {
 		d.Telemetry.BufferGrowth++
 	}
 
-	data.Data.Reset(d.Samples)
-	*data = mixing.Data{Data: data.Data, SamplesLen: d.Samples}
+	data.Reset(d.Samples)
 	return data
 }

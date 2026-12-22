@@ -13,6 +13,8 @@ import (
 )
 
 type voiceTail struct {
+	offsets       *mixing.SampleOffsets
+	endFrame      int
 	remaining     int
 	offsetFrames  int
 	offset        volume.Matrix
@@ -52,6 +54,10 @@ func (tail *voiceTail) offsetDuration() int {
 	return offsetDuration(tail.offset)
 }
 
+func (c *Channel[TPeriod]) SetSampleOffsets(offsets *mixing.SampleOffsets) {
+	c.tail.offsets = offsets
+}
+
 func (tail *voiceTail) stereoOffset() volume.Matrix {
 	levels := tail.gainRamp.Target()
 	pan := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{levels[0], levels[1]}}
@@ -70,6 +76,12 @@ func (c *Channel[TPeriod]) TakeStereoOffset() mixing.StereoFrame {
 
 func (tail *voiceTail) startOffset(last volume.Matrix) {
 	tail.offset, tail.channels = last, last.Channels
+	if tail.gainRamp.IntegerMixer && tail.offsets != nil && tail.remaining == 0 {
+		pair := tail.stereoOffset()
+		tail.offsets.Add(tail.endFrame, mixing.StereoFrame{pair.Get(0), pair.Get(1)})
+		return
+	}
+
 	tail.offsetFrames = tail.offsetDuration()
 	tail.offsetPending = tail.offsetFrames > 0
 }

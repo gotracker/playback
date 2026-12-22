@@ -431,13 +431,24 @@ func TestITFilterTrigger(t *testing.T) {
 	}
 }
 
+func TestITIntegerFilterCoefficientTie(t *testing.T) {
+	stage := NewITResonantFilter(221, 0xa0, false, false).(*ResonantFilter)
+	stage.UseIntegerMixer()
+	stage.SetPlaybackRate(44100)
+	if stage.a0*(1<<24) != 1068124.5 || stage.coefficients[0] != 1068125 {
+		t.Fatalf("feed coefficient %g rounded to %d",
+			stage.a0*(1<<24),
+			stage.coefficients[0])
+	}
+}
+
 func TestITIntegerFilterHistory(t *testing.T) {
 	const unit = 1 << 15
 	for _, highpass := range []bool{false, true} {
 		stage := NewITResonantFilter(0xc0, 0xa0, false, highpass).(*ResonantFilter)
 		stage.UseIntegerMixer()
 		stage.SetPlaybackRate(44100)
-		if stage.coefficients[0] != int32(math.RoundToEven(float64(stage.a0)*(1<<24))) || stage.coefficients[0] == 0 {
+		if stage.coefficients[0] != int32(math.Round(float64(stage.a0)*(1<<24))) || stage.coefficients[0] == 0 {
 			t.Fatal("incorrect fixed-point feed coefficient")
 		}
 

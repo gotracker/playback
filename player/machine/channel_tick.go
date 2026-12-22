@@ -80,7 +80,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 				inst = c.target.Inst
 			}
 
-			c.prepareNewVoice(m, inst)
+			c.prepareNewVoice(m, int(ch), inst)
 		}
 	}
 

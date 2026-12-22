@@ -154,8 +154,7 @@ func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route
 			for index, sample := range buf {
 				frame := offset + index
 				gain := ramp.at(frame)
-				m.Frames[frame][0] += sample.ApplySingle(gain[0])
-				m.Frames[frame][1] += sample.ApplySingle(gain[1])
+				m.addGain(frame, sample, sample, gain)
 			}
 
 			return

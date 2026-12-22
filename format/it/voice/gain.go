@@ -28,6 +28,10 @@ func (v *itVoice[TPeriod]) CutFrame() int {
 	return 0
 }
 
+func (v *itVoice[TPeriod]) SilentPastNote() bool {
+	return v.integerMixer && (v.amp.GetVolume() == 0 || v.amp.GetMixingVolume() == 0 || v.instrumentGain == 0)
+}
+
 func (v *itVoice[TPeriod]) CanCutRamp() bool {
 	return v.gain.target != 0 && !v.IsMuted() && v.IsActive()
 }
@@ -68,6 +72,7 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 		}
 
 		v.gain.stereo.OriginalMix = v.originalMix
+		v.gain.stereo.IntegerMixer = v.integerMixer
 		v.gain.stereo.Prepare(int(rate), frames, fast, v.finalVol, preamp, v.finalPan, profile)
 		v.gain.useStereo, v.gain.preamp = true, preamp
 		v.gain.fast, v.gain.length, v.gain.target = false, 0, v.finalVol

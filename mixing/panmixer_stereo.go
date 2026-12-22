@@ -57,14 +57,39 @@ func stereoLevels(pan panning.Position, profile panning.MixProfile) StereoFrame 
 }
 
 type stereoWidth struct {
-	side volume.Volume
+	side    volume.Volume
+	integer bool
 }
 
 func newStereoWidth(separation float32) stereoWidth {
-	return stereoWidth{volume.Volume(max(0, separation) * 0.5)}
+	return stereoWidth{
+		side: volume.Volume(max(0, separation) * 0.5),
+	}
+}
+
+func mixerVolume(units int64) volume.Volume {
+	const step = MixScale / 32768
+	value := float32(units)
+	if rounded := int64(value); rounded > units && rounded&(step-1) == step/2 {
+		value = math.Nextafter32(value, value-MixScale)
+	}
+
+	return volume.Volume(value) / MixScale
 }
 
 func (w stereoWidth) apply(l, r volume.Volume) (volume.Volume, volume.Volume) {
+	if w.integer {
+		left, right := int64(l*MixScale), int64(r*MixScale)
+		separation := int64(w.side*256 + 0.5)
+		if separation != 128 {
+			mid := (left + right) / 2
+			side := (left - right) * separation / 256
+			left, right = mid+side, mid-side
+		}
+
+		return mixerVolume(left), mixerVolume(right)
+	}
+
 	if w.side == 0.5 {
 		return l, r
 	}

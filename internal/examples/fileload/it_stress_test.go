@@ -372,8 +372,12 @@ func TestITVolumeRamps(t *testing.T) {
 
 			case 3, 7, 11:
 				last := reference[tick-1][881]
-				if frames[0][0] != last[0]*255/256 || frames[881] != (mixing.StereoFrame{}) {
-					t.Fatal("cut offset did not decay across the tick boundary")
+				if last[0]*mixing.MixScale != -490 || frames[0][0]*mixing.MixScale != -488 || frames[881] != (mixing.StereoFrame{}) {
+					t.Fatalf("cut offset at tick %d: %v to %v, ended at %v",
+						tick,
+						last[0]*mixing.MixScale,
+						frames[0][0]*mixing.MixScale,
+						frames[881])
 				}
 
 			case 13:
@@ -465,6 +469,56 @@ func TestITRampSilence(t *testing.T) {
 			t.Fatalf("tick %d: silent=%t",
 				tick,
 				silent)
+		}
+	}
+}
+
+func TestITSilentPastNoteOffset(t *testing.T) {
+	data := (itWorkload{channels: 1, speed: 1, noteRows: 1}).song()
+	data.SampleMix = &song.SampleMix{PreAmp: 1}
+	data.ChannelSettings[0].InitialPanning = 128
+	data.Instruments[0].Static.NewNoteAction = note.ActionContinue
+	data.Instruments[1].Static.Volume = 0
+	payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+	payload.Sample = pcm.NewSample([]byte{64, 64, 64, 64}, 4, 1, pcm.SampleDataFormat8BitSigned)
+	payload.Loop = &loop.Normal{Settings: loop.Settings{End: 4}}
+	player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true, MixProfile: panning.Compatible})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := sampler.NewSampler(44100, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{}
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	last := out.Stereo.Frames[len(out.Stereo.Frames)-1]
+	if last[0] <= 0 || last[0] != last[1] {
+		t.Fatalf("expected positive centered outgoing sample, got %v",
+			last)
+	}
+
+	control := player.(interface {
+		SetChannelMixingVolume(index.Channel, itVolume.FineVolume) error
+	})
+	if err := control.SetChannelMixingVolume(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	units := int(last[0] * mixing.MixScale)
+	for frame, pair := range out.Stereo.Frames {
+		units = units * 255 / 256
+		want := volume.Volume(units) / mixing.MixScale
+		if pair != (mixing.StereoFrame{want, want}) {
+			t.Fatalf("frame %d: got %v, want only the previous sample offset %g",
+				frame,
+				pair,
+				want)
 		}
 	}
 }

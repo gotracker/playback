@@ -105,7 +105,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) play
 	c.pastNotes.append(entry)
 }
 
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareNewVoice(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) {
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareNewVoice(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], slot int, inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) {
 	var next noteIdentity
 	if m.ticker.mode == LoopIT && inst != nil && inst.Static.ID != nil {
 		id, sample := inst.Static.ID.GetIndexAndSample()
@@ -121,7 +121,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 		}
 	}
 
-	c.startPastNote(m)
+	c.startPastNote(m, slot)
 	c.playing = next
 }
 

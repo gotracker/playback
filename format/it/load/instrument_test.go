@@ -232,7 +232,8 @@ func TestITModPlugPortaActions(t *testing.T) {
 		if row == 2 {
 			for range 3 * len(out.Stereo.Frames) {
 				for lane := range outgoing {
-					outgoing[lane] -= outgoing[lane] / 256
+					units := int(outgoing[lane] * mixing.MixScale)
+					outgoing[lane] -= volume.Volume((units+255)/256) / mixing.MixScale
 				}
 			}
 

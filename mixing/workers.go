@@ -71,6 +71,7 @@ type VoiceWorkers struct {
 	helpers   []voiceWorker
 	jobs      []VoiceJob
 	frames    []StereoFrame
+	integer   []mixFrame
 	maxFrames int
 	schedule  workerSchedule
 	ready     sync.WaitGroup
@@ -78,12 +79,13 @@ type VoiceWorkers struct {
 }
 
 type voiceWorker struct {
-	start  chan []VoiceJob
-	frames []StereoFrame
-	stereo StereoMixer
-	premix Mixer
-	center panning.PanMixer
-	stats  Telemetry
+	start   chan []VoiceJob
+	frames  []StereoFrame
+	integer []mixFrame
+	stereo  StereoMixer
+	premix  Mixer
+	center  panning.PanMixer
+	stats   Telemetry
 }
 
 func NewVoiceWorkers(count, maxVoices, maxFrames int) (*VoiceWorkers, error) {
@@ -149,6 +151,12 @@ func (worker *voiceWorker) render(jobs []VoiceJob) {
 		end := (index + 1) * size
 		worker.stereo.Frames = worker.frames[index*size : end : end]
 		clear(worker.stereo.Frames)
+		worker.stereo.integer = nil
+		if worker.integer != nil && VoiceRamp(job.Source) != nil {
+			worker.stereo.integer = worker.integer[index*size : end : end]
+			clear(worker.stereo.integer)
+		}
+
 		job.Pos = worker.stereo.MixVoiceFixed(job.Slot, job.Pan, job.Source, job.Filter, job.Pos, job.increment())
 	}
 
@@ -228,6 +236,11 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 	caller, used := partition(pool.jobs[:count], work, active, minimum)
 	work -= used
 	helpers := pool.helpers[:active-1]
+	integer := stereo != nil && len(stereo.integer) != 0
+	if integer && len(helpers) != 0 && pool.integer == nil {
+		pool.integer = make([]mixFrame, len(pool.frames))
+	}
+
 	if stats != nil {
 		stats.WorkerVoices += uint64(count)
 		stats.BackgroundVoices += uint64(count - caller)
@@ -254,6 +267,11 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 		if stereo != nil {
 			start, stop := (first-caller)*frames, (end-caller)*frames
 			worker.frames = pool.frames[start:stop:stop]
+			worker.integer = nil
+			if integer {
+				worker.integer = pool.integer[start:stop:stop]
+			}
+
 			worker.stereo.center = stereo.center
 			worker.stereo.profile = stereo.profile
 			worker.stereo.Telemetry = local
@@ -299,6 +317,15 @@ func (pool *VoiceWorkers) Render(count int, stereo *StereoMixer, premix *Mixer, 
 		for index := range count - caller {
 			job := &pool.jobs[caller+index]
 			bus := job.destination(stereo)
+			if integer && VoiceRamp(job.Source) != nil {
+				for frame, sample := range pool.integer[index*size : (index+1)*size] {
+					bus.integer[frame][0] += sample[0]
+					bus.integer[frame][1] += sample[1]
+				}
+
+				continue
+			}
+
 			frames := pool.frames[index*size : (index+1)*size]
 			if graph := bus.Graph; graph != nil && graph.sources != nil {
 				if taps, ok := graph.sources.lookup(job.Slot, job.Source); ok {

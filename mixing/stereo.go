@@ -25,7 +25,8 @@ type VoiceTailSource interface {
 // if sending it to another goroutine. Preallocate Frames to the maximum
 // tick length to keep buffer growth off the rendering thread.
 type StereoMixer struct {
-	Frames []StereoFrame
+	Frames  []StereoFrame
+	integer []mixFrame
 
 	// Route optionally replaces the final pan matrix once per active software
 	// voice per tick. Slots are actual channels followed by virtual voices.
@@ -60,12 +61,52 @@ func (m *StereoMixer) Begin(frames int, separation float32) {
 	}
 
 	m.SetMixProfile(panning.Default)
+	m.integer = m.integer[:0]
 	m.width = newStereoWidth(separation)
 	m.separation = separation
 	m.tails, m.tailFrames = nil, 0
 	if m.Graph != nil {
 		m.Graph.begin(frames, m.Telemetry)
 	}
+}
+
+type mixFrame [2]int32
+
+func (m *StereoMixer) BeginIntegerMix() {
+	if len(m.integer) != 0 || m.Route != nil || m.Graph != nil || !m.profile.Tracker() {
+		return
+	}
+
+	if cap(m.integer) < len(m.Frames) {
+		m.integer = make([]mixFrame, len(m.Frames))
+	} else {
+		m.integer = m.integer[:len(m.Frames)]
+		clear(m.integer)
+	}
+}
+
+func (m *StereoMixer) FinishIntegerMix(offsets *SampleOffsets) {
+	if offsets.Active() {
+		offsets.mix(m.Frames, nil, m.integer)
+	}
+
+	for index, pair := range m.integer {
+		m.Frames[index][0] += volume.Volume(pair[0]) / MixScale
+		m.Frames[index][1] += volume.Volume(pair[1]) / MixScale
+	}
+
+	m.integer = m.integer[:0]
+}
+
+func (m *StereoMixer) addGain(frame int, left, right volume.Volume, gain StereoFrame) {
+	if len(m.integer) != 0 {
+		m.integer[frame][0] += int32(float64(left) * float64(gain[0]) * MixScale)
+		m.integer[frame][1] += int32(float64(right) * float64(gain[1]) * MixScale)
+		return
+	}
+
+	m.Frames[frame][0] += left.ApplySingle(gain[0])
+	m.Frames[frame][1] += right.ApplySingle(gain[1])
 }
 
 func (m *StereoMixer) SetMixProfile(profile panning.MixProfile) {
@@ -122,6 +163,14 @@ func (m *StereoMixer) MixVoiceFixed(slot int, pan panning.Position, src sampling
 
 func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step sampling.Increment) sampling.Pos {
 	ramp := VoiceRamp(src)
+	if ramp != nil && len(m.integer) != 0 {
+		last := &m.integer[len(m.integer)-1]
+		before := *last
+		next := m.mixSamples(a, src, filter, pos, step, ramp)
+		ramp.last = StereoFrame{volume.Volume(last[0]-before[0]) / MixScale, volume.Volume(last[1]-before[1]) / MixScale}
+		return next
+	}
+
 	if ramp != nil && len(m.Frames) > 0 {
 		last := &m.Frames[len(m.Frames)-1]
 		before := *last
@@ -134,7 +183,7 @@ func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter
 }
 
 func (m *StereoMixer) mixSamples(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step sampling.Increment, ramp *StereoRamp) sampling.Pos {
-	if ramp != nil && ramp.length == 0 {
+	if ramp != nil && ramp.length == 0 && len(m.integer) == 0 {
 		a = StereoMatrix{{ramp.target[0], 0}, {0, ramp.target[1]}}
 		ramp = nil
 	}
@@ -152,8 +201,7 @@ func (m *StereoMixer) mixSamples(a StereoMatrix, src sampling.SampleStream, filt
 				for index := range size {
 					frame := offset + index
 					gain := ramp.at(frame)
-					m.Frames[frame][0] += lanes[0][index].ApplySingle(gain[0])
-					m.Frames[frame][1] += lanes[1][index].ApplySingle(gain[1])
+					m.addGain(frame, lanes[0][index], lanes[1][index], gain)
 				}
 
 				return
@@ -171,8 +219,7 @@ func (m *StereoMixer) mixSamples(a StereoMatrix, src sampling.SampleStream, filt
 			sample := filter.ApplyFilter(src.GetSample(pos.WithIncrement(step)))
 			left, right := centered(&sample, center[0], center[1])
 			gain := ramp.at(frame)
-			dst[frame][0] += left.ApplySingle(gain[0])
-			dst[frame][1] += right.ApplySingle(gain[1])
+			m.addGain(frame, left, right, gain)
 			pos.Advance(step)
 		}
 
@@ -274,8 +321,12 @@ func (m *StereoMixer) ApplyMasterRamp(gain volume.Volume, prefix []volume.Volume
 	}
 }
 
+func (m *StereoMixer) UseIntegerOutput() {
+	m.width.integer = true
+}
+
 func (m *StereoMixer) applyWidth() {
-	if m.separation != 1 {
+	if m.separation != 1 || m.width.integer {
 		for idx, pair := range m.Frames {
 			m.Frames[idx][0], m.Frames[idx][1] = m.width.apply(pair[0], pair[1])
 		}
