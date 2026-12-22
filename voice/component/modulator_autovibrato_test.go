@@ -1,6 +1,7 @@
 package component
 
 import (
+	"math"
 	"testing"
 
 	itOscillator "github.com/gotracker/playback/format/it/oscillator"
@@ -16,6 +17,35 @@ func autoFixture(mode autovibrato.Mode, shape uint8, rate, depth, sweep int) Aut
 		Mode:              mode, Factory: itOscillator.OscillatorFactory,
 	})
 	return current
+}
+
+func TestITAutoSlidePrecision(t *testing.T) {
+	for delta := -1025; delta <= 1025; delta++ {
+		coarse := int64(math.Round(65536 * math.Exp2(float64(delta/4)/192)))
+		fine := int64(math.Round(65536 * math.Exp2(float64(delta%4)/768)))
+		for _, base := range []int64{256, 65536, 1712 << 8, 8363 << 8, math.MaxInt32} {
+			want := (base * coarse >> 16) + (base * fine >> 16) - base
+			if got := itAutoSlide(base, delta); got != want {
+				t.Fatalf("base %d delta %d: %d, want %d",
+					base,
+					delta,
+					got,
+					want)
+			}
+		}
+	}
+}
+
+func BenchmarkITAutoSlide(b *testing.B) {
+	b.ReportAllocs()
+	delta := -127
+	for b.Loop() {
+		itAutoSlide(8363<<8, delta)
+		delta++
+		if delta > 127 {
+			delta = -127
+		}
+	}
 }
 
 func TestITAutoVibratoWaves(t *testing.T) {

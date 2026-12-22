@@ -5,7 +5,7 @@ import "github.com/gotracker/playback/mixing/volume"
 type MatrixMix volume.Matrix
 
 func (gain MatrixMix) Mix(dst, src MixBuffer) {
-	for index, sample := range src {
+	for index, sample := range src[:min(len(dst), len(src))] {
 		dst[index].Accumulate(volume.Matrix(gain).ApplyToMatrix(sample))
 	}
 }

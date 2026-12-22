@@ -51,6 +51,36 @@ func TestMixBufferFlushWaitsForLastSample(t *testing.T) {
 	})
 }
 
+func TestMixBufferAddBounds(t *testing.T) {
+	src := MixBuffer{
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{1}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{2}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{3}},
+	}
+
+	gain := volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{0.5}}
+	for pos, want := range map[int][2]volume.Volume{
+		-4: {},
+		-3: {},
+		-1: {1, 1.5},
+		0:  {0.5, 1},
+		1:  {0, 0.5},
+		2:  {},
+		3:  {},
+	} {
+		dst := make(MixBuffer, 2)
+		dst.Add(pos, src, gain)
+		if got := [2]volume.Volume{dst[0].Get(0), dst[1].Get(0)}; got != want {
+			t.Fatalf("offset %d: got %v, want %v",
+				pos,
+				got,
+				want)
+		}
+	}
+
+	MatrixMix(gain).Mix(nil, src)
+}
+
 func TestIntegerOutputBounds(t *testing.T) {
 	frames := []StereoFrame{{0.5, -0.25}, {1, -1}}
 	src := MixBuffer{

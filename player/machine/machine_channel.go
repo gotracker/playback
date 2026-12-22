@@ -106,8 +106,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if ampMod, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok {
 			mv := ampMod.GetMixingVolume()
 			traceChannelValueChangeWithComment(m, ch, "mv", mv, v, "SetChannelMixingVolume")
-			ampMod.SetMixingVolume(v)
+			return ampMod.SetMixingVolume(v)
 		}
+
 		return nil
 	})
 }
@@ -117,6 +118,7 @@ func (m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetCh
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			return freqMod.GetPeriod(), nil
 		}
+
 		var empty TPeriod
 		return empty, nil
 	})
@@ -156,8 +158,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			tp := freqMod.GetPeriod()
 			traceChannelStateChange(m, ch, "target.Period", tp, p, "SetChannelPeriod")
-			freqMod.SetPeriod(p)
+			return freqMod.SetPeriod(p)
 		}
+
 		return nil
 	})
 }
@@ -171,7 +174,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 				return vibrato.SetVibratoDelta(d)
 			}
 
-			freqMod.SetPeriodDelta(d)
+			return freqMod.SetPeriodDelta(d)
 		}
 
 		return nil
@@ -208,6 +211,7 @@ func (m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetCh
 		if ampMod, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok {
 			return ampMod.GetVolume(), nil
 		}
+
 		var empty TVolume
 		return empty, nil
 	})
@@ -230,8 +234,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if ampMod, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok {
 			vd := ampMod.GetVolumeDelta()
 			traceChannelValueChangeWithComment(m, ch, "vd", vd, d, "SetChannelVolumeDelta")
-			ampMod.SetVolumeDelta(d)
+			return ampMod.SetVolumeDelta(d)
 		}
+
 		return nil
 	})
 }
@@ -289,8 +294,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if panMod, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 			orig := panMod.GetPanDelta()
 			traceChannelValueChangeWithComment(m, ch, "delta", orig, d, "SetChannelPanningDelta")
-			panMod.SetPanDelta(d)
+			return panMod.SetPanDelta(d)
 		}
+
 		return nil
 	})
 }
@@ -567,6 +573,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Star
 						if pan, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 							return pan.SetPanDelta(0)
 						}
+
 						return nil
 					}
 				}
@@ -728,8 +735,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 			}
 
 			traceChannelStateChange(m, ch, "target.Period", p, tp, "DoChannelPortaDown (%d)", delta)
-			freqMod.SetPeriod(tp)
+			return freqMod.SetPeriod(tp)
 		}
+
 		return nil
 	})
 }
@@ -835,19 +843,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Slid
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		if ampMod, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok {
 			vol := ampMod.GetVolume()
-			fma, ok := any(vol).(VolumeFMA[TVolume])
-			if !ok {
-				return errors.New("could not determine FMA interface for channel volume")
-			}
-			v := fma.FMA(multiplier, add)
-
-			if v.IsInvalid() {
-				return fmt.Errorf("channel volume out of range: %v", v)
+			v, err := slideValue(vol, multiplier, add, "channel volume")
+			if err != nil {
+				return err
 			}
 
 			traceChannelValueChangeWithComment[TVolume](m, ch, "vol", vol, v, "SlideChannelVolume")
-			ampMod.SetVolume(v)
+			return ampMod.SetVolume(v)
 		}
+
 		return nil
 	})
 }
@@ -856,19 +860,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Slid
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		if ampMod, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok {
 			mv := ampMod.GetMixingVolume()
-			fma, ok := any(mv).(VolumeFMA[TMixingVolume])
-			if !ok {
-				return errors.New("could not determine FMA interface for channel mixing volume")
-			}
-			v := fma.FMA(multiplier, add)
-
-			if v.IsInvalid() {
-				return fmt.Errorf("channel mixing volume out of range: %v", v)
+			v, err := slideValue(mv, multiplier, add, "channel mixing volume")
+			if err != nil {
+				return err
 			}
 
 			traceChannelValueChangeWithComment[TMixingVolume](m, ch, "mv", mv, v, "SlideChannelMixingVolume")
-			ampMod.SetMixingVolume(v)
+			return ampMod.SetMixingVolume(v)
 		}
+
 		return nil
 	})
 }
@@ -977,13 +977,17 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if volEnv, ok := c.cv.(voice.VolumeEnvelope[TGlobalVolume, TMixingVolume, TVolume]); ok {
 			volPos := volEnv.GetVolumeEnvelopePosition()
 			traceChannelValueChangeWithComment(m, ch, "volEnv.Pos", volPos, pos, "SetChannelEnvelopePositions")
-			volEnv.SetVolumeEnvelopePosition(pos)
+			if err := volEnv.SetVolumeEnvelopePosition(pos); err != nil {
+				return err
+			}
 		}
 
 		if pitchEnv, ok := c.cv.(voice.PitchEnvelope[TPeriod]); ok {
 			pitchPos := pitchEnv.GetPitchEnvelopePosition()
 			traceChannelValueChangeWithComment(m, ch, "pitchEnv.Pos", pitchPos, pos, "SetChannelEnvelopePositions")
-			pitchEnv.SetPitchEnvelopePosition(pos)
+			if err := pitchEnv.SetPitchEnvelopePosition(pos); err != nil {
+				return err
+			}
 		}
 
 		if panEnv, ok := c.cv.(voice.PanEnvelope[TPanning]); ok {
@@ -993,13 +997,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 			panPos := panEnv.GetPanEnvelopePosition()
 			traceChannelValueChangeWithComment(m, ch, "panEnv.Pos", panPos, pos, "SetChannelEnvelopePositions")
-			panEnv.SetPanEnvelopePosition(pos)
+			if err := panEnv.SetPanEnvelopePosition(pos); err != nil {
+				return err
+			}
 		}
 
 		if filterEnv, ok := c.cv.(voice.FilterEnvelope); ok {
 			filtPos := filterEnv.GetFilterEnvelopePosition()
 			traceChannelValueChangeWithComment(m, ch, "filterEnv.Pos", filtPos, pos, "SetChannelEnvelopePositions")
-			filterEnv.SetFilterEnvelopePosition(pos)
+			return filterEnv.SetFilterEnvelopePosition(pos)
 		}
 
 		return nil
@@ -1010,19 +1016,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Slid
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		if panMod, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 			p := panMod.GetPan()
-			fma, ok := any(p).(PanningFMA[TPanning])
-			if !ok {
-				return errors.New("could not determine FMA interface for channel panning")
-			}
-			v := fma.FMA(multiplier, add)
-
-			if v.IsInvalid() {
-				return fmt.Errorf("channel panning out of range: %v", v)
+			v, err := slideValue(p, multiplier, add, "channel panning")
+			if err != nil {
+				return err
 			}
 
 			traceChannelValueChangeWithComment[TPanning](m, ch, "pan", p, v, "SlideChannelPan")
-			panMod.SetPan(v)
+			return panMod.SetPan(v)
 		}
+
 		return nil
 	})
 }
@@ -1072,8 +1074,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if volEnv, ok := c.cv.(voice.VolumeEnvelope[TGlobalVolume, TMixingVolume, TVolume]); ok {
 			on := volEnv.IsVolumeEnvelopeEnabled()
 			traceChannelValueChangeWithComment(m, ch, "volEnv.enabled", on, enabled, "SetChannelVolumeEnvelopeEnable")
-			volEnv.EnableVolumeEnvelope(enabled)
+			return volEnv.EnableVolumeEnvelope(enabled)
 		}
+
 		return nil
 	})
 }
@@ -1083,8 +1086,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if panEnv, ok := c.cv.(voice.PanEnvelope[TPanning]); ok {
 			on := panEnv.IsPanEnvelopeEnabled()
 			traceChannelValueChangeWithComment(m, ch, "panEnv.enabled", on, enabled, "SetChannelPanningEnvelopeEnable")
-			panEnv.EnablePanEnvelope(enabled)
+			return panEnv.EnablePanEnvelope(enabled)
 		}
+
 		return nil
 	})
 }
@@ -1094,8 +1098,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if pitchEnv, ok := c.cv.(voice.PitchEnvelope[TPeriod]); ok {
 			on := pitchEnv.IsPitchEnvelopeEnabled()
 			traceChannelValueChangeWithComment(m, ch, "pitchEnv.enabled", on, enabled, "SetChannelPitchEnvelopeEnable")
-			pitchEnv.EnablePitchEnvelope(enabled)
+			return pitchEnv.EnablePitchEnvelope(enabled)
 		}
+
 		return nil
 	})
 }

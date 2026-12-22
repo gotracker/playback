@@ -77,14 +77,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetG
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SlideGlobalVolume(multiplier, add float32) error {
-	fma, ok := any(m.gv).(VolumeFMA[TGlobalVolume])
-	if !ok {
-		return errors.New("could not determine FMA interface for global volume")
-	}
-	v := fma.FMA(multiplier, add)
-
-	if v.IsInvalid() {
-		return fmt.Errorf("global volume out of range: %v", v)
+	v, err := slideValue(m.gv, multiplier, add, "global volume")
+	if err != nil {
+		return err
 	}
 
 	traceValueChangeWithComment(m, "gv", m.gv, v, "SlideGlobalVolume")

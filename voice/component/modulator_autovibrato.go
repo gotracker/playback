@@ -2,7 +2,6 @@ package component
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/gotracker/playback/index"
 	waves "github.com/gotracker/playback/oscillator"
@@ -16,6 +15,7 @@ import (
 // AutoVibratoModulator is a frequency (pitch) modulator
 type AutoVibratoModulator[TPeriod types.Period] struct {
 	settings autovibrato.AutoVibratoSettings[TPeriod]
+	adjustIT itVibrato[TPeriod]
 	unkeyed  struct {
 		enabled bool
 	}
@@ -31,6 +31,7 @@ type AutoVibratoModulator[TPeriod types.Period] struct {
 
 func (f *AutoVibratoModulator[TPeriod]) Setup(settings autovibrato.AutoVibratoSettings[TPeriod]) {
 	f.settings = settings
+	f.adjustIT = itVibratoFor(settings)
 	f.unkeyed.enabled = f.settings.Enabled
 	f.Reset()
 }
@@ -136,62 +137,12 @@ func (f *AutoVibratoModulator[TPeriod]) IsAutoVibratoEnabled() bool {
 	return f.unkeyed.enabled
 }
 
-func itAutoSlide(base int64, delta int) int64 {
-	coarse := int64(math.Round(65536 * math.Exp2(float64(delta/4)/192)))
-	value := base * coarse >> 16
-	if fine := delta % 4; fine != 0 {
-		ratio := int64(math.Round(65536 * math.Exp2(float64(fine)/768)))
-		value += (base * ratio >> 16) - base
-	}
-
-	return value
-}
-
 func (f *AutoVibratoModulator[TPeriod]) AdjustITPitch(in TPeriod) (TPeriod, float64, error) {
-	if f.settings.Mode == autovibrato.ModPlug && f.unkeyed.enabled && !in.IsInvalid() {
-		if pitch, ok := any(in).(period.Amiga); ok && pitch != 0 && f.settings.SampleRate > 0 {
-			return in, modPlugPitchRatio(pitch, int64(f.settings.SampleRate), f.keyed.wave*f.keyed.depth/256), nil
-		}
-	}
-
-	delta := f.keyed.wave * (f.keyed.depth / 256) / 64
-	if !f.unkeyed.enabled || delta == 0 || f.settings.PC == nil || in.IsInvalid() {
+	if !f.unkeyed.enabled || f.adjustIT == nil || in.IsInvalid() {
 		return in, 1, nil
 	}
 
-	switch pitch := any(in).(type) {
-	case period.Hertz:
-		fixed := min(max(itAutoSlide(int64(pitch)<<8, delta), 256), math.MaxInt32)
-		whole := fixed >> 8
-		return any(period.Hertz(whole)).(TPeriod), float64(fixed>>4) / float64(whole<<4), nil
-	case period.Amiga:
-		fixed := min(max(itAutoSlide(int64(pitch)<<8, -delta), 256), math.MaxUint16<<8)
-		whole := fixed >> 8
-		return any(period.Amiga(whole)).(TPeriod), float64(whole<<8) / float64(fixed), nil
-	}
-
-	adjusted, err := f.settings.PC.AddDelta(in, period.Delta(delta))
-	ratio := float64(itAutoSlide(65536, delta)) / 65536
-	return adjusted, ratio / math.Exp2(float64(delta)/768), err
-}
-
-func modPlugPitchRatio(pitch period.Amiga, rate int64, delta int) float64 {
-	base := rate * 1712 * 16
-	if delta == 0 || base < int64(pitch) {
-		return 1
-	}
-
-	direction := -1
-	if delta < 0 {
-		delta, direction = -delta, 1
-	}
-
-	steps := delta >> 8
-	first := int64(math.Round(65536 * math.Exp2(float64(direction*steps)/192)))
-	second := int64(math.Round(65536 * math.Exp2(float64(direction*(steps+1))/192)))
-	scale := first + (second-first)*int64((delta>>2)&63)/64
-	fixed := max(1, int64(pitch)*scale/256)
-	return float64(base*256/fixed) / float64(base/int64(pitch))
+	return f.adjustIT(f, in)
 }
 
 func (f *AutoVibratoModulator[TPeriod]) GetAdjustedPeriod(in TPeriod) (TPeriod, error) {
@@ -216,6 +167,7 @@ func (f *AutoVibratoModulator[TPeriod]) GetAdjustedPeriod(in TPeriod) (TPeriod, 
 	if f.settings.Sweep > f.keyed.age {
 		depth *= float32(f.keyed.age) / float32(f.settings.Sweep)
 	}
+
 	avDelta := f.autoVibrato.GetWave(depth)
 	d := period.Delta(avDelta)
 	return f.settings.PC.AddDelta(in, d)

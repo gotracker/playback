@@ -5,6 +5,7 @@ import (
 
 	itSystem "github.com/gotracker/playback/format/it/system"
 	"github.com/gotracker/playback/frequency"
+	"github.com/gotracker/playback/internal/itpitch"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/system"
@@ -81,7 +82,7 @@ func slideLinear(pitch, delta, limit int64) int64 {
 
 	value := pitch
 	if delta < 16 {
-		ratio := int64(math.Round(65536 * math.Exp2(float64(direction*delta)/768)))
+		ratio := itpitch.FineFixed(int(direction * delta))
 		if direction < 0 {
 			switch delta {
 			case 11:
@@ -95,7 +96,7 @@ func slideLinear(pitch, delta, limit int64) int64 {
 	} else {
 		for steps := delta / 4; steps > 0 && value > 0 && value <= limit; {
 			count := min(steps, 255)
-			ratio := int64(math.Round(65536 * math.Exp2(float64(direction*count)/192)))
+			ratio := itpitch.CoarseFixed(int(direction * count))
 			value = (value*ratio + 32768) >> 16
 			steps -= count
 		}

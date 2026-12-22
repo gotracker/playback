@@ -2,6 +2,7 @@ package mixing
 
 import (
 	"bytes"
+	"math"
 	"testing"
 
 	"github.com/gotracker/playback/mixing/sampling"
@@ -44,6 +45,104 @@ func TestMixableBlocks(t *testing.T) {
 	}
 	if !bytes.Equal(storage[:cap(storage)], want) {
 		t.Fatal("stereo output did not reuse destination capacity")
+	}
+}
+
+func cancellationStems(frames int) ChannelData {
+	const input, level = 32767.0 / 32768, 1025.0 / 4096
+	const rounded = 33586176.0 / MixScale
+	unity := &volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}
+	stems := ChannelData{
+		{Data: make(MixBuffer, frames), Volume: 1},
+		{Data: make(MixBuffer, frames), Volume: 1, PanMatrix: unity},
+	}
+
+	for frame := range frames {
+		stems[0].Data[frame] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{input, -input}}
+		stems[1].Data[frame] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{-rounded, rounded}}
+	}
+
+	ramp := StereoRamp{IntegerMixer: true, target: StereoFrame{level, level}}
+	ramp.ApplyStem(&stems[0], unity)
+	stems.UseIntegerStems()
+	return stems
+}
+
+func TestIntegerStemBlockOffsets(t *testing.T) {
+	const frames = 2*offsetBlockSize + 5
+	stems := cancellationStems(frames)
+	var flat MixBuffer
+	for _, pos := range []int{math.MinInt, -3, 0, 3, offsetBlockSize, math.MaxInt} {
+		stems[0].Pos, stems[1].Pos = pos, pos
+		for range 2 {
+			flat.Flatten(frames, []ChannelData{stems})
+			for index, sample := range flat {
+				var want volume.Volume
+				if index >= pos && index < pos+frames {
+					want = -1.0 / MixScale
+				}
+
+				if sample.Get(0) != want || sample.Get(1) != -want {
+					t.Fatalf("offset %d, frame %d: %v, want %g and %g",
+						pos,
+						index,
+						sample,
+						want,
+						-want)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkIntegerStemBlocks(b *testing.B) {
+	const frames = 8 * offsetBlockSize
+	row := []ChannelData{cancellationStems(frames)}
+	flat := make(MixBuffer, frames)
+	b.ReportAllocs()
+	for b.Loop() {
+		flat.Flatten(frames, row)
+	}
+}
+
+func TestMonoDownmix(t *testing.T) {
+	frames := []StereoFrame{{0.5, 0.5}, {1, -1}, {0.5, 0}, {-1, 0.5}}
+	want := []int32{16384, 0, 8192, -8192}
+	for index, frame := range frames {
+		for _, channels := range []int{2, 4} {
+			mono := frame.ToChannels(channels).AsMono()
+			if mono.Channels != 1 || mono.Get(0).ToIntSample(16) != want[index] {
+				t.Fatalf("%d channels, frame %d: %v",
+					channels,
+					index,
+					mono)
+			}
+		}
+	}
+
+	quad := volume.Matrix{Channels: 4, StaticMatrix: volume.StaticMatrix{1, 0, -0.5, 0.25}}
+	if got := quad.AsMono().Get(0); got != 0.1875 {
+		t.Fatalf("unequal front/rear: %g",
+			got)
+	}
+
+	for lane := range 4 {
+		impulse := volume.Matrix{Channels: 4}
+		impulse.Set(lane, 1)
+		stereo := impulse.AsStereo()
+		if stereo.Get(lane%2) != 0.5 || stereo.Get(1-lane%2) != 0 || impulse.AsMono().Get(0) != 0.25 || impulse.ToChannels(4) != impulse {
+			t.Fatalf("quad lane %d: stereo %v, mono %v, quad %v",
+				lane,
+				stereo,
+				impulse.AsMono(),
+				impulse.ToChannels(4))
+		}
+	}
+
+	mono := volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{1}}
+	if got := mono.AsStereo().AsMono().Get(0); got != volume.StereoCoeff {
+		t.Fatalf("equal-power upmix followed by mono: %g",
+			got)
 	}
 }
 

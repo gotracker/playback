@@ -1,6 +1,8 @@
 package mixing
 
 import (
+	"slices"
+
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 )
@@ -42,7 +44,7 @@ func (data MixBuffer) addIntegerStems(stems ChannelData) {
 		var sums [offsetBlockSize]mixFrame
 		end := min(start+offsetBlockSize, len(data))
 		for _, stem := range stems {
-			if len(stem.Data) == 0 || stem.Volume == 0 {
+			if len(stem.Data) == 0 || stem.Volume == 0 || stem.Pos >= end || stem.Pos <= start-len(stem.Data) {
 				continue
 			}
 
@@ -53,9 +55,19 @@ func (data MixBuffer) addIntegerStems(stems ChannelData) {
 				sums[index-start][1] += int32(pair.Get(1) * MixScale)
 			}
 
-			for _, residual := range stem.residuals {
+			residuals := stem.residuals
+			if len(residuals) > 0 && stem.Pos+residuals[0].frame < start {
+				first, _ := slices.BinarySearchFunc(residuals, start-stem.Pos, compareResidualFrame)
+				residuals = residuals[first:]
+			}
+
+			for _, residual := range residuals {
 				index := stem.Pos + residual.frame
-				if index < start || index >= end || residual.frame >= len(stem.Data) || gain.Get(residual.lane) != 1 {
+				if index >= end || residual.frame >= len(stem.Data) {
+					break
+				}
+
+				if gain.Get(residual.lane) != 1 {
 					continue
 				}
 

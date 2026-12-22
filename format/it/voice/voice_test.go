@@ -402,9 +402,9 @@ func TestITPitchEnvelope(t *testing.T) {
 		for _, level := range []int8{-32, -24, -3, 0, 3, 24, 32} {
 			for _, filterMode := range []bool{false, true} {
 				env := envelope.Envelope[int8]{Enabled: true, Values: []envelope.Point[int8]{{Y: level}}}
-				linear := itVoice[period.Linear]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode}
-				amiga := itVoice[period.Amiga]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode}
-				hertz := itVoice[period.Hertz]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode}
+				linear := itVoice[period.Linear]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Linear]()}
+				amiga := itVoice[period.Amiga]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Amiga]()}
+				hertz := itVoice[period.Hertz]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Hertz]()}
 				linear.pitchEnv.Setup(env, 8)
 				amiga.pitchEnv.Setup(env, 8)
 				hertz.pitchEnv.Setup(env, 8)

@@ -53,9 +53,16 @@ func (m *MixBuffer) MixInSample(d SampleMixIn) {
 
 // Add will mix in another MixBuffer's data
 func (m *MixBuffer) Add(pos int, rhs MixBuffer, volMtx volume.Matrix) {
-	if len(rhs) != 0 {
-		MatrixMix(volMtx).Mix((*m)[pos:], rhs)
+	if pos >= len(*m) || pos <= -len(rhs) {
+		return
 	}
+
+	if pos < 0 {
+		rhs = rhs[-pos:]
+		pos = 0
+	}
+
+	MatrixMix(volMtx).Mix((*m)[pos:], rhs)
 }
 
 // ToRenderData converts a mixbuffer into a byte stream intended to be

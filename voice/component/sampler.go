@@ -30,19 +30,6 @@ type Sampler[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 	slimKeyModulator
 }
 
-type SamplerSettings[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
-	Sample              pcm.Sample
-	DefaultVolume       TVolume
-	MixVolume           TMixingVolume
-	WholeLoop           loop.Loop
-	SustainLoop         loop.Loop
-	CubicInterpolation  bool
-	IntegerLinear       bool
-	Resampler           *sampling.Resampler
-	InstrumentResampler *sampling.Resampler
-	Paula               *sampling.PaulaSettings
-}
-
 // Setup sets up the sampler
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Setup(settings SamplerSettings[TPeriod, TMixingVolume, TVolume]) {
 	if settings.WholeLoop == nil {
@@ -121,7 +108,7 @@ func InterpolationCost(source any) int {
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SampleEnd() int {
-	if s.settings.Sample == nil || s.canLoop() {
+	if s.settings.Sample == nil || s.activeLoop() != nil {
 		return 0
 	}
 
@@ -138,7 +125,7 @@ func SampleEnd(source any) int {
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SampleEnded() bool {
 	pos := s.unkeyed.pos.Pos
-	return s.settings.Sample == nil || !s.canLoop() && (pos < 0 || pos >= s.settings.Sample.Length())
+	return s.settings.Sample == nil || s.activeLoop() == nil && (pos < 0 || pos >= s.settings.Sample.Length())
 }
 
 func SampleEnded(source any) bool {
@@ -236,26 +223,41 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetNumChannels() int {
 
 // GetSample returns a multi-channel sample at the specified position
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) volume.Matrix {
-	if s.settings.Sample == nil || !s.canLoop() && (pos.Pos < 0 || pos.Pos >= s.settings.Sample.Length()) {
-		return volume.Matrix{Channels: s.GetNumChannels()}
+	if s.settings.Sample == nil {
+		return volume.Matrix{}
 	}
 
 	active := s.activeLoop()
+	length := s.settings.Sample.Length()
+	if active == nil && (pos.Pos < 0 || pos.Pos >= length) {
+		return volume.Matrix{Channels: s.GetNumChannels()}
+	}
+
 	mode := s.settings.Resampler.Mode()
 	if _, ok := active.(*loop.PingPong); ok && (s.settings.CubicInterpolation || mode >= sampling.SINC8LP) {
 		pos.Pos, pos.Frac = pos.InterpolationPosition()
 	}
 
 	read := func(delta int) volume.Matrix {
-		return s.getConvertedSample(loop.Tap(active, pos.Pos, delta, s.settings.Sample.Length()))
+		return s.getConvertedSample(loop.Tap(active, pos.Pos, delta, length), length)
 	}
 
 	if pos.UseNearest() && s.paula == nil {
-		return read(int(pos.Phase() >> 31)).Apply(s.unkeyed.mixVol)
+		frame := read(int(pos.Phase() >> 31))
+		if frame.Channels == 0 {
+			return volume.Matrix{Channels: s.GetNumChannels()}
+		}
+
+		return frame.Apply(s.unkeyed.mixVol)
 	}
 
 	if s.paula != nil {
-		value := s.paula.Sample(*s.settings.Paula, pos, s.SampleEnd(), read) * s.unkeyed.mixVol
+		end := length
+		if active != nil {
+			end = 0
+		}
+
+		value := s.paula.Sample(*s.settings.Paula, pos, end, read) * s.unkeyed.mixVol
 		result := volume.Matrix{Channels: s.GetNumChannels()}
 		for channel := range result.Channels {
 			result.Set(channel, value)
@@ -332,10 +334,6 @@ func catmullRom(prev, start, end, next volume.Volume, frac float32) volume.Volum
 	return start + .5*phase*(end-prev+phase*(curve+phase*slope))
 }
 
-func (s Sampler[TPeriod, TMixingVolume, TVolume]) canLoop() bool {
-	return s.activeLoop() != nil
-}
-
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) activeLoop() loop.Loop {
 	if !s.keyed.loopsEnabled {
 		return nil
@@ -352,8 +350,8 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) activeLoop() loop.Loop {
 	return nil
 }
 
-func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos int) volume.Matrix {
-	if pos < 0 || pos >= s.settings.Sample.Length() {
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos, length int) volume.Matrix {
+	if pos < 0 || pos >= length {
 		return volume.Matrix{}
 	}
 

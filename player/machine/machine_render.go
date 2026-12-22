@@ -3,10 +3,8 @@ package machine
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
-	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing"
@@ -157,90 +155,6 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	return &result, nil
 }
 
-type globalRamp struct {
-	started              bool
-	current, destination int
-	remaining, amount    int
-	levels               []volume.Volume
-}
-
-func (r *globalRamp) prepare(rate, frames int, global, master volume.Volume, legacy bool) []volume.Volume {
-	const unity = 256 << 12
-	target := int(global * unity)
-	if !r.started {
-		r.started, r.current, r.destination = true, target, target
-	}
-
-	if target != r.destination {
-		r.amount = mixing.RampSamples(rate, target > r.destination)
-		r.destination, r.remaining = target, r.amount
-	}
-
-	if r.remaining == 0 {
-		return nil
-	}
-
-	delta := target - r.current
-	if legacy {
-		limit := max(50, 10000/(r.amount+1))
-		minimum := max(delta, -delta)/(limit+1) + 1
-		if minimum > r.remaining {
-			r.remaining += ((minimum - r.remaining + r.amount - 1) / r.amount) * r.amount
-		}
-	}
-
-	step := delta / r.remaining
-	count := min(frames, r.remaining)
-	r.levels = slices.Grow(r.levels[:0], count)[:count]
-	for index := range r.levels {
-		r.current += step
-		r.levels[index] = volume.Volume(r.current) / unity * master
-	}
-
-	r.remaining -= count
-	if r.remaining == 0 {
-		r.current = target
-	}
-
-	return r.levels
-}
-
-func applyPremixRamp(block *output.PremixData, prefix []volume.Volume) {
-	gain := block.MixerVolume
-	if gain == 0 {
-		block.MixerVolume = 1
-	}
-
-	for _, group := range block.Data {
-		for _, stem := range group {
-			count := min(len(stem.Data), max(0, len(prefix)-stem.Pos))
-			for index := range count {
-				stem.Data[index] = stem.Data[index].Apply(prefix[stem.Pos+index] / block.MixerVolume)
-			}
-
-			if gain == 0 {
-				for index := count; index < len(stem.Data); index++ {
-					stem.Data[index].StaticMatrix = volume.StaticMatrix{}
-				}
-			}
-		}
-	}
-}
-
-type renderBuffers struct {
-	global     globalRamp
-	swapOffset mixing.SampleOffsets
-	swapStem   mixing.MixBuffer
-	workerRate int
-	lastGain   volume.Volume
-	row        render.RowRender
-	result     output.PremixData
-	center     mixing.PanBuffer
-	unity      volume.Matrix
-	slots      []mixer.Buffer
-	data       mixing.ChannelData
-}
-
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) transferOffset(slot int, last mixing.StereoFrame) {
 	if last == (mixing.StereoFrame{}) {
 		return
@@ -252,106 +166,6 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) tran
 	}
 
 	offset.Add(0, last)
-}
-
-func (buf *renderBuffers) mixSwapOffset(frame renderFrame, stems mixing.ChannelData) mixing.ChannelData {
-	var stem mixing.MixBuffer
-	if frame.buffers != nil {
-		stem = buf.swapStem
-	}
-
-	stem.Reset(frame.details.Samples)
-	if frame.buffers != nil {
-		buf.swapStem = stem
-	}
-
-	buf.swapOffset.MixStem(stem)
-
-	return append(stems, mixing.Data{
-		Data:       stem,
-		PanMatrix:  frame.centerAheadPan,
-		Volume:     1,
-		SamplesLen: len(stem),
-	})
-}
-
-func (buf *renderBuffers) prepare(slots int) {
-	if len(buf.slots) < slots {
-		buf.slots = slices.Grow(buf.slots, slots-len(buf.slots))[:slots]
-		buf.data = make(mixing.ChannelData, slots)
-	}
-}
-
-type renderFrame struct {
-	draining       bool
-	sampleGain     volume.Volume
-	buffers        *renderBuffers
-	renderRow      render.RowRender
-	premix         output.PremixData
-	details        mixer.Details
-	centerAheadPan panning.PanMixer
-	stereo         *mixing.StereoMixer
-	workers        *mixing.VoiceWorkers
-}
-
-type soundBlasterMix struct {
-	filter.SoundBlasterLPF
-	buffer mixing.MixBuffer
-	unity  volume.Matrix
-}
-
-func (mix *soundBlasterMix) stereo(frames []mixing.StereoFrame) {
-	for idx, pair := range frames {
-		frames[idx][0] = mix.ProcessChannel(0, pair[0])
-		frames[idx][1] = mix.ProcessChannel(1, pair[1])
-	}
-}
-
-func (mix *soundBlasterMix) premix(frame renderFrame, stems mixing.ChannelData) mixing.ChannelData {
-	var buffer mixing.MixBuffer
-	if frame.buffers != nil {
-		buffer = mix.buffer
-	}
-
-	buffer.Flatten(frame.details.Samples, []mixing.ChannelData{stems})
-	if frame.buffers != nil {
-		mix.buffer = buffer
-	}
-
-	channels := frame.details.Mix.Channels
-	for idx := range buffer {
-		sample := &buffer[idx]
-		sample.Channels = channels
-		for side := range channels {
-			sample.StaticMatrix[side] = mix.ProcessChannel(side, sample.StaticMatrix[side])
-		}
-	}
-
-	if mix.unity.Channels != channels {
-		mix.unity.Channels = channels
-		for side := range channels {
-			mix.unity.StaticMatrix[side] = 1
-		}
-	}
-
-	return append(stems[:0], mixing.Data{
-		Data:       buffer,
-		PanMatrix:  mix.unity,
-		Volume:     1,
-		SamplesLen: len(buffer),
-	})
-}
-
-func (frame *renderFrame) silentData() mixing.Data {
-	details := frame.details
-	var samples mixing.MixBuffer
-	if details.Buffer != nil {
-		samples = details.PrepareData().Data
-	} else {
-		samples = details.Mix.NewMixBuffer(details.Samples)
-	}
-
-	return mixing.Data{Data: samples, PanMatrix: frame.centerAheadPan, SamplesLen: details.Samples}
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareRenderFrame(s *sampler.Sampler, tailFrames int) (renderFrame, error) {
@@ -441,28 +255,6 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 	return frame, nil
 }
 
-func (frame *renderFrame) centerPan(profile panning.MixProfile) panning.PanMixer {
-	if profile.Tracker() && frame.details.Panmixer.NumChannels() <= 2 {
-		unity := volume.Matrix{
-			Channels:     frame.details.Panmixer.NumChannels(),
-			StaticMatrix: volume.StaticMatrix{1, 1},
-		}
-
-		if frame.buffers != nil {
-			frame.buffers.unity = unity
-			return &frame.buffers.unity
-		}
-
-		return unity
-	}
-
-	if frame.buffers != nil {
-		return frame.buffers.center.Set(frame.details.Panmixer, panning.CenterAhead, 1)
-	}
-
-	return frame.details.Panmixer.GetMixingMatrix(panning.CenterAhead, 1)
-}
-
 func countVoice(counts *mixing.VoiceCounts, current voice.Voice, past, virtual bool) {
 	if past {
 		counts.PastNotes++
@@ -479,64 +271,6 @@ func countVoice(counts *mixing.VoiceCounts, current voice.Voice, past, virtual b
 	} else {
 		counts.Physical++
 	}
-}
-
-func (frame *renderFrame) workerJobs() []mixing.VoiceJob {
-	if frame.workers == nil || frame.draining {
-		return nil
-	}
-
-	if frame.stereo != nil {
-		if frame.stereo.DisableBlockVoices || frame.stereo.Route != nil {
-			return nil
-		}
-	} else if frame.details.Mix.DisableBlockVoices {
-		return nil
-	}
-
-	return frame.workers.Jobs(frame.details.Samples)
-}
-
-type voiceBatch[TPeriod Period] struct {
-	jobs   []mixing.VoiceJob
-	stems  mixing.ChannelData
-	queued int
-}
-
-func (batch *voiceBatch[TPeriod]) flush(frame *renderFrame) error {
-	if batch.queued == 0 {
-		return nil
-	}
-
-	frame.workers.Render(batch.queued, frame.stereo, frame.details.Mix, frame.centerAheadPan)
-	jobs := batch.jobs[:batch.queued]
-	var err error
-	for index := range jobs {
-		job := &jobs[index]
-		source := job.Source.(voice.RenderSampler[TPeriod])
-		if batch.stems != nil {
-			if ramp := mixing.VoiceRamp(source); ramp != nil {
-				ramp.ApplyStem(&batch.stems[job.Slot], frame.centerAheadPan)
-				if frame.buffers != nil {
-					frame.buffers.slots[job.Slot].Data = batch.stems[job.Slot]
-				}
-			}
-		}
-
-		err = source.SetPos(job.Pos)
-		source.Tick()
-		if err != nil {
-			for later := index + 1; later < len(jobs); later++ {
-				jobs[later].RestoreInsert()
-			}
-
-			break
-		}
-	}
-
-	clear(jobs)
-	batch.queued = 0
-	return err
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) queueVoice(batch *voiceBatch[TPeriod], frame *renderFrame, slot int, mixData []mixing.Data, send *mixing.StereoMixer) (bool, error) {

@@ -29,14 +29,6 @@ type (
 	Panning = settings.Panning
 )
 
-type VolumeFMA[TVolume Volume] interface {
-	FMA(multiplier, add float32) TVolume
-}
-
-type PanningFMA[TPanning Panning] interface {
-	FMA(multiplier, add float32) TPanning
-}
-
 type MachineInfo interface {
 	GetNumOrders() int
 	CanOrderLoop() bool

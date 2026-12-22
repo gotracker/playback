@@ -60,6 +60,7 @@ type itVoice[TPeriod Period] struct {
 	pitchPan           component.PitchPanModulator[itPanning.Panning]
 	volEnv             component.ScaledEnvelope[itVolume.Volume]
 	pitchEnv           component.ScaledEnvelope[int8]
+	shiftPitch         pitchEnvelope[TPeriod]
 	panEnv             component.PanEnvelope[itPanning.Panning]
 	filterEnv          component.ScaledEnvelope[int8]
 	carry              envelopePositions
@@ -97,6 +98,7 @@ var (
 
 func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) voice.RenderVoice[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
 	v := &itVoice[TPeriod]{
+		shiftPitch:              pitchEnvelopeFor[TPeriod](),
 		cubicInterpolation:      config.CubicInterpolation,
 		integerMixer:            config.IntegerMixer,
 		originalMix:             config.OriginalMix,
@@ -533,6 +535,7 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		pan:                     v.pan.Clone(),
 		pitchPan:                v.pitchPan.Clone(),
 		pitchEnv:                v.pitchEnv.Clone(nil),
+		shiftPitch:              v.shiftPitch,
 		panEnv:                  v.panEnv.Clone(nil),
 		filterEnv:               v.filterEnv.Clone(nil),
 		vol0Opt:                 v.vol0Opt.Clone(),

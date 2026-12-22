@@ -1,11 +1,7 @@
 package voice
 
 import (
-	"math"
-
-	itPeriod "github.com/gotracker/playback/format/it/period"
-	itSystem "github.com/gotracker/playback/format/it/system"
-	"github.com/gotracker/playback/note"
+	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/period"
 )
 
@@ -45,40 +41,12 @@ func (v *itVoice[TPeriod]) applyPitchEnvelope(base TPeriod) (TPeriod, float64) {
 		return base, 1
 	}
 
-	switch pitch := any(base).(type) {
-	case period.Linear:
-		shifted := pitch.Add(period.Delta(modifier * 4))
-		correction := 1.0
-		if !pitch.IsInvalid() && v.inst != nil && v.inst.SampleRate > 0 {
-			const steps = itSystem.SlideFinesPerNote
-			if pitch.Finetune%steps == 0 && pitch.Finetune/steps < 120 {
-				key := note.Normal(pitch.Finetune / steps)
-				hz := itPeriod.HertzConverter{}.GetPeriodAtRate(key, v.inst.SampleRate)
-				target := envelopeFrequency(hz, modifier)
-				correction = float64(target) / itPeriod.LinearConverter.GetSamplerAdd(shifted, v.inst.SampleRate, 1)
-			} else if below := int(pitch.Finetune) + modifier*4 - int(shifted.Finetune); below < 0 {
-				correction = math.Exp2(float64(below) / itSystem.SlideFinesPerOctave)
-			}
-		}
-
-		return any(shifted).(TPeriod), correction
-	case period.Hertz:
-		return any(envelopeFrequency(pitch, modifier)).(TPeriod), 1
-	case period.Amiga:
-		if pitch != 0 {
-			ratio := int64(math.Round(65536 * math.Exp2(-float64(modifier)/192)))
-			pitch = period.Amiga(min(max(int64(pitch)*ratio>>16, 1), math.MaxUint16))
-		}
-
-		return any(pitch).(TPeriod), 1
+	var rate frequency.Frequency
+	if v.inst != nil {
+		rate = v.inst.SampleRate
 	}
 
-	return base, 1
-}
-
-func envelopeFrequency(pitch period.Hertz, modifier int) period.Hertz {
-	ratio := int64(math.Round(65536 * math.Exp2(float64(modifier)/192)))
-	return period.Hertz(min(int64(pitch)*ratio>>16, math.MaxInt32))
+	return v.shiftPitch(base, modifier, rate)
 }
 
 func (v *itVoice[TPeriod]) SetPitchEnvelopePosition(pos int) error {

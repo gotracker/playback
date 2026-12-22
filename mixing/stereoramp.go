@@ -50,6 +50,7 @@ func VoiceRamp(source any) *StereoRamp {
 
 func (r *StereoRamp) ApplyStem(data *Data, unity panning.PanMixer) {
 	data.PanMatrix = unity
+	data.residuals = data.residuals[:0]
 	for frame := range data.Data {
 		gain := r.at(frame)
 		sample := &data.Data[frame]

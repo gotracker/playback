@@ -232,6 +232,12 @@ func TestStreamInterpolationUnderrun(t *testing.T) {
 		t.Fatal("stream must use indexed scalar reads")
 	}
 
+	nearest := sampling.Pos{Pos: 3, Frac: .5, NearestAtUnity: true}.WithIncrement(sampling.NewIncrement(1))
+	if got := voice.GetSample(nearest); got != (volume.Matrix{Channels: 2}) {
+		t.Fatalf("nearest underrun: %v",
+			got)
+	}
+
 	for _, cubic := range []bool{false, true} {
 		voice.settings.CubicInterpolation = cubic
 		index := 3
@@ -250,7 +256,7 @@ func TestStreamInterpolationUnderrun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := voice.GetSample(sampling.Pos{Pos: 7, Frac: .5}); got.Get(0) <= 0 || got.Get(1) >= 0 || stream.Underruns() != 2 || voice.Underruns() != 2 {
+	if got := voice.GetSample(sampling.Pos{Pos: 7, Frac: 0.5}); got.Get(0) <= 0 || got.Get(1) >= 0 || stream.Underruns() != 3 || voice.Underruns() != 3 {
 		t.Fatalf("recovery across loop: %v (%d misses)",
 			got,
 			stream.Underruns())
