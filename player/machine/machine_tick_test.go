@@ -98,6 +98,61 @@ func (s seqSongData) GetRowRenderStringer(song.Row, int, bool) song.RowStringer 
 	return stubRowStringer{s: "row"}
 }
 
+type snapshotSong struct {
+	seqSongData
+	calls int
+	text  song.RowStringer
+}
+
+func (data *snapshotSong) GetRowRenderStringer(song.Row, int, bool) song.RowStringer {
+	data.calls++
+	return data.text
+}
+
+type rowTrace struct {
+	changeRecorder
+	text string
+}
+
+func (recorder *rowTrace) Trace(text string) { recorder.text = text }
+
+func TestRowSnapshotPolicy(t *testing.T) {
+	data := &snapshotSong{seqSongData: seqSongData{pat: song.Pattern{song.Row(0)}}, text: stubRowStringer{s: "row"}}
+	player := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{songData: data}
+	if err := player.onRowStart(); err != nil || data.calls != 1 || player.rowStringer != data.text {
+		t.Fatalf("default snapshot: calls %d, text %v, error %v",
+			data.calls,
+			player.rowStringer,
+			err)
+	}
+
+	player.us.SkipRowText = true
+	if err := player.onRowStart(); err != nil || data.calls != 1 || player.rowStringer != nil {
+		t.Fatalf("unused snapshot: calls %d, text %v, error %v",
+			data.calls,
+			player.rowStringer,
+			err)
+	}
+
+	var recorder rowTrace
+	player.us.Tracer = &recorder
+	if err := player.onRowStart(); err != nil || data.calls != 2 || recorder.text != "row" {
+		t.Fatalf("traced snapshot: calls %d, trace %q, error %v",
+			data.calls,
+			recorder.text,
+			err)
+	}
+
+	data.text = nil
+	recorder.text = ""
+	if err := player.onRowStart(); err != nil || data.calls != 3 || recorder.text != "" || player.rowStringer != nil {
+		t.Fatalf("nil snapshot: calls %d, trace %q, error %v",
+			data.calls,
+			recorder.text,
+			err)
+	}
+}
+
 type stopSongData struct {
 	stubSongData
 }

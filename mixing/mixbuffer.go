@@ -76,12 +76,7 @@ func (m *MixBuffer) ToIntStream(outputChannels int, samples int, bitsPerSample i
 }
 
 func (m MixBuffer) WriteInts(dst [][]int32, bitsPerSample int, gain volume.Volume) {
-	for idx, frame := range m {
-		mixed := frame.Apply(gain).ToChannels(len(dst))
-		for channel := range dst {
-			dst[channel][idx] = mixed.Get(channel).ToIntSample(bitsPerSample)
-		}
-	}
+	IntOutput{BitsPerSample: bitsPerSample, Gain: gain}.MixTo(dst, m)
 }
 
 // ToRenderDataWithBufs converts a mixbuffer into a byte stream intended to be

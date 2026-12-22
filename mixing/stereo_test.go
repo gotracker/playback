@@ -167,6 +167,70 @@ func TestVoiceWorkersIncludeCaller(t *testing.T) {
 	}
 }
 
+type countedRampStream struct {
+	testStream
+	ramp  StereoRamp
+	calls int
+}
+
+func (stream *countedRampStream) StereoGainRamp() *StereoRamp {
+	stream.calls++
+	return &stream.ramp
+}
+
+func TestVoiceWorkersResolveRampOnce(t *testing.T) {
+	const voices, frames = 8, 512
+	pool, err := NewVoiceWorkers(4, voices, frames)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer pool.Close()
+	var stats Telemetry
+	bus := StereoMixer{Telemetry: &stats}
+	bus.Begin(frames, 1)
+	bus.SetMixProfile(panning.Compatible)
+	bus.BeginIntegerMix()
+	jobs := pool.Jobs(frames)
+	var sources [voices]countedRampStream
+	for slot := range sources {
+		source := &sources[slot]
+		source.value = volume.Matrix{
+			Channels:     2,
+			StaticMatrix: volume.StaticMatrix{0.125, -0.125},
+		}
+
+		source.ramp.target = StereoFrame{0.5, 0.5}
+		jobs[slot] = VoiceJob{
+			Slot:   slot,
+			Source: source,
+			Filter: source,
+			Step:   1,
+			Pan:    panning.CenterAhead,
+		}
+	}
+
+	pool.Render(voices, &bus, nil, nil)
+	bus.FinishIntegerMix(&SampleOffsets{})
+	if stats.WorkerVoices == 0 || stats.BackgroundVoices == 0 {
+		t.Fatal("no background voices rendered")
+	}
+
+	for slot, source := range sources {
+		if source.calls != 1 || jobs[slot].Pos.Pos != frames {
+			t.Fatalf("voice %d: %d ramp lookups, position %v",
+				slot,
+				source.calls,
+				jobs[slot].Pos)
+		}
+	}
+
+	if last := bus.Frames[frames-1]; last != (StereoFrame{0.5, -0.5}) {
+		t.Fatalf("unexpected mixed sample: %v",
+			last)
+	}
+}
+
 func TestAdaptiveVoiceWorkers(t *testing.T) {
 	pool, err := NewVoiceWorkers(4, 11, 960)
 	if err != nil {

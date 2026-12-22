@@ -1,8 +1,6 @@
 package mixing
 
 import (
-	"slices"
-
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 )
@@ -14,25 +12,13 @@ type PCMOutput struct {
 }
 
 func (out PCMOutput) MixTo(dst []byte, src MixBuffer) []byte {
-	return appendPCM(dst, len(src), out.Channels, out.Formatter, func(index int) volume.Matrix {
-		return src[index].Apply(out.Gain).ToChannels(out.Channels)
-	})
-}
-
-func appendPCM(dst []byte, frames, channels int, formatter sampling.Formatter, frameAt func(int) volume.Matrix) []byte {
-	stride := formatter.Size()
-	offset := len(dst)
-	size := frames * channels * stride
-	dst = slices.Grow(dst, size)[:offset+size]
-	for index := range frames {
-		mixed := frameAt(index)
-		for channel := range channels {
-			_ = formatter.WriteAt(dst, int64(offset), mixed.Get(channel))
-			offset += stride
-		}
+	writer := newPCMWriter(dst, len(src)*out.Channels, out.Formatter)
+	for _, frame := range src {
+		mixed := frame.Apply(out.Gain).ToChannels(out.Channels)
+		writer.write(mixed.StaticMatrix[:out.Channels])
 	}
 
-	return dst
+	return writer.data
 }
 
 func (out PCMOutput) writeBuffers(buffers [][]byte, src MixBuffer) {

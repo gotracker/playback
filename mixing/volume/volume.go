@@ -23,12 +23,6 @@ var (
 	VolumeUseInstVol = Volume(math.Inf(-1))
 )
 
-// Int24 is an approximation of a 24-bit integer
-type Int24 struct {
-	Hi int8
-	Lo uint16
-}
-
 func signed16(value float64) int32 {
 	return min(int32(math.Floor(value*32768+0.5)), math.MaxInt16)
 }
@@ -68,17 +62,19 @@ func (v Volume) ToIntSample(bitsPerSample int) int32 {
 
 // ToUintSample returns a volume as a uint32 value ranged to the bits per sample provided
 func (v Volume) ToUintSample(bitsPerSample int) uint32 {
-	val := v.WithOverflowProtection()
 	switch bitsPerSample {
-	case 8:
-		return uint32(val*float64(math.MaxInt8)) ^ 0x80
-	case 16:
-		return uint32(val*float64(math.MaxInt16)) ^ 0x8000
+	case 8, 16, 32:
+		value := v.WithOverflowProtection()
+		if value <= -1 {
+			return 0
+		}
+
+		midpoint := int64(1) << (bitsPerSample - 1)
+		return uint32(midpoint + int64(value*float64(midpoint-1)))
 	case 24:
-		return uint32(val*8388608.0) ^ 0x800000
-	case 32:
-		return uint32(val*float64(math.MaxInt32)) ^ 0x80000000
+		return uint32(v.ToIntSample(24) + 0x800000)
 	}
+
 	return 0
 }
 

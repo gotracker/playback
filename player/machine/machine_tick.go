@@ -102,9 +102,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onRo
 		return err
 	}
 
-	m.rowStringer = m.songData.GetRowRenderStringer(rowData, len(m.channels), m.us.LongChannelOutput)
+	m.rowStringer = nil
+	if !m.us.SkipRowText || m.us.Tracer != nil {
+		m.rowStringer = m.songData.GetRowRenderStringer(rowData, len(m.channels), m.us.LongChannelOutput)
+	}
 
-	if m.us.Tracer != nil {
+	if m.us.Tracer != nil && m.rowStringer != nil {
 		trace(m, m.rowStringer.String())
 	}
 

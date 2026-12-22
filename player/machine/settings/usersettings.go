@@ -35,6 +35,7 @@ type UserSettings struct {
 		Row   optional.Value[index.Row]   // default: based on song
 	}
 	LongChannelOutput    bool
+	SkipRowText          bool
 	IgnoreUnknownEffect  bool
 	EnableNewNoteActions bool
 	CubicInterpolation   bool
@@ -91,6 +92,7 @@ func (s *UserSettings) Reset() {
 	s.PlayUntil.Order.Reset()
 	s.PlayUntil.Row.Reset()
 	s.LongChannelOutput = true
+	s.SkipRowText = false
 	s.IgnoreUnknownEffect = false
 	s.EnableNewNoteActions = true
 	s.CubicInterpolation = false

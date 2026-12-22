@@ -78,6 +78,7 @@ func TestUserSettingsReset(t *testing.T) {
 	s.PlayUntil.Order.Set(index.Order(9))
 	s.PlayUntil.Row.Set(index.Row(10))
 	s.LongChannelOutput = false
+	s.SkipRowText = true
 	s.IgnoreUnknownEffect = true
 	s.EnableNewNoteActions = false
 	s.CubicInterpolation = true
@@ -119,8 +120,8 @@ func TestUserSettingsReset(t *testing.T) {
 		t.Fatal("expected PlayUntil.Row cleared")
 	}
 
-	if !s.LongChannelOutput {
-		t.Fatal("expected LongChannelOutput default true")
+	if !s.LongChannelOutput || s.SkipRowText {
+		t.Fatal("expected long row output enabled by default")
 	}
 
 	if s.IgnoreUnknownEffect {

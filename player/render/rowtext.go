@@ -21,24 +21,32 @@ func FormatRowText[TChannelData song.ChannelDataIntf](vm RowViewModel[TChannelDa
 }
 
 func (rt RowText[TChannelData]) String() string {
-	vm := rt.ViewModel
-	maxChannels := vm.MaxChannels
-	if maxChannels <= 0 {
-		maxChannels = len(vm.Channels)
+	cells := rt.ViewModel.Channels
+	if limit := rt.ViewModel.MaxChannels; limit > 0 && limit < len(cells) {
+		cells = cells[:limit]
 	}
 
-	items := make([]string, 0, len(vm.Channels))
-	for index, cell := range vm.Channels {
-		if index >= maxChannels {
-			break
-		}
+	if len(cells) == 0 {
+		return "||"
+	}
 
+	var row strings.Builder
+	for index, cell := range cells {
+		var text string
 		if rt.longFormat {
-			items = append(items, cell.String())
+			text = cell.String()
 		} else {
-			items = append(items, cell.ShortString())
+			text = cell.ShortString()
 		}
+
+		if index == 0 {
+			row.Grow(1 + len(cells)*(len(text)+1))
+		}
+
+		row.WriteByte('|')
+		row.WriteString(text)
 	}
 
-	return "|" + strings.Join(items, "|") + "|"
+	row.WriteByte('|')
+	return row.String()
 }

@@ -33,13 +33,15 @@ func (worker *voiceWorker) render(jobs []VoiceJob) {
 		worker.stereo.Frames = worker.frames[index*size : end : end]
 		clear(worker.stereo.Frames)
 		job.integer = nil
-		if worker.integer != nil && VoiceRamp(job.Source) != nil {
+		ramp := VoiceRamp(job.Source)
+		if worker.integer != nil && ramp != nil {
 			job.integer = worker.integer[index*size : end : end]
 			clear(job.integer)
 		}
 
 		worker.stereo.integer = job.integer
-		job.Pos = worker.stereo.MixVoiceFixed(job.Slot, job.Pan, job.Source, job.Filter, job.Pos, job.increment())
+		matrix := worker.stereo.matrix(job.Slot, job.Pan)
+		job.Pos = worker.stereo.mixVoice(matrix, job.Source, job.Filter, job.Pos, job.increment(), ramp)
 	}
 
 	worker.center = nil

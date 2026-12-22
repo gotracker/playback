@@ -51,6 +51,48 @@ func TestMixBufferFlushWaitsForLastSample(t *testing.T) {
 	})
 }
 
+func TestIntegerOutputBounds(t *testing.T) {
+	frames := []StereoFrame{{0.5, -0.25}, {1, -1}}
+	src := MixBuffer{
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{1, -0.5}},
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{2, -2}},
+	}
+
+	var direct MixTarget[[]StereoFrame, [][]int32] = StereoIntOutput{BitsPerSample: 16}
+	var premix MixTarget[MixBuffer, [][]int32] = IntOutput{BitsPerSample: 16, Gain: 0.5}
+	for _, write := range []func([][]int32){
+		func(dst [][]int32) { direct.MixTo(dst, frames) },
+		func(dst [][]int32) { premix.MixTo(dst, src) },
+		func(dst [][]int32) { src.WriteInts(dst, 16, 0.5) },
+	} {
+		write(nil)
+		dst := [][]int32{{42, 42}, nil}
+		write(dst)
+		if dst[0][0] != 42 {
+			t.Fatal("wrote a partial frame with an empty right lane")
+		}
+
+		dst[1] = []int32{42}
+		write(dst)
+		if dst[0][0] != 16384 || dst[1][0] != -8192 || dst[0][1] != 42 {
+			t.Fatalf("uneven lanes: %v",
+				dst)
+		}
+
+		quad := [][]int32{{42}, {42, 42}, {42}, {42}}
+		write(quad)
+		if quad[0][0] != 16384 || quad[1][0] != -8192 || quad[1][1] != 42 || quad[2][0] != 16384 || quad[3][0] != -8192 {
+			t.Fatalf("quad lanes: %v",
+				quad)
+		}
+	}
+
+	if got := src.ToIntStream(2, 1, 16, 0.5); len(got[0]) != 1 || got[0][0] != 16384 || got[1][0] != -8192 {
+		t.Fatalf("short integer stream: %v",
+			got)
+	}
+}
+
 func TestFragmentedPCMOutput(t *testing.T) {
 	src := MixBuffer{
 		{Channels: 2, StaticMatrix: volume.StaticMatrix{-0.754, 0.128}},

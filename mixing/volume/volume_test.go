@@ -92,23 +92,39 @@ func TestSignedSampleLimits(t *testing.T) {
 }
 
 func TestToUintSampleConversions(t *testing.T) {
-	if got := Volume(0).ToUintSample(8); got != 0x80 {
-		t.Fatalf("uint8 sample = %d, want 128", got)
-	}
-	if got := Volume(1).ToUintSample(8); got != 0xFF {
-		t.Fatalf("uint8 sample at max = %d, want 255", got)
+	inputs := [...]Volume{-2, -1, -0.5, 0, 0.5, 1, 2}
+	for _, test := range []struct {
+		bits int
+		want [len(inputs)]uint32
+	}{
+		{8, [7]uint32{0, 0, 0x41, 0x80, 0xbf, 0xff, 0xff}},
+		{16, [7]uint32{0, 0, 0x4001, 0x8000, 0xbfff, 0xffff, 0xffff}},
+		{24, [7]uint32{0, 0, 0x400000, 0x800000, 0xc00000, 0xffffff, 0xffffff}},
+		{32, [7]uint32{0, 0, 0x40000001, 0x80000000, 0xbfffffff, 0xffffffff, 0xffffffff}},
+	} {
+		for index, input := range inputs {
+			if got := input.ToUintSample(test.bits); got != test.want[index] {
+				t.Fatalf("unsigned %d-bit sample for %g: got %#x, want %#x",
+					test.bits,
+					input,
+					got,
+					test.want[index])
+			}
+		}
 	}
 }
 
 func TestApplyHelpers(t *testing.T) {
 	v := Volume(0.5)
 	if got := v.ApplySingle(0.8); got != Volume(0.4) {
-		t.Fatalf("ApplySingle = %v, want 0.4", got)
+		t.Fatalf("ApplySingle = %v, want 0.4",
+			got)
 	}
 
 	in := []Volume{1, -1}
 	out := v.ApplyMultiple(in)
 	if len(out) != 2 || out[0] != 0.5 || out[1] != -0.5 {
-		t.Fatalf("ApplyMultiple = %#v, want [0.5 -0.5]", out)
+		t.Fatalf("ApplyMultiple = %#v, want [0.5 -0.5]",
+			out)
 	}
 }

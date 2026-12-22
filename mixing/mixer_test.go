@@ -152,6 +152,42 @@ func TestReusableFlatten(t *testing.T) {
 	}
 }
 
+func BenchmarkPCMOutput(bench *testing.B) {
+	const frames = 960
+	pairs := make([]StereoFrame, frames)
+	matrices := make(MixBuffer, frames)
+	for index := range pairs {
+		value := volume.Volume(index%257-128) / 128
+		pairs[index] = StereoFrame{value, -value}
+		matrices[index] = pairs[index].ToChannels(2)
+	}
+
+	pcm16 := sampling.GetFormatter(sampling.Format16BitLESigned)
+	bench.Run("Premix16", func(bench *testing.B) {
+		out := PCMOutput{Channels: 2, Gain: 0.75, Formatter: pcm16}
+		dst := make([]byte, 0, frames*4)
+		bench.ReportAllocs()
+		for bench.Loop() {
+			dst = out.MixTo(dst[:0], matrices)
+		}
+	})
+	for _, test := range []struct {
+		name string
+		out  StereoPCMOutput
+	}{
+		{"StereoFloat32", StereoPCMOutput{Channels: 2, Formatter: sampling.GetFormatter(sampling.Format32BitLEFloat)}},
+		{"Quad16", StereoPCMOutput{Channels: 4, Formatter: pcm16}},
+	} {
+		bench.Run(test.name, func(bench *testing.B) {
+			dst := make([]byte, 0, frames*test.out.Channels*test.out.Formatter.Size())
+			bench.ReportAllocs()
+			for bench.Loop() {
+				dst = test.out.MixTo(dst[:0], pairs)
+			}
+		})
+	}
+}
+
 func TestMixerFlattenToInts(t *testing.T) {
 	pan := &fakePanMixer{matrix: volume.Matrix{StaticMatrix: volume.StaticMatrix{1, 0.5}, Channels: 2}}
 	row := []ChannelData{

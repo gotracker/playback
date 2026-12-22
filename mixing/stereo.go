@@ -138,18 +138,17 @@ func (m *StereoMixer) MixVoiceFixed(slot int, pan panning.Position, src sampling
 			direct := m.Frames
 			m.Frames = graph.scratch
 			clear(m.Frames)
-			next := m.mixVoice(a, src, filter, pos, step)
+			next := m.mixVoice(a, src, filter, pos, step, VoiceRamp(src))
 			m.Frames = direct
 			graph.sendVoice(taps, graph.scratch)
 			return next
 		}
 	}
 
-	return m.mixVoice(a, src, filter, pos, step)
+	return m.mixVoice(a, src, filter, pos, step, VoiceRamp(src))
 }
 
-func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step sampling.Increment) sampling.Pos {
-	ramp := VoiceRamp(src)
+func (m *StereoMixer) mixVoice(a StereoMatrix, src sampling.SampleStream, filter SampleFilter, pos sampling.Pos, step sampling.Increment, ramp *StereoRamp) sampling.Pos {
 	if ramp != nil && len(m.integer) != 0 {
 		last := &m.integer[len(m.integer)-1]
 		before := *last
