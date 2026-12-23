@@ -17,7 +17,12 @@ func (stage *SoundBlasterFilter) Stereo(frames []mixing.StereoFrame) {
 func (stage *SoundBlasterFilter) ProcessBuffer(buffer mixing.MixBuffer, channels int) {
 	for index := range buffer {
 		sample := &buffer[index]
-		sample.Channels = channels
+		if sample.Channels == 0 {
+			sample.Channels = channels
+		} else if sample.Channels != channels {
+			*sample = sample.ToChannels(channels)
+		}
+
 		for side := range channels {
 			sample.StaticMatrix[side] = stage.ProcessChannel(side, sample.StaticMatrix[side])
 		}

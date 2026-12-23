@@ -66,6 +66,44 @@ func TestAudioOutputStageOrder(t *testing.T) {
 	}
 }
 
+func TestPremixChannelLayout(t *testing.T) {
+	input := mixing.StereoFrame{0, 0.5}
+	for _, channels := range []int{1, 2, 4} {
+		for _, filtered := range []bool{false, true} {
+			var stage AudioOutput
+			if filtered {
+				stage.Filter = new(SoundBlasterFilter)
+			} else {
+				stage.DAC = mixing.NewCardDAC(48000, 1, 16, false)
+			}
+
+			stage.SetPlaybackRate(48000)
+			stem := mixing.Data{
+				Data: mixing.MixBuffer{input.ToChannels(2)}, SamplesLen: 1, Volume: 1,
+				PanMatrix: mixing.StereoFrame{1, 1}.ToChannels(2),
+			}
+
+			got := stage.Premix(mixing.ChannelData{stem}, 1, channels, false)[0].Data[0]
+			want := input.ToChannels(channels)
+			if filtered {
+				var lowpass filter.SoundBlasterLPF
+				lowpass.SetPlaybackRate(48000)
+				for lane := range channels {
+					want.Set(lane, lowpass.ProcessChannel(lane, want.Get(lane)))
+				}
+			}
+
+			if got != want {
+				t.Errorf("%d channels, filtered %t: got %v, want %v",
+					channels,
+					filtered,
+					got,
+					want)
+			}
+		}
+	}
+}
+
 func TestRowTextShortAndLong(t *testing.T) {
 	if got := FormatRowText(NewRowViewModel[stubChannelData](0), false).String(); got != "||" {
 		t.Fatalf("empty row: %q",

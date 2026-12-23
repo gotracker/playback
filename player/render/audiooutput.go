@@ -74,8 +74,7 @@ func (output *AudioOutput) Premix(stems mixing.ChannelData, samples, channels in
 
 	if output.DAC != nil {
 		for index, value := range buffer {
-			value.Channels = channels
-			if channels == 1 {
+			if value.Channels == 1 && channels == 1 {
 				value.StaticMatrix[1] = value.StaticMatrix[0]
 			} else {
 				value = value.AsStereo()

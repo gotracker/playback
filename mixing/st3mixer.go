@@ -176,7 +176,7 @@ func (mix *ST3Mixer) Add(source sampling.SampleStream, pos sampling.Pos, hz, lev
 			read.SetPhase(0)
 		}
 
-		sample := source.GetSample(read)
+		sample := source.GetSample(read).AsMono()
 		value := min(32767, max(-32768, int(sample.StaticMatrix[0]*32768))) >> 8
 		value = value * weight >> 8
 		if left {
@@ -201,7 +201,7 @@ func (mix *ST3Mixer) addCardVoice(source sampling.SampleStream, pos sampling.Pos
 			read.SetPhase(0)
 		}
 
-		sample := source.GetSample(read)
+		sample := source.GetSample(read).AsMono()
 		value := min(32767, max(-32768, int(sample.StaticMatrix[0]*32768)))
 		mix.sums[idx][0] += value * leftGain >> 15
 		mix.sums[idx][1] += value * rightGain >> 15

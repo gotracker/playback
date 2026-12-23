@@ -42,6 +42,36 @@ func TestST3PCMMix(t *testing.T) {
 	}
 }
 
+func TestST3StereoSampleFold(t *testing.T) {
+	for _, mix := range []*ST3Mixer{
+		NewST3Mixer(0xa0, true),
+		NewST3CardMixer(0xa0, NewCardDAC(44100, 1, 16, false), true),
+	} {
+		sum := func(channels int, left, right volume.Volume) [2]int {
+			stream := testStream{value: volume.Matrix{Channels: channels, StaticMatrix: volume.StaticMatrix{left, right}}}
+			mix.Begin(48000, 8)
+			mix.Add(&stream, sampling.Pos{}, 8363, 63, 15, true)
+			return mix.sums[0]
+		}
+
+		want := sum(1, 0.25, 0)
+		if want[0] != 0 || want[1] == 0 {
+			t.Fatalf("expected a right-panned mono reference, got %v",
+				want)
+		}
+
+		for _, pair := range []StereoFrame{{0, 0.5}, {0.5, 0}, {0.25, 0.25}} {
+			if got := sum(2, pair[0], pair[1]); got != want {
+				t.Errorf("card=%t sample %v: got %v, want %v",
+					mix.card != nil,
+					pair,
+					got,
+					want)
+			}
+		}
+	}
+}
+
 func TestST3NativeCards(t *testing.T) {
 	for _, bits := range []int{0, 8, 12, 16} {
 		card := NewCardDAC(44100, 1, bits, false)
