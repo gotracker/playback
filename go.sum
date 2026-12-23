@@ -1,7 +1,7 @@
 github.com/gotracker/goaudiofile v1.1.0 h1:F6/Uwi+dUuGoqNEGRvYUqwsz5ypi+iadd49US0BVfWA=
 github.com/gotracker/goaudiofile v1.1.0/go.mod h1:mX/CjpkoClUFrGQ8MU6x2hm4ma/ClQTh83wwHhLC7RY=
-github.com/gotracker/opl2 v1.1.0 h1:GvkpyOlq3jdjxUcgZOoaYNLnw4vxtrodHzCIfh7Q3NA=
-github.com/gotracker/opl2 v1.1.0/go.mod h1:lY9ILQkqJi1qzWf2blZ8WuGLr//7qyv69U9rJSOCvww=
+github.com/gotracker/opl2 v1.1.1 h1:5vCxsULcw8ZiqDs7oOXoVc4cp183i61owu+h9lWaD1M=
+github.com/gotracker/opl2 v1.1.1/go.mod h1:lY9ILQkqJi1qzWf2blZ8WuGLr//7qyv69U9rJSOCvww=
 github.com/heucuva/comparison v1.0.0 h1:xxXNKS9GKHetQavOz35FitlAXWvmvM3U6M5IRIw7kN8=
 github.com/heucuva/comparison v1.0.0/go.mod h1:5l0Va1uxFyy7S4DgdflnayxV2HStFwWI2rzbrlNNNMk=
 github.com/heucuva/optional v0.0.1 h1:tLbVBMQBKzQVfe43bHQFSxjhTzYcRK8frnTBG6FLksM=

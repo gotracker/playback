@@ -99,6 +99,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) play
 	}
 
 	m.virtualOutputs[entry.slot].StartVoice(past, entry.onStop)
+	if m.rack != nil {
+		m.rack.assignment[len(m.actualOutputs)+entry.slot] = c.card
+	}
+
 	entry.playing = c.playing
 	entry.pluginSlot = c.pluginSlot
 	entry.reverb = c.reverb

@@ -29,7 +29,7 @@ func TestIntegerOutputSeparation(t *testing.T) {
 				want++
 			}
 
-			if got := mixerVolume(boundary + delta).ToIntSample(16); got != want {
+			if got := VolumeFromMixUnits(boundary + delta).ToIntSample(16); got != want {
 				t.Fatalf("Q27 sample %d: got %d, want %d",
 					boundary+delta,
 					got,

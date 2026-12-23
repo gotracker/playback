@@ -51,6 +51,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoIn
 
 	tick := m.ticker.current.Tick
 	if cycle := m.tempo + m.extraTicks; cycle > 0 && tick >= cycle && !m.ms.ContinuousDelayTicks {
+		if _, once := i.(interface{ MODOncePerRow() }); once && m.ticker.mode == LoopMOD {
+			return nil
+		}
+
 		tick %= cycle
 	}
 

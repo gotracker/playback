@@ -105,6 +105,52 @@ func TestSampleOffsets(t *testing.T) {
 	}
 }
 
+func TestIntegerMonoDAC(t *testing.T) {
+	var bus StereoMixer
+	bus.Begin(1, 1)
+	bus.SetMixProfile(panning.Compatible)
+	bus.BeginIntegerMix()
+	bus.integer[0] = mixFrame{(1 << 25) - 1, (1 << 25) + 1}
+	bus.FinishIntegerMix(&SampleOffsets{})
+	dac := NewCardDAC(22050, 1, 8, true)
+	dac.SetPlaybackRate(22050)
+	if !bus.ApplyMonoDAC(dac) {
+		t.Fatal("missing mono DAC")
+	}
+
+	bus.UseIntegerOutput()
+	bus.ApplyMaster(0.5 + 1.0/16384)
+	pcm := bus.AppendPCM16LE(nil)
+	if pcm[0] != 1 || pcm[1] != 16 || pcm[0] != pcm[2] || pcm[1] != pcm[3] {
+		t.Fatalf("pre-DAC sums restored stereo: %x",
+			pcm)
+	}
+}
+
+func TestIntegerStereoWidthPrecision(t *testing.T) {
+	var bus StereoMixer
+	bus.Begin(2, 0.5)
+	bus.SetMixProfile(panning.Compatible)
+	bus.BeginIntegerMix()
+	const base = 1 << 25
+	bus.integer[0] = mixFrame{base + 4095, base - 4097}
+	bus.integer[1] = bus.integer[0]
+	bus.FinishIntegerMix(&SampleOffsets{})
+	bus.Frames[1] = StereoFrame{0.5, -0.5}
+	bus.UseIntegerOutput()
+	bus.ApplyMaster(1)
+	if left, right := bus.Frames[0][0].ToIntSample(16), bus.Frames[0][1].ToIntSample(16); left != 8192 || right != 8191 {
+		t.Fatalf("rounded before separation: %d, %d",
+			left,
+			right)
+	}
+
+	if bus.Frames[1] != (StereoFrame{0.25, -0.25}) {
+		t.Fatalf("lost post-mix changes: %v",
+			bus.Frames[1])
+	}
+}
+
 func TestIntegerStemPrecision(t *testing.T) {
 	const input, level = 32767.0 / 32768, 1025.0 / 4096
 	const rounded = 33586176.0 / MixScale

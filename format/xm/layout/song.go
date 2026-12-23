@@ -19,6 +19,11 @@ type Song[TPeriod period.Period] struct {
 
 	InstrumentNoteMap map[uint8]SemitoneSamples
 	ChannelSettings   []ChannelSetting
+	SampleMix         *song.SampleMix
+}
+
+func (s *Song[TPeriod]) GetSampleMix() *song.SampleMix {
+	return s.SampleMix
 }
 
 type SemitoneSamples [96]int // semitone -> instrument index

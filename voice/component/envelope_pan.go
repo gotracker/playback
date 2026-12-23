@@ -25,10 +25,22 @@ func (e *PanEnvelope[TPanning]) Setup(settings EnvelopeSettings[TPanning, TPanni
 	e.baseEnvelope.Setup(settings)
 }
 
+func trackerPan(start, end int, fraction float64) int {
+	fixed := start*256 + int(fraction*float64((end-start)*256))
+	return ((fixed + 512) >> 10) * 4
+}
+
 func (e *PanEnvelope[TPanning]) SetupIT(settings EnvelopeSettings[TPanning, TPanning]) {
 	e.updater = func(start, end TPanning, fraction float64) TPanning {
-		fixed := int(start)*256 + int(fraction*float64((int(end)-int(start))*256))
-		return TPanning(((fixed + 512) >> 10) * 4)
+		return TPanning(trackerPan(int(start), int(end), fraction))
+	}
+
+	e.baseEnvelope.Setup(settings)
+}
+
+func (e *PanEnvelope[TPanning]) SetupFT2(settings EnvelopeSettings[TPanning, TPanning]) {
+	e.updater = func(start, end TPanning, fraction float64) TPanning {
+		return TPanning(min(trackerPan(int(start), int(end), fraction), 255))
 	}
 
 	e.baseEnvelope.Setup(settings)

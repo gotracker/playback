@@ -8,7 +8,9 @@ import (
 	itPanning "github.com/gotracker/playback/format/it/panning"
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/song"
 )
 
@@ -87,6 +89,64 @@ func TestRowSnapshotVisibility(t *testing.T) {
 			short,
 			long,
 			fromText)
+	}
+}
+
+func TestITReplayVersions(t *testing.T) {
+	data := &Song[period.Amiga]{ChannelSettings: make([]ChannelSetting, 1)}
+	data.ChannelSettings[0].Memory.Shared = &channel.SharedMemory{IgnoreHighOffset: true, ExtendedFilterRange: true}
+	inst := new(instrument.Instrument[period.Amiga, itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+	inst.Static.VolumeVariation = 32
+	inst.Static.VoiceFilter.Name = "itresonant"
+	data.Instruments = append(data.Instruments, inst)
+	for _, test := range []struct {
+		version                                    settings.Player
+		high, swing, tempo, volume, macro, filters bool
+	}{
+		{settings.PlayerIT106, false, false, false, false, false, false},
+		{settings.PlayerIT200, true, false, false, false, false, false},
+		{settings.PlayerIT204, true, true, false, false, false, false},
+		{settings.PlayerIT207, true, true, true, false, false, false},
+		{settings.PlayerIT210, true, true, true, true, false, false},
+		{settings.PlayerIT214P3, true, true, true, true, true, false},
+		{settings.PlayerIT214P5, true, true, true, true, true, true},
+	} {
+		player := test.version.App().PrepareSong(data, &settings.UserSettings{}).(*Song[period.Amiga])
+		mem := &player.ChannelSettings[0].Memory
+		has := func(effect channel.Command, value channel.DataEffect) bool {
+			return channel.EffectFactory[period.Amiga](mem, channel.Data[period.Amiga]{What: 8, Effect: effect, EffectParameter: value}) != nil
+		}
+
+		volume := channel.EffectFactory[period.Amiga](mem, channel.Data[period.Amiga]{What: 4, VolPan: 0x42})
+		values := player.Instruments[0].Static
+		if has('S'-'@', 0xa1) != test.high || (values.VolumeVariation != 0) != test.swing || has('T'-'@', 0x12) != test.tempo || !has('T'-'@', 125) || (volume != nil) != test.volume || has('Z'-'@', 32) != test.macro || (values.VoiceFilter.Name != "") != test.filters {
+			t.Fatalf("%s: wrong replay behavior: %+v, volume effect %T",
+				test.version,
+				mem.Shared,
+				volume)
+		}
+	}
+
+	for _, test := range []struct {
+		version                  settings.Player
+		restart, multi, combined bool
+	}{
+		{settings.PlayerOpenMPT120, true, true, true},
+		{settings.PlayerOpenMPT126, false, true, true},
+		{settings.PlayerOpenMPT130, false, false, true},
+		{settings.PlayerOpenMPT132, false, false, false},
+	} {
+		player := test.version.App().PrepareSong(data, &settings.UserSettings{}).(*Song[period.Amiga])
+		shared := player.ChannelSettings[0].Memory.Shared
+		if shared.RestartPortaSample != test.restart || shared.LegacyMultiSample != test.multi || shared.LegacyCombinedPorta != test.combined || !shared.ExtendedFilterRange {
+			t.Fatalf("%s: wrong portamento rules: %+v",
+				test.version,
+				shared)
+		}
+	}
+
+	if !data.ChannelSettings[0].Memory.Shared.IgnoreHighOffset || inst.Static.VolumeVariation != 32 || inst.Static.VoiceFilter.Name == "" || settings.PlayerOpenMPT.App().PrepareSong(data, &settings.UserSettings{}) != data {
+		t.Fatal("player selection changed the original song")
 	}
 }
 

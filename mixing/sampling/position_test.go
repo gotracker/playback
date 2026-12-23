@@ -81,6 +81,27 @@ func TestPingPongTurns(t *testing.T) {
 	}
 }
 
+func TestXMPingPongTurns(t *testing.T) {
+	for _, step := range []float64{1, 1.25, 2.25, 3.75} {
+		pos := Pos{Pos: 9}
+		pos.SetPingPong(2, 10, false)
+		pos.UseXMPingPong()
+		pos.Advance(NewIncrement(step))
+		if !pos.IsReverse() || float64(pos.Pos)+float64(pos.Frac) != 11-step {
+			t.Fatalf("step %g: upper turn %+v",
+				step,
+				pos)
+		}
+
+		pos.Advance(NewIncrement(11 - step - 1.75))
+		if pos.IsReverse() || pos.Pos != 2 || pos.Phase() != 1<<30 {
+			t.Fatalf("step %g: lower turn %+v",
+				step,
+				pos)
+		}
+	}
+}
+
 func TestModPlugPingPongTurns(t *testing.T) {
 	for _, test := range []struct {
 		it   bool

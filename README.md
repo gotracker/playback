@@ -51,6 +51,198 @@ For optional worker threads with deterministic stereo, bus and premix output, se
 
 Set these fields on `player/machine/settings.UserSettings` before calling `machine.NewMachine`:
 
+```go
+user := settings.UserSettings{
+	Player:   settings.PlayerST321,
+	Platform: settings.PlatformA500,
+}
+player, err := machine.NewMachine(songData, user)
+```
+
+`Player` supplies tracker defaults independently of `Platform`. Available
+tracker choices include `PlayerPT2`, `PlayerST321`, `PlayerFT210`,
+`PlayerIT212` and `PlayerIT214`. Hardware choices include `PlatformA500`,
+`PlatformA1200`, `PlatformSBPro1`, `PlatformSBPro2`, `PlatformSB16` and
+the native card targets below.
+The zero values keep the library defaults. To customize individual defaults,
+call `user.ApplyPlayerDefaults()` and `user.ApplyPlatformDefaults()` in that
+order, then set overrides. `NewMachine` applies any unresolved defaults
+to its own copy of the settings.
+
+#### Player construction
+
+`settings.Player.App()` selects a `PlayerApp`. Its defaults and song
+preparation run before the format's typed machine factory. `NewPlayback`
+builds the clock, optional channel routing and voice renderer, gain policy and FM slot factory
+for one machine. The platform supplies the DAC, hardware limits and output
+filter. The format still supplies its period converter, voice and instrument
+filter factories, channel memory and effect rules.
+
+To add a player, embed `defaultApp` in the settings package, implement its
+defaults and override only the preparation or construction methods it needs.
+Register the selection in `Player.App()`. A nil `Renderer` uses the shared
+voice mixer; the tick clock and gain policy work independently of that choice.
+Keep stateful components private to one playback. A renderer that consumes
+the card DAC must leave the shared output DAC unset. `render.AudioOutput`
+processes summed PCM before FM, with the same stage order for direct stereo
+and premix.
+
+#### Cross-format playback
+
+`Player` and `Platform` are independent of the loaded format. For example,
+`PlayerPT2` with `PlatformSB16` on XM uses nearest-neighbor sampling when
+no instrument, song or explicit interpolation setting takes precedence.
+Paula targets retain their own sample conversion. Raw periods are MOD-only.
+
+`PlayerPT2` and `PlayerPT23D` set `Playback.ChannelPan` for all formats.
+Source channels follow a repeating left, right, right, left pattern. Each
+voice keeps its source channel's position, including IT background notes.
+Stereo samples are folded to mono per voice. Song pan, pan envelopes and
+surround do not change the route. Output separation and mono hardware
+still apply. Other players leave `ChannelPan` nil for format-controlled pan.
+
+`PlayerST321` with `PlatformESS` on IT uses the ST3 tick clock at the card's
+rate and immediate volume changes. Non-S3M files retain the shared voice
+mixer, including IT background notes and filters. The dedicated ST3 driver
+requires native S3M channel assignments and a master-volume header.
+
+#### Release-specific playback
+
+Select a player separately from the writer recorded in the file. The
+selectors describe specific replay features, not every difference between
+releases. The unversioned library default still follows song metadata.
+
+- `PlayerPT23D` uses PAL CIA timing. `PlayerFT206` and `PlayerFT209` keep
+	fractional tick samples, with immediate volume changes in the earlier mode.
+- `PlayerST300`, `PlayerST301`, `PlayerST303` and `PlayerST320` select early
+	slide, offset, AdLib and pan rules on a private S3M channel copy.
+- `PlayerIT106`, `PlayerIT200`, `PlayerIT204`, `PlayerIT207` and `PlayerIT210`
+	gate high offsets, swing, tempo slides and volume-column commands.
+	`PlayerIT214P3` enables filter macros and `PlayerIT214P5` also permits
+	instrument filter controls. The original 2.12 and 2.14 presets remain.
+- OpenMPT song features include versioned IT portamento and S3M sample-offset
+	and AdLib behavior for 1.20, 1.26, 1.30 and 1.32.
+
+On A500 and A1200 targets the IT and XM samplers also use per-voice Paula
+conversion. Outside the dedicated ST3 path the Sound Blaster Pro models use
+8-bit stereo at 1 MHz / 46, and the SB16 uses 16-bit stereo at 44100 Hz.
+
+#### Scream Tracker 3
+
+On native S3M songs, `PlayerST321` uses private channel assignments and ST3
+effect handling. Its legacy mixer uses 16.16 sample steps, integer voice
+levels and an 8-bit master-volume table. On Amiga hardware this models a
+hypothetical port: up to 16 PCM assignments feed two Paula outputs at PAL
+period 161. Set `UseHardwareLimits` to play the first four enabled PCM
+assignments directly instead, routed left, right, right, left. Neither
+Amiga mode enables AdLib. Converted MODs retain their own playback path.
+
+On Sound Blaster Pro and SB16, ST3 uses 22,000 or 43,478 Hz for stereo or mono
+pitch calculations and a DSP byte clock of 1,000,000/23 Hz. AdLib is
+mixed separately. `SBProStereo` decodes stereo bytes as pairs on the Pro
+cards. It defaults off on SB16, which plays them sequentially in mono.
+
+#### Card racks and speaker output
+
+`settings.UserSettings.Cards` selects up to eight independent emulated
+devices on a single tracker timeline. The first card supplies tracker timing.
+Each card has its own DAC, renderer, built-in effects, and supported FM state.
+`CardMap` is an optional list of one-based card numbers in tracker channel
+order. Unspecified entries cycle through the rack. For PT2 with four mono
+cards the default cycle is `1, 2, 4, 3` (clockwise). Past notes retain their
+card. `ConfigureCard` can override device defaults on a private settings copy.
+
+```go
+user := settings.UserSettings{
+	Player:  settings.PlayerST321,
+	Cards:   []settings.Platform{settings.PlatformGUS, settings.PlatformSB16},
+	CardMap: []int{1, 1, 2, 2},
+}
+engine, err := machine.NewMachine(songData, user)
+if err != nil {
+	return err
+}
+out := sampler.NewSampler(48000, mixing.SpeakerCount("5.1"), 1, nil)
+out.OnSpeakers = func(row render.RowRender, samples []volume.Volume) {
+	consume(row, samples)
+}
+return engine.Tick(out)
+```
+
+`OnSpeakers` receives borrowed, interleaved samples synchronously. Consume or
+copy them before returning. Leave `Stereo`, `OnStereo` and `OnGenerate` nil.
+Use 1, 2, 4, 6 or 8 channels. `Headphones` enables crossfeed on two channels;
+`BassFeed` enables a 120 Hz low-pass LFE send on six or eight. The optional
+`DrainSpeakers(*sampler.Sampler) (int, error)` method emits one tail block and
+returns its frame count, or zero when done. `mixing.SpeakerMask` gives the
+Windows speaker mask. Six-channel order is FL, FR, FC, LFE, BL, BR. Eight
+adds SL, SR. Quad omits FC and LFE.
+
+The matrix compiles nonzero routes when the output configuration changes.
+The rack mixes cards serially. Built-in effects have independent histories;
+external hosts remain on the first card. A direct stereo bus graph cannot be
+shared across a rack. Ordinary single-card stereo and premix callers can keep
+their existing output paths.
+
+#### Native card targets
+
+```go
+user := settings.UserSettings{
+	Player:   settings.PlayerST321,
+	Platform: settings.PlatformGUS,
+}
+engine, err := machine.NewMachine(songData, user)
+```
+
+| `settings.Platform` value | PCM path | FM path |
+| --- | --- | --- |
+| `PlatformGUS`, `PlatformGUSMax` | GF1 stereo, 617400 Hz divided by 14 to 32 voices | None |
+| `PlatformGUSPnP` | InterWave stereo, 44100 Hz with sample RAM | None |
+| `PlatformPAS`, `PlatformPAS16` | Pro AudioSpectrum, 44100 Hz stereo, 8 and 16 bits respectively | Dual OPL2 and OPL3 respectively |
+| `PlatformSB1`, `PlatformSB2` | 8-bit mono, 1 MHz divided by 46 and 23 respectively | OPL2 |
+| `PlatformAWE32`, `PlatformAWE64` | 44100 Hz 16-bit stereo | OPL3, approximating CQM on AWE64 |
+| `PlatformES488` | ESS ES488, 12-bit mono (44100 Hz assumed) | External OPL2 |
+| `PlatformES688` | ESS ES688, 44100 Hz 16-bit stereo | External OPL3 |
+| `PlatformES1488` | ESS ES1488, assumed ES488 mono PCM path | OPL3 approximation of stereo ESFM |
+| `PlatformESS` | ESS ES1688, 44100 Hz 16-bit stereo | OPL3 approximation of ESFM |
+| `PlatformES1868` | ESS ES1868, 795444 / 18 Hz 16-bit stereo | OPL3 approximation of ESFM |
+| `PlatformES1869` | ESS ES1869 and Solo-1, 48000 Hz 16-bit stereo | OPL3 approximation of ESFM |
+| `PlatformES1968` | ESS Maestro and Allegro, native 48000 Hz 16-bit stereo | None; no driver FM emulation |
+| `PlatformAdLib`, `PlatformAdLibGold` | No PCM on AdLib; Gold uses 44100 Hz 12-bit stereo | OPL2 and OPL3 respectively |
+| `PlatformWSS`, `PlatformCrystal` | 48000 Hz 16-bit stereo | OPL3-equipped variants |
+| `PlatformSoundscape` | Ensoniq Soundscape S-2000, 48000 Hz 16-bit stereo | OPL2 approximation of AdLib support |
+| `PlatformCovox`, `PlatformDisney` | 8-bit mono, software-timed 22050 Hz and fixed 7000 Hz respectively | None |
+
+`PlatformES1868` uses the older AudioDrive divider nearest to 44100 Hz.
+`PlatformESS` retains its nominal 44100 Hz clock. `PlatformES1869` uses
+the newer 48000 Hz setting. Spatial effects and native ESFM synthesis
+are not modeled.
+
+`PlayerST321` mixes native S3Ms at the selected card clock before output
+conversion. The GUS family defaults to linear interpolation, nine fractional
+pitch bits, 16 balance positions, header panning and `S8x`. ST3.10 and later
+use the S3M UltraClick voice count, clamped to 14 through 32. Earlier writers,
+other writers and a zero count use 16. MAX uses the same GF1 path as Classic.
+The ST3 player still addresses up to 16 PCM slots; the oscillator count
+controls the GF1 clock, not the number of S3M channels. In a rack, each GF1
+instead counts its assigned enabled PCM channels, clamped to 14 through 32.
+With hardware limits enabled, each GUS has its own 32-voice budget, and
+`VoiceBudget.MaxPhysical` still caps the entire rack.
+
+Other players keep their own voice mixing and timing. GF1 uses the configured
+channel count subject to the physical voice budget and the same 14 to 32
+range. `UseHardwareLimits` caps that budget at 32 on all three GUS targets;
+a smaller `VoiceBudget.MaxPhysical` wins. The shared renderer converts summed
+PCM to the card rate and precision before adding FM. Both stereo and premix
+output retain the caller's rate. The card stage combines software voices into
+one PCM stem. Cards without FM leave AdLib parts silent.
+
+These are tracker playback models. Native ports do not use a board's SB
+compatibility mode. They do not model analog electronics, GF1 sample RAM
+allocation or voice stealing, EMU8000 sound banks or Soundscape OTTO firmware.
+
+Other playback settings:
+
 * `ITAllSubsongs` continues IT playback at unplayed orders when `SongLoopCount` is zero. Each subsong starts with fresh channels and the song's initial speed, tempo and global volume. Shared effects and the render period keep running. Leave it false for a single selection. Starting at a later IT order accounts for earlier jumps and pattern breaks when detecting returns; it does not replay earlier audio or restore all effect state.
 * `Resampler` sets the player's fallback PCM interpolation. Leave it nil for linear interpolation or the existing `CubicInterpolation` switch. Set it to `sampling.OpenMPTResampler()` for anti-aliased `SINC8LP`. `sampling.NewResampler` takes `Nearest` (0), `Linear` (1), `Cubic` (2), `SINC8LP` (3) or fixed `SINC8` (4) from `mixing/sampling`. The explicit choice takes precedence over `CubicInterpolation`.
 * `Paula` defaults to `sampling.PaulaOff`. Eligible MODs can use `PaulaA500`, `PaulaA1200` or `PaulaUnfiltered`. `PaulaAuto` and `PaulaDesktop` select A1200. Generic numeric multichannel signatures, notes outside the Amiga range or seven or more LED transitions make a MOD ineligible. Ineligible songs keep the ordinary resampler.
@@ -58,6 +250,7 @@ Set these fields on `player/machine/settings.UserSettings` before calling `machi
 * `RawMODPeriods` plays original MOD periods, including slide starting pitches and tone-portamento targets. By default, the player uses the nearest table note: period 414 becomes 404. With this setting it stays 414. Native S3M pitch is unchanged.
 * `SoundBlasterFilter` honors S3M flag `0x0020` for songs detected as Scream Tracker 3 Sound Blaster playback. It applies a 3,200 Hz two-pole Butterworth low-pass to the summed PCM once, before AdLib. The target is the [DOSBox Staging 0.82.0 Sound Blaster Pro 2 DAC filter](https://github.com/dosbox-staging/dosbox-staging/blob/v0.82.0/src/hardware/sblaster.cpp), evaluated at the output rate, not a simulation of the DAC resampler. GUS, MOD LED filtering and explicit host source-bus sends are separate. The flag has no effect by default.
 * `OPL2Rhythm` enables S3M AdLib types 3 through 7: bass drum, snare, tom, cymbal and hi-hat. By default these patches are silent. If the song contains any of them, enabling this option selects native mono OPL2 even when `OpenMPTOPL3` is set. Six melodic voices remain available. The bass drum uses channel 6, the snare and hi-hat share channel 7, and the tom and cymbal share channel 8. Each pair shares pitch but has separate triggers and levels.
+* `DualOPL2` selects two native OPL2 chips for Sound Blaster Pro 1.0 playback. Left and right each have nine melodic slots. A centered note uses one slot on each chip. This mode takes precedence over `OpenMPTOPL3`; active OPL2 percussion takes precedence over both. The PCM filter is independent of FM synthesis.
 * `OpenMPTOPL3` selects 18 two-operator melodic voices with left, center and right routing. Opal runs at 49,716 Hz and the player resamples the stereo mix to the output rate. The default is native mono OPL2 with nine voices.
 * `SongReverb` enables the GM Plate send by default. `SongReverbDepth` accepts 1 through 16; zero selects the default depth of 8. `S98` and `S99` override the send per channel, as do `X98` and `X99` in ModPlug and OpenMPT XM files. An active plugin destination takes priority. This send includes dry sound and is separate from the wet-only `mixing.Reverb` bus effect.
 

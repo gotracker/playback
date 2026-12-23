@@ -117,7 +117,27 @@ func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 		}
 	}
 
+	if width.gain != 0 && (len(width.prefix) > 0 || width.gain != 1) {
+		for index := range *data {
+			level := width.gain
+			if index < len(width.prefix) {
+				level = width.prefix[index]
+			}
+
+			sample := &(*data)[index]
+			for lane := 0; lane < sample.Channels; lane++ {
+				units := int32(float64(sample.StaticMatrix[lane]*MixScale) * float64(level))
+				sample.StaticMatrix[lane] = volume.Volume(units) / MixScale
+			}
+		}
+	}
+
 	width.process(*data)
+	if width.gain != 0 && width.gain != 1 {
+		for index := range *data {
+			(*data)[index] = (*data)[index].Apply(1 / width.gain)
+		}
+	}
 }
 
 func (m Mixer) Flatten(samplesLen int, row []ChannelData, mixerVolume volume.Volume, sampleFormat sampling.Format) []byte {

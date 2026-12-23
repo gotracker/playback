@@ -103,11 +103,11 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 		var ii instrument.InstrumentIntf
 		ii, st = m.songData.GetInstrument(number, c.prev.Semitone)
 		inst, _ = ii.(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning])
-		if hasInstrument {
+		pendingMODSample := m.ticker.mode == LoopMOD && n == nil
+		if hasInstrument && !pendingMODSample {
 			changeNote.Period.Set(c.prev.Period)
 		}
 
-		pendingMODSample := m.ticker.mode == LoopMOD && n == nil
 		if pendingMODSample && inst != nil {
 			profile, ok := c.memory.(interface{ IsProTracker() bool })
 			if swapper, supported := c.cv.(interface {
@@ -117,11 +117,12 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 			}
 		}
 
-		if !pendingMODSample && (hasInstrument || inst != nil && inst != c.target.Inst) {
+		pendingXMInstrument := m.ticker.mode == LoopFT2 && n == nil && inst != nil && c.target.Inst == nil
+		if !pendingMODSample && !pendingXMInstrument && (hasInstrument || inst != nil && inst != c.target.Inst) {
 			changeNote.Inst.Set(inst)
 		}
 
-		wantInstrumentDefaults = hasInstrument && inst != nil
+		wantInstrumentDefaults = inst != nil && (hasInstrument || m.ticker.mode == LoopFT2 && c.target.Inst == nil)
 		wantTriggerNNA = true
 		if n == nil && wantInstrumentDefaults && c.target.Inst != nil && m.ticker.mode == LoopIT {
 			if profile, ok := c.memory.(interface{ ITPortaSettings() (bool, bool, bool) }); ok {

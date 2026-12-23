@@ -60,6 +60,27 @@ func makeVoice() testVoice {
 	return New[period.Linear](cfg).(testVoice)
 }
 
+func TestITSilentEnvelopeEnd(t *testing.T) {
+	inst := makeTestInstrument()
+	data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+	data.VolEnv = envelope.Envelope[itVolume.Volume]{Enabled: true, Length: 1, Values: []envelope.Point[itVolume.Volume]{{Y: 64, Length: 1}, {Pos: 1, Y: 0}}}
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.PrepareVolumeRamp(44100, 512, 1, panning.Compatible)
+	if err := current.Tick(); err != nil {
+		t.Fatal(err)
+	}
+
+	current.PrepareVolumeRamp(44100, 512, 1, panning.Compatible)
+	if !current.volEnv.AtFinalTick() || current.GetFinalVolume() != 0 || current.gain.stereo.Length() != 42 || current.cutRamp {
+		t.Fatal("a natural envelope end should ramp to zero without a sample cut")
+	}
+}
+
 func TestITShortCutRamp(t *testing.T) {
 	inst := makeTestInstrument()
 	current := makeVoice().(*itVoice[period.Linear])

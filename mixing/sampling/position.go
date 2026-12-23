@@ -28,7 +28,9 @@ type Pos struct {
 	turnEnd        int
 	itTurn         bool
 	imprecise      bool
+	xmTurn         bool
 	NearestAtUnity bool
+	TrackLoopStep  bool
 	reverse        bool
 	wrapped        bool
 	lowHold        uint32
@@ -37,6 +39,10 @@ type Pos struct {
 func (p Pos) WithIncrement(step Increment) Pos {
 	p.increment = step
 	return p
+}
+
+func (p Pos) PreviousForwardFrame() int {
+	return p.Pos + int((int64(p.Phase())-int64(p.increment))>>32)
 }
 
 func (p Pos) UseNearest() bool {
@@ -55,12 +61,17 @@ func (p *Pos) SetPingPong(begin, end int, it bool) {
 }
 
 func (p *Pos) SetPingPongMode(begin, end int, it, imprecise bool) {
+	p.xmTurn = false
 	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn || imprecise != p.imprecise {
 		p.turnStart, p.turnEnd, p.itTurn, p.reverse = begin, end, it, false
 		p.imprecise = imprecise
 		p.wrapped = false
 		p.lowHold = 0
 	}
+}
+
+func (p *Pos) UseXMPingPong() {
+	p.xmTurn = p.turnEnd > p.turnStart && !p.itTurn && !p.imprecise
 }
 
 func (p Pos) Phase() uint32 {
@@ -177,8 +188,8 @@ func (p *Pos) Advance(amt Increment) {
 		return
 	}
 
-	if p.imprecise {
-		p.modPlugTurn()
+	if p.xmTurn || p.imprecise {
+		p.trackerTurn()
 		return
 	}
 
@@ -206,7 +217,7 @@ func (p *Pos) Advance(amt Increment) {
 	}
 }
 
-func (p *Pos) modPlugTurn() {
+func (p *Pos) trackerTurn() {
 	if p.Pos < p.turnStart {
 		p.reflect(2 * p.turnStart)
 		if p.Pos >= (p.turnStart+p.turnEnd)/2 {
@@ -215,6 +226,18 @@ func (p *Pos) modPlugTurn() {
 		}
 
 		p.reverse = false
+		return
+	}
+
+	if p.xmTurn {
+		if p.Pos-p.turnEnd < p.turnEnd-p.turnStart {
+			p.reflect(2 * p.turnEnd)
+		} else {
+			p.Pos = p.turnStart
+			p.SetPhase(0)
+		}
+
+		p.reverse = true
 		return
 	}
 

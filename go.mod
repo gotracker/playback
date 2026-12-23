@@ -4,11 +4,11 @@ go 1.26.0
 
 require (
 	github.com/gotracker/goaudiofile v1.1.0
-	github.com/gotracker/opl2 v1.1.0
+	github.com/gotracker/opl2 v1.1.1
 	github.com/heucuva/comparison v1.0.0
 	github.com/heucuva/optional v0.0.1
 	github.com/mewkiz/flac v1.0.14
-	golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9
+	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001
 	gonum.org/v1/gonum v0.18.0
 )
 

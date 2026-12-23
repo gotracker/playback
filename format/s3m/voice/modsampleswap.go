@@ -113,8 +113,10 @@ func (v *s3mVoice) QueueMODSample(inst *modInstrument) {
 		change.start = next.Sample.Length()
 	}
 
+	_, fixed := v.FixedPan()
 	change.sampler.Setup(component.SamplerSettings[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]{
 		Sample:              next.Sample,
+		DownmixToMono:       fixed,
 		DefaultVolume:       inst.GetDefaultVolume(),
 		MixVolume:           s3mVolume.MaxFineVolume,
 		WholeLoop:           next.Loop,

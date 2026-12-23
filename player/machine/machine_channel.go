@@ -260,7 +260,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 			orig := panMod.GetPan()
 			traceChannelValueChangeWithComment(m, ch, "pan", orig, pan, "SetChannelPan")
 			action, pending := c.newNote.ActionTick.Get()
-			if m.ticker.mode == LoopIT && !c.cv.IsDone() && (!pending || action.Action == note.ActionRelease) {
+			if (m.ticker.mode == LoopIT || m.ticker.mode == LoopST3) && !c.cv.IsDone() && (!pending || action.Action == note.ActionRelease) {
 				if ramp, ok := c.cv.(interface{ FastVolumeRamp() }); ok {
 					ramp.FastVolumeRamp()
 				}
@@ -276,11 +276,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 				if err := panMod.SetPanDelta(0); err != nil {
 					return err
 				}
-			}
 
-			if m.ticker.mode == LoopIT && (c.newNote.Pan.IsSet() || pending) {
-				c.newNote.Pan.Set(pan)
-				return nil
+				if c.newNote.Pan.IsSet() || pending {
+					c.newNote.Pan.Set(pan)
+					return nil
+				}
 			}
 
 			return panMod.SetPan(pan)
@@ -440,7 +440,8 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 		return err
 	}
 
-	if c.cv.IsDone() {
+	restarting := c.cv.IsDone()
+	if restarting {
 		ended, ok := c.cv.(interface{ CanRestartSample() bool })
 		if !ok || !ended.CanRestartSample() {
 			return nil
@@ -456,6 +457,16 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 	source, ok := c.cv.(voice.Sampler)
 	if !ok {
 		return nil
+	}
+
+	if (m.ticker.mode == LoopFT2 || m.ticker.mode == LoopST3 && restarting) && m.sampleMix != nil {
+		if m.ticker.mode == LoopFT2 && m.canPastNote() && !c.cv.IsDone() {
+			c.rampPastNote(m)
+		}
+
+		if ramp, ok := c.cv.(interface{ RestartSampleRamp() }); ok && !resetEnvelope {
+			ramp.RestartSampleRamp()
+		}
 	}
 
 	if resetEnvelope {
@@ -528,7 +539,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) StartChannelPortaToNote(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
-		if m.ticker.mode == LoopIT && c.newNote.Pos.IsSet() && c.cv.IsDone() {
+		if (m.ticker.mode == LoopIT || m.ticker.mode == LoopST3 && m.sampleMix != nil) && c.newNote.Pos.IsSet() && c.cv.IsDone() {
 			return nil
 		}
 
@@ -634,6 +645,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Star
 			traceChannelStateChange(m, ch, "target.PortaPeriod", c.target.PortaPeriod, p, "StartChannelPortaToNote")
 			c.target.PortaPeriod = p
 			c.target.PortaReachedFromBelow = false
+			if source, ok := c.cv.(interface{ AlignPortaLoop() }); ok {
+				source.AlignPortaLoop()
+			}
+
 			if profile, ok := c.memory.(interface{ DeferOPLPortamento() bool }); ok && profile.DeferOPLPortamento() && c.target.Inst != nil {
 				_, c.target.OPLPortaPending = c.target.Inst.Inst.(*instrument.OPL2)
 			}
@@ -753,6 +768,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 			}
 
 			traceChannelStateChange(m, ch, "target.Period", p, tp, "DoChannelPortaUp (%d)", delta)
+			if m.ticker.mode == LoopST3 && m.sampleMix != nil && !p.IsInvalid() && tp.IsInvalid() {
+				return m.ChannelStop(ch)
+			}
+
 			if m.ticker.mode == LoopIT && !p.IsInvalid() && tp.IsInvalid() {
 				c.cv.Stop()
 				return nil
@@ -799,7 +818,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 
 			tp, _ := c.target.ArpeggioBase.Get()
 			ratio := 1.0
-			if delta != 0 && !tp.IsInvalid() {
+			if (delta != 0 || m.ticker.mode == LoopST3 && m.sampleMix != nil) && !tp.IsInvalid() {
 				ft2, xm := c.memory.(interface{ FT2Arpeggio() bool })
 				tuned, nativeXM := m.ms.PeriodConverter.(interface {
 					finetuneConverter[TPeriod]
@@ -820,7 +839,14 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 					tp, ratio = xmArpeggioPitch(m.arpeggios, m.ms.PeriodConverter, tp, delta, int(c.target.Inst.Static.RelativeNoteNumber), c.cv.GetSampleRate())
 				case m.ticker.mode == LoopMOD:
 					mode, ok := c.memory.(interface{ IsProTracker() bool })
-					tp, ratio = m.arpeggios.mod(m.ms.PeriodConverter, tp, delta, ok && mode.IsProTracker())
+					if tuned, native := m.ms.PeriodConverter.(interface {
+						MODArpeggio(TPeriod, int8, frequency.Frequency, bool) TPeriod
+					}); native && c.target.Inst != nil {
+						tp = tuned.MODArpeggio(tp, delta, c.cv.GetSampleRate(), ok && mode.IsProTracker())
+					} else {
+						tp, ratio = m.arpeggios.mod(m.ms.PeriodConverter, tp, delta, ok && mode.IsProTracker())
+					}
+
 				case m.ticker.mode == LoopST3 && c.target.Inst != nil:
 					tp = m.periodAtRate(note.Normal(int(c.prev.Semitone)+int(delta)), c.cv.GetSampleRate())
 				default:

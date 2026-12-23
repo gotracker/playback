@@ -16,8 +16,9 @@ func (v xmVoice[TPeriod]) IsVolumeEnvelopeEnabled() bool {
 
 func (v xmVoice[TPeriod]) GetCurrentVolumeEnvelope() xmVolume.XmVolume {
 	if v.volEnv.IsEnabled() {
-		return v.volEnv.GetCurrentValue()
+		return xmVolume.XmVolume(v.volEnv.GetCurrentValue() / 4)
 	}
+
 	return xmVolume.DefaultXmVolume
 }
 
@@ -26,9 +27,11 @@ func (v *xmVoice[TPeriod]) SetVolumeEnvelopePosition(pos int) error {
 	if err != nil {
 		return err
 	}
+
 	if doneCB != nil {
 		doneCB(v)
 	}
+
 	return nil
 }
 

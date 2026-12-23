@@ -149,19 +149,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetR
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetFilterOnAllChannelsByFilterName(name string, enabled bool, params any) error {
-	if m.paula != nil && name == "amigalpf" && params == nil {
-		m.paula.LED = enabled
+	if m.audio.SetFilter(nil, name, enabled, params) {
 		return nil
 	}
 
 	cr := m.songData.GetSystem().GetCommonRate()
-	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
+	return m.forEachEnabledChannel(func(ch index.Channel) (bool, error) {
 		output := &m.actualOutputs[ch]
-		if name == "amigalpf" && params == nil {
-			if stage, ok := output.OutputFilter.(interface{ SetLED(bool) }); ok {
-				stage.SetLED(enabled)
-				return true, nil
-			}
+		if m.audio.SetFilter(output.OutputFilter, name, enabled, params) {
+			return true, nil
 		}
 
 		if enabled {

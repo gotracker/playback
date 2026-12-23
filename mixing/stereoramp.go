@@ -111,6 +111,10 @@ func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Vo
 	}
 
 	length := RampSamples(rate, target[0] > previous[0] || target[1] > previous[1])
+	if profile == panning.CompatibleFT2 {
+		length = max(1, (rate+100)/200)
+	}
+
 	if !fast && previous != (StereoFrame{}) && target != (StereoFrame{}) {
 		length = min(max(frames, length), 2048)
 	}

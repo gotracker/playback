@@ -9,6 +9,7 @@ import (
 
 type SamplerSettings[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 	Sample              pcm.Sample
+	DownmixToMono       bool
 	DefaultVolume       TVolume
 	MixVolume           TMixingVolume
 	WholeLoop           loop.Loop

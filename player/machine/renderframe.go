@@ -10,6 +10,7 @@ import (
 )
 
 type renderFrame struct {
+	card           int
 	draining       bool
 	sampleGain     volume.Volume
 	buffers        *renderBuffers

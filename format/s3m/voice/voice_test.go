@@ -77,6 +77,32 @@ func TestMODSwapCrossing(t *testing.T) {
 	}
 }
 
+func TestS3MBackgroundReuse(t *testing.T) {
+	source := makeS3MVoice().(*s3mVoice)
+	inst := makeS3MInstrument()
+	if err := source.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	previous := source.Clone(true).(*s3mVoice)
+	reader := previous.voicer
+	if source.CloneBackground(previous) == previous || source.CloneBackground(source) == source {
+		t.Fatal("overwrote a live voice")
+	}
+
+	previous.Stop()
+	source.StartCut()
+	clone := source.CloneBackground(previous).(*s3mVoice)
+	if clone != previous || clone.voicer != reader || clone.voicer == source.voicer || !clone.Cutting() {
+		t.Fatal("expected an independent cut on the recycled sampler")
+	}
+
+	clone.Attack()
+	if clone.Cutting() || !source.Cutting() {
+		t.Fatal("attack callback did not target the background voice")
+	}
+}
+
 func TestMODSwapClone(t *testing.T) {
 	current := makeS3MVoice().(*s3mVoice)
 	first, second := makeS3MInstrument(), makeS3MInstrument()

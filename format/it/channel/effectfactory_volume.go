@@ -6,6 +6,10 @@ import (
 )
 
 func volPanEffectFactory[TPeriod period.Period](mem *Memory, v uint8) EffectIT {
+	if mem.Shared != nil && mem.Shared.BasicVolumeColumn && (v < 0x80 || v > 0xc0) {
+		return nil
+	}
+
 	switch {
 	case v <= 0x40: // volume set - handled elsewhere
 		return nil

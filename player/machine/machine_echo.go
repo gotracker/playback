@@ -121,8 +121,19 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Clos
 
 	m.NotifyTransport(plugin.Stop)
 	m.echoes.timeline.closed = true
+	result := m.echoes.close()
+	if m.rack != nil {
+		for number := 1; number < len(m.rack.cards); number++ {
+			result = errors.Join(result, m.rack.cards[number].effects.close())
+		}
+	}
+
+	return result
+}
+
+func (rack *echoSlots) close() error {
 	var result error
-	for _, slot := range m.echoes.slots {
+	for _, slot := range rack.slots {
 		if slot == nil {
 			continue
 		}
@@ -160,7 +171,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 	}
 
 	processor := m.echoes.slots[slot]
-	return processor != nil && processor.SetParameter(parameter, value)
+	if processor == nil || !processor.SetParameter(parameter, value) {
+		return false
+	}
+
+	if m.rack != nil {
+		for number := 1; number < len(m.rack.cards); number++ {
+			slots := m.rack.cards[number].effects.slots
+			if int(slot) < len(slots) && slots[slot] != nil {
+				slots[slot].SetParameter(parameter, value)
+			}
+		}
+	}
+
+	return true
 }
 
 func (processor *echoSlot) SendMIDI(message [3]byte) {
@@ -197,6 +221,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) macr
 
 	if number == 0 || number >= uint32(len(m.echoes.slots)) {
 		return nil
+	}
+
+	if m.rack != nil && m.rack.assignment[ch] != 0 {
+		slots := m.rack.cards[m.rack.assignment[ch]].effects.slots
+		if int(number) < len(slots) && slots[number] != nil {
+			return slots[number]
+		}
 	}
 
 	return m.echoes.slots[number]
@@ -279,6 +310,10 @@ func (rack *echoSlots) enablePlate(depth uint8) {
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelReverb(ch index.Channel, enabled bool) error {
 	return withChannel(m, ch, func(channel *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if m.us.SongReverbOverride.IsSet() {
+			return nil
+		}
+
 		if enabled {
 			m.echoes.enablePlate(m.us.SongReverbDepth)
 		}
@@ -306,6 +341,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) echo
 	}
 
 	send := m.echoes.slots[plugin]
+	if m.rack != nil {
+		if number := m.rack.assignment[slot]; number != 0 {
+			effects := &m.rack.cards[number].effects
+			if plugin == 0 {
+				effects.enablePlate(m.us.SongReverbDepth)
+			}
+
+			if int(plugin) >= len(effects.slots) || effects.slots[plugin] == nil {
+				return nil
+			}
+
+			send = effects.slots[plugin]
+		}
+	}
 
 	var route mixing.SourceRoute
 	if output != nil && output.Graph != nil {

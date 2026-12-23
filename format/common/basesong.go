@@ -104,6 +104,14 @@ func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetM
 
 const durationPerBpm = time.Duration(2500) * time.Millisecond
 
+func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetTickSamples(rate, bpm int) int {
+	if bpm <= 0 {
+		return 0
+	}
+
+	return int(int64(rate) * 5 / (2 * int64(bpm)))
+}
+
 // GetTickDuration calculates the duration of a tick at a particular BPM
 func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetTickDuration(bpm int) time.Duration {
 	if bpm == 0 {

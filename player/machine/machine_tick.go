@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/player/sampler"
 )
 
@@ -30,15 +31,29 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Adva
 		m.channelTick = m.tickChannel
 	}
 
-	if err := m.songData.ForEachChannel(true, m.noteAction); err != nil {
+	if err := m.forEachEnabledChannel(m.noteAction); err != nil {
 		return err
 	}
 
-	if err := m.songData.ForEachChannel(true, m.channelTick); err != nil {
+	if err := m.forEachEnabledChannel(m.channelTick); err != nil {
 		return err
 	}
 
 	m.age++
+	return nil
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) forEachEnabledChannel(visit func(index.Channel) (bool, error)) error {
+	if m.channelOrder == nil {
+		return m.songData.ForEachChannel(true, visit)
+	}
+
+	for _, ch := range m.channelOrder {
+		if next, err := visit(ch); err != nil || !next {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -47,7 +62,11 @@ func validateSampler(s *sampler.Sampler) error {
 		return errors.New("sampler is required; call Advance() for sequencing-only")
 	}
 
-	if s.Stereo != nil {
+	if s.OnSpeakers != nil {
+		if s.SampleRate <= 0 || mixing.SpeakerMask(s.Mixer().Channels) == 0 || s.Stereo != nil || s.OnGenerate != nil || s.OnStereo != nil {
+			return errors.New("speaker output requires a valid speaker layout and no other output callbacks")
+		}
+	} else if s.Stereo != nil {
 		if s.Mixer().Channels != 2 || s.OnGenerate != nil || s.SampleRate <= 0 {
 			return errors.New("direct stereo requires two channels, a positive sample rate and nil OnGenerate")
 		}
@@ -68,10 +87,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Rend
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderCurrent(s *sampler.Sampler) error {
-	if m.opl2Enabled && m.opl2Rate != s.SampleRate && m.ms.OPL2Enabled {
-		if err := m.setupOPL2(s); err != nil {
-			return err
-		}
+	if s.OnSpeakers != nil && m.rack == nil {
+		m.rack = singleCardRack(m.audio, m.us.Platform, m.VoiceSlots())
+		m.opl2Rate = 0
+	}
+
+	if err := m.prepareSynths(s); err != nil {
+		return err
 	}
 
 	premix, err := m.render(s)
@@ -103,7 +125,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) tick
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onOrderStart() error {
 	m.sharedLoop = patternLoop{}
-	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
+	return m.forEachEnabledChannel(func(ch index.Channel) (bool, error) {
 		c := &m.channels[ch]
 		if err := c.OrderStart(ch, m); err != nil {
 			return false, err
@@ -139,7 +161,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onRo
 		m.channelStart = m.startChannelRow
 	}
 
-	return m.songData.ForEachChannel(true, m.channelStart)
+	return m.forEachEnabledChannel(m.channelStart)
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) startChannelRow(ch index.Channel) (bool, error) {
@@ -157,7 +179,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onRo
 		m.channelEnd = m.endChannelRow
 	}
 
-	if err := m.songData.ForEachChannel(true, m.channelEnd); err != nil {
+	if err := m.forEachEnabledChannel(m.channelEnd); err != nil {
 		return err
 	}
 
@@ -173,7 +195,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onRo
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) onOrderEnd() error {
-	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
+	return m.forEachEnabledChannel(func(ch index.Channel) (bool, error) {
 		c := &m.channels[ch]
 		if err := c.OrderEnd(ch, m); err != nil {
 			return false, err

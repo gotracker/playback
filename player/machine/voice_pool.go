@@ -80,10 +80,17 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) sele
 	pool := &m.pool
 	budget := pool.budget
 	available := budget.MaxPhysical
+	limited := m.rack != nil && m.rack.limited
+	var remaining [settings.MaxCards]int
+	if limited {
+		remaining = m.rack.limits
+	}
+
 	var graph *mixing.BusGraph
 	if frame.stereo != nil {
 		graph = frame.stereo.Graph
 	}
+
 	candidates := pool.candidates[:0]
 	for slot := range pool.slots {
 		state := &pool.slots[slot]
@@ -93,16 +100,23 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) sele
 			*state = voiceSlot{}
 			continue
 		}
+
 		if state.generation != output.Generation() {
 			*state = voiceSlot{generation: output.Generation()}
 		}
+
 		state.selected = false
 		source, ok := current.(voice.RenderSampler[TPeriod])
 		if !ok || !output.CanVirtualize(budget.ResetAndFadeFrames > 0) {
 			state.selected = true
 			available--
+			if limited {
+				remaining[m.rack.assignment[slot]]--
+			}
+
 			continue
 		}
+
 		candidate := voiceCandidate{slot: slot}
 		if slot < len(m.actualOutputs) && state.age < budget.ProtectTicks {
 			candidate.protection = 2
@@ -112,32 +126,52 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) sele
 				candidate.protection = -1
 			}
 		}
+
 		if budget.Priority != nil {
 			candidate.priority = budget.Priority(slot)
 		}
+
 		dry, wet := graph.SourceLevels(slot, current)
 		if source.IsActive() && !current.IsMuted() {
 			candidate.level = math.Abs(float64(source.GetFinalVolume())) * (dry + wet)
 		}
+
 		if !state.virtual && state.age > 0 {
 			candidate.level *= 1 + budget.Hysteresis
 		}
+
 		candidates = append(candidates, candidate)
 	}
+
 	if available > 0 {
-		if available < len(candidates) {
+		if available < len(candidates) || limited {
 			slices.SortFunc(candidates, compareCandidates)
-			candidates = candidates[:available]
 		}
+
 		for _, candidate := range candidates {
+			if limited {
+				card := m.rack.assignment[candidate.slot]
+				if remaining[card] <= 0 {
+					continue
+				}
+
+				remaining[card]--
+			}
+
 			pool.slots[candidate.slot].selected = true
+			available--
+			if available == 0 {
+				break
+			}
 		}
 	}
+
 	for slot := range pool.slots {
 		state := &pool.slots[slot]
 		if state.generation == 0 {
 			continue
 		}
+
 		nextVirtual := !state.selected
 		if state.virtual != nextVirtual {
 			state.virtual = nextVirtual
@@ -151,6 +185,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) sele
 				}
 			}
 		}
+
 		state.age++
 		state.held++
 	}
@@ -195,6 +230,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Appl
 		} else {
 			output.StopVoice()
 		}
+
 	case note.ActionRelease:
 		current.Release()
 	case note.ActionFadeout:

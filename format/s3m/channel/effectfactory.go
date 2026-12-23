@@ -70,6 +70,22 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		}
 	}
 
+	if mem.Shared != nil && mem.Shared.ST321Effects {
+		switch d.Command + '@' {
+		case 'M', 'N', 'P', 'W', 'X', 'Y', 'Z', '@' + 28:
+			return nil
+		case 'S':
+			switch d.Info >> 4 {
+			case 0x8:
+				if !mem.Shared.GUSPanning {
+					return nil
+				}
+			case 0x5, 0x6, 0x9, 0xf:
+				return nil
+			}
+		}
+	}
+
 	switch d.Command + '@' {
 	case '@': // unused
 		return nil

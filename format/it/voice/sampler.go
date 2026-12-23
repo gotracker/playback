@@ -60,6 +60,12 @@ func (v *itVoice[TPeriod]) SetPos(pos sampling.Pos) error {
 	return component.SetSamplePosition(v.voicer, pos)
 }
 
+func (v *itVoice[TPeriod]) AlignPortaLoop() {
+	if sample, ok := v.voicer.(interface{ AlignPortaLoop() }); ok {
+		sample.AlignPortaLoop()
+	}
+}
+
 func (v *itVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
 	if v.gain.skipSilent {
 		if v.gain.audibleLeft == 0 {

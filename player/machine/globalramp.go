@@ -5,7 +5,6 @@ import (
 
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/volume"
-	"github.com/gotracker/playback/output"
 )
 
 type globalRamp struct {
@@ -56,24 +55,21 @@ func (r *globalRamp) prepare(rate, frames int, global, master volume.Volume, leg
 	return r.levels
 }
 
-func applyPremixRamp(block *output.PremixData, prefix []volume.Volume) {
-	gain := block.MixerVolume
+func (r *globalRamp) premix(frames int, gain volume.Volume, reuse bool) ([]volume.Volume, volume.Volume) {
+	length := len(r.levels)
 	if gain == 0 {
-		block.MixerVolume = 1
+		length = frames
+		gain = 1
 	}
 
-	for _, group := range block.Data {
-		for _, stem := range group {
-			count := min(len(stem.Data), max(0, len(prefix)-stem.Pos))
-			for index := range count {
-				stem.Data[index] = stem.Data[index].Apply(prefix[stem.Pos+index] / block.MixerVolume)
-			}
-
-			if gain == 0 {
-				for index := count; index < len(stem.Data); index++ {
-					stem.Data[index].StaticMatrix = volume.StaticMatrix{}
-				}
-			}
-		}
+	if !reuse {
+		levels := make([]volume.Volume, length)
+		copy(levels, r.levels)
+		return levels, gain
 	}
+
+	count := len(r.levels)
+	r.levels = slices.Grow(r.levels, length-count)[:length]
+	clear(r.levels[count:])
+	return r.levels, gain
 }

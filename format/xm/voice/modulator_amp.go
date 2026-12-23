@@ -52,9 +52,14 @@ func (v xmVoice[TPeriod]) GetFadeoutVolume() volume.Volume {
 }
 
 func (v xmVoice[TPeriod]) GetFinalVolume() volume.Volume {
+	if v.Cutting() {
+		return 0
+	}
+
 	vol := v.amp.GetFinalVolume()
 	if v.IsVolumeEnvelopeEnabled() {
-		vol *= v.GetCurrentVolumeEnvelope().ToVolume()
+		vol *= volume.Volume(v.volEnv.GetCurrentValue()) / 256
 	}
+
 	return vol * v.fadeout.GetFinalVolume()
 }

@@ -9,6 +9,14 @@ import (
 
 type Amiga uint32
 
+func (p Amiga) ST3Frequency() int {
+	if p == 0 {
+		return 0
+	}
+
+	return 14317056 / int(p.Clamp(64, 32767))
+}
+
 // Add adds the current period to a delta value then returns the resulting period
 func (p Amiga) Add(d Delta, minPeriod, maxPeriod Amiga, canSlideTo0 bool) Amiga {
 	if d == 0 {

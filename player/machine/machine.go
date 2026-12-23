@@ -135,6 +135,7 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	channelTick  func(index.Channel) (bool, error)
 	channelStart func(index.Channel) (bool, error)
 	channelEnd   func(index.Channel) (bool, error)
+	channelOrder []index.Channel
 
 	songData       song.Data
 	sampleMix      *song.SampleMix
@@ -143,13 +144,11 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	us             settings.UserSettings
 	opl2           *opl2.Chip
 	opl2Rate       int
-	opl2Enabled    bool
-	opl2Rhythm     bool
 	hardwareSynths []hardwareSynth
 	buffers        renderBuffers
 	echoes         echoSlots
-	paula          *sampling.PaulaSettings
-	soundBlaster   *soundBlasterMix
+	audio          settings.Playback
+	rack           *cardRack
 	voiceSteals    uint64
 	pool           voicePool
 
@@ -165,22 +164,22 @@ func NewMachine(songData song.Data, us settings.UserSettings) (MachineTicker, er
 		return nil, errors.New("songData is nil")
 	}
 
+	if len(us.Cards) > 0 {
+		us.Platform = us.Cards[0]
+	}
+
 	if source, ok := songData.(interface{ PlaybackCopy() song.Data }); ok {
 		songData = source.PlaybackCopy()
 	}
 
-	var rhythm bool
-	if source, ok := songData.(interface{ OPL2RhythmCopy() (song.Data, bool) }); ok && us.OPL2Rhythm {
-		songData, rhythm = source.OPL2RhythmCopy()
-	}
-
+	songData, playback := us.PreparePlayback(songData)
 	config := songData.GetMachineSettings()
 	entry := factoryFor(config)
 	if entry == nil {
 		return nil, errors.New("could not identify machine type from song parameters")
 	}
 
-	return entry.create(songData, us, config, rhythm)
+	return entry.create(songData, us, config, playback)
 }
 
 func (m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetPosition() Position {

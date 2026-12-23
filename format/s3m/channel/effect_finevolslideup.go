@@ -13,6 +13,8 @@ import (
 // FineVolumeSlideUp defines a fine volume slide up effect
 type FineVolumeSlideUp ChannelCommand // 'DxF'
 
+func (FineVolumeSlideUp) MODOncePerRow() {}
+
 func (e FineVolumeSlideUp) String() string {
 	return fmt.Sprintf("D%0.2x", DataEffect(e))
 }

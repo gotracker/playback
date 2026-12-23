@@ -149,6 +149,36 @@ func TestS3MInitialTiming(t *testing.T) {
 	}
 }
 
+func TestS3MGUSVoices(t *testing.T) {
+	for _, test := range []struct {
+		writer uint16
+		count  uint8
+		want   int
+	}{
+		{0x1301, 32, 16},
+		{0x1310, 24, 24},
+		{0x1320, 32, 32},
+		{0x1321, 0, 16},
+		{0x1321, 1, 14},
+		{0x1321, 255, 32},
+		{0x5123, 24, 16},
+	} {
+		file := &s3mfile.File{Head: s3mfile.ModuleHeader{TrackerVersion: test.writer, UltraClickRemoval: test.count}}
+		data, err := convertS3MFileToSong(file, nil, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := data.GUSVoices(); got != test.want {
+			t.Errorf("writer %04x, UltraClick %d: got %d voices, want %d",
+				test.writer,
+				test.count,
+				got,
+				test.want)
+		}
+	}
+}
+
 func TestS3MFMProfiles(t *testing.T) {
 	for _, test := range []struct {
 		version, extended uint16

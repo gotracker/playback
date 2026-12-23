@@ -67,10 +67,6 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 
 	fast := v.gain.fast
 	if profile.Tracker() && !v.surround && v.voicer.GetNumChannels() <= 2 {
-		if !v.cutRamp && v.finalVol == 0 && v.volEnv.AtFinalTick() && v.volEnv.GetCurrentValue() == 0 {
-			v.BeginCutRamp()
-		}
-
 		v.gain.stereo.OriginalMix = v.originalMix
 		v.gain.stereo.IntegerMixer = v.integerMixer
 		v.gain.stereo.Prepare(int(rate), frames, fast, v.finalVol, preamp, v.finalPan, profile)

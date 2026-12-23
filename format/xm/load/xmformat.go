@@ -296,6 +296,10 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 		InstrumentNoteMap: make(map[uint8]xmLayout.SemitoneSamples),
 	}
 
+	if s.MixProfile == panning.Compatible || s.MixProfile == panning.CompatibleFT2 {
+		s.SampleMix = &song.SampleMix{PreAmp: h.MixingVolume.ToVolume()}
+	}
+
 	if f.Head.RestartPosition < f.Head.SongLength {
 		s.RestartOrder = index.Order(f.Head.RestartPosition)
 	}

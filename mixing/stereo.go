@@ -15,6 +15,7 @@ import (
 type StereoMixer struct {
 	Frames  []StereoFrame
 	integer []mixFrame
+	summed  []mixFrame
 
 	// Route optionally replaces the final pan matrix once per active software
 	// voice per tick. Slots are actual channels followed by virtual voices.
@@ -24,11 +25,12 @@ type StereoMixer struct {
 	DisableBlockVoices bool
 	Telemetry          *Telemetry
 	Graph              *BusGraph
+	graphDAC           *CardDAC
 	mono               monoBuffer
 	multi              blockBuffer
 	center             StereoFrame
 	profile            panning.MixProfile
-	width              outputWidth[[]StereoFrame]
+	width              outputWidth[*StereoMixer]
 	tails              VoiceTailSource
 	tailFrames         int
 	tailGain           volume.Volume
@@ -49,10 +51,13 @@ func (m *StereoMixer) Begin(frames int, separation float32) {
 
 	m.SetMixProfile(panning.Default)
 	m.integer = m.integer[:0]
-	m.width = outputWidth[[]StereoFrame]{separation: separation}
+	m.summed = nil
+	m.graphDAC = nil
+	m.width = outputWidth[*StereoMixer]{separation: separation}
 	if separation != 1 {
-		m.width.apply = applyStereoWidth
+		m.width.apply = func(bus *StereoMixer, separation float32) { applyStereoWidth(bus.Frames, separation) }
 	}
+
 	m.tails, m.tailFrames = nil, 0
 	if m.Graph != nil {
 		m.Graph.begin(frames, m.Telemetry)
@@ -82,6 +87,7 @@ func (m *StereoMixer) FinishIntegerMix(offsets *SampleOffsets) {
 		m.Frames[index][1] += volume.Volume(pair[1]) / MixScale
 	}
 
+	m.summed = m.integer
 	m.integer = m.integer[:0]
 }
 
@@ -270,7 +276,9 @@ func (m *StereoMixer) AddPremix(d Data) error {
 	}
 
 	if d.Pos < 0 || d.Pos > len(m.Frames) || len(d.Data) > len(m.Frames)-d.Pos {
-		return fmt.Errorf("stereo premix outside tick: offset %d, length %d", d.Pos, len(d.Data))
+		return fmt.Errorf("stereo premix outside tick: offset %d, length %d",
+			d.Pos,
+			len(d.Data))
 	}
 
 	g := d.PanMatrix.Apply(d.Volume)
@@ -292,12 +300,35 @@ func (m *StereoMixer) ApplyMaster(gain volume.Volume) {
 func (m *StereoMixer) ApplyMasterRamp(gain volume.Volume, prefix []volume.Volume) {
 	m.tailGain = gain
 	if m.Graph != nil {
-		m.Graph.process(m.Frames, gain, prefix, false)
+		m.Graph.process(m, gain, prefix, false)
 		m.applyWidth()
 		return
 	}
 
 	prefix = prefix[:min(len(prefix), len(m.Frames))]
+	if len(m.summed) == len(m.Frames) && (gain != 1 || len(prefix) != 0) {
+		for index, pair := range m.Frames {
+			level := gain
+			if index < len(prefix) {
+				level = prefix[index]
+			}
+
+			for lane, sample := range pair {
+				units := m.summed[index][lane]
+				if sample != volume.Volume(units)/MixScale {
+					units = int32(sample * MixScale)
+				}
+
+				units = int32(float64(units) * float64(level))
+				m.summed[index][lane] = units
+				m.Frames[index][lane] = volume.Volume(units) / MixScale
+			}
+		}
+
+		m.applyWidth()
+		return
+	}
+
 	for index, value := range prefix {
 		m.Frames[index][0] = value.ApplySingle(m.Frames[index][0])
 		m.Frames[index][1] = value.ApplySingle(m.Frames[index][1])
@@ -311,12 +342,28 @@ func (m *StereoMixer) ApplyMasterRamp(gain volume.Volume, prefix []volume.Volume
 	}
 }
 
+func (m *StereoMixer) ApplyMonoDAC(dac *CardDAC) bool {
+	if dac == nil || !dac.mono {
+		return false
+	}
+
+	if m.Graph != nil {
+		m.graphDAC = dac
+	} else {
+		dac.Stereo(m.Frames)
+		clear(m.summed)
+	}
+
+	return true
+}
+
 func (m *StereoMixer) UseIntegerOutput() {
 	m.width.apply = applyIntegerWidth
 }
 
 func (m *StereoMixer) applyWidth() {
-	m.width.process(m.Frames)
+	m.width.process(m)
+	m.summed = nil
 }
 
 func (m *StereoMixer) SetVoiceTails(source VoiceTailSource, frames int) {
@@ -347,8 +394,10 @@ func (m *StereoMixer) Drain() bool {
 		size = min(size, cap(m.Frames))
 	}
 
+	dac := m.graphDAC
 	m.Begin(size, m.width.separation)
-	graph.process(m.Frames, graph.lastGain, nil, true)
+	m.graphDAC = dac
+	graph.process(m, graph.lastGain, nil, true)
 	m.applyWidth()
 	return true
 }

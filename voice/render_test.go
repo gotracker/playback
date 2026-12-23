@@ -246,6 +246,33 @@ func TestLongSampleEnd(t *testing.T) {
 	}
 }
 
+func TestLoopCutPosition(t *testing.T) {
+	for _, stereo := range []bool{false, true} {
+		source := &stubRenderSampler{active: true, cut: 46, pos: sampling.Pos{Pos: 62, Frac: 0.25, TrackLoopStep: true}}
+		converter := stubPeriodConverter{samplerAdd: 0.25}
+		details := mixer.Details{SampleRate: 48000, Samples: 909}
+		sink := &stubFilter{}
+		var err error
+		if stereo {
+			bus := &mixing.StereoMixer{}
+			bus.Begin(details.Samples, 1)
+			err = RenderStereoAndTick[stubPeriod](source, converter, details, sink, bus, 0)
+		} else {
+			details.Mix = &mixing.Mixer{Channels: 2}
+			details.Panmixer = &stubDetailPanMixer{matrix: &stubPanMatrix{factorL: 1, factorR: 1}}
+			_, err = RenderAndTick[stubPeriod](source, converter, &stubPanMatrix{}, details, sink)
+		}
+
+		if got := source.setPosValue; err != nil || sink.endFrame != 46 || got.Pos != 73 || got.Frac != 0.75 || got.PreviousForwardFrame() != 73 {
+			t.Fatalf("stereo=%t end=%d pos=%+v err=%v",
+				stereo,
+				sink.endFrame,
+				got,
+				err)
+		}
+	}
+}
+
 func TestReverseSampleEnd(t *testing.T) {
 	position := sampling.Pos{Pos: 7}
 	position.SetPhase(^uint32(0))

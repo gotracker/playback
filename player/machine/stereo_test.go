@@ -15,6 +15,7 @@ import (
 	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/voice/mixer"
 )
 
 type stereoTestVoice struct {
@@ -77,6 +78,27 @@ func TestEchoMixModes(t *testing.T) {
 	}
 }
 
+func TestReverbAndQuirkOverrides(t *testing.T) {
+	engine := premixFixture(0)
+	engine.channels = make([]channel[stubPeriod, stubGV, stubGV, stubGV, stubPan], 1)
+	engine.us.SongReverbOverride.Set(false)
+	engine.us.Quirks.Profile.Set("ft2.10")
+	engine.us.Quirks.FT2ExtendedZeroSpeedOverride.Set(false)
+	if err := engine.SetChannelReverb(0, true); err != nil || engine.channels[0].reverb || len(engine.echoes.slots) != 0 {
+		t.Fatal("song enabled reverb despite explicit disable", err)
+	}
+
+	if resolveQuirks(engine.ms.Quirks, engine.us).FT2ExtendedZeroSpeed {
+		t.Fatal("individual quirk did not take priority over tracker profile")
+	}
+
+	engine.us.Reset()
+	engine.us.Quirks.Profile.Set("ft2.10")
+	if err := engine.SetChannelReverb(0, true); err != nil || !engine.channels[0].reverb || !resolveQuirks(engine.ms.Quirks, engine.us).FT2ExtendedZeroSpeed {
+		t.Fatal("override survived song reset", err)
+	}
+}
+
 func TestReverbRackDrain(t *testing.T) {
 	var rack echoSlots
 	rack.enablePlate(8)
@@ -130,6 +152,76 @@ func TestEchoMiddleSubtract(t *testing.T) {
 	}
 }
 
+func TestDualOPL2Output(t *testing.T) {
+	newChip := func(pitch uint8) *opl2.Chip {
+		chip := opl2.NewChip(48000, false)
+		chip.WriteReg(0x20, 0x21)
+		chip.WriteReg(0x23, 0x21)
+		chip.WriteReg(0x60, 0xf0)
+		chip.WriteReg(0x63, 0xf0)
+		chip.WriteReg(0xa0, pitch)
+		chip.WriteReg(0xb0, 0x31)
+		return chip
+	}
+
+	dual := opl2Synth{chip: newChip(0x57), right: newChip(0xd1)}
+	left, right := newChip(0x57), newChip(0xd1)
+	var buffer mixer.Buffer
+	for _, frames := range []int{257, 431} {
+		got, _, err := dual.RenderTick(nil, mixer.Details{Samples: frames, Buffer: &buffer})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		first, second := make([]int32, frames), make([]int32, frames)
+		left.GenerateBlock2(uint(frames), first)
+		right.GenerateBlock2(uint(frames), second)
+		if slices.Equal(first, second) {
+			t.Fatal("test pitches did not produce distinct signals")
+		}
+
+		for frame := range frames {
+			want := volume.StaticMatrix{volume.Volume(first[frame]) / 32768, volume.Volume(second[frame]) / 32768}
+			if got.Data[frame].Channels != 2 || got.Data[frame].StaticMatrix != want {
+				t.Fatalf("frame %d: got %v, want %v",
+					frame,
+					got.Data[frame],
+					want)
+			}
+		}
+	}
+}
+
+func TestOpalPreamp(t *testing.T) {
+	stream := newOpalOutput(44100)
+	buffer := make(mixing.MixBuffer, 1)
+	for _, test := range []struct {
+		level, factor int
+	}{
+		{26, 3341},
+		{36, 4626},
+		{48, 6169},
+		{64, 8225},
+	} {
+		stream.setPreamp(test.level)
+		for sample := range 32768 {
+			stream.phase = 0
+			stream.previous = [2]int16{int16(sample), -int16(sample)}
+			stream.render(buffer)
+			for side, input := range stream.previous {
+				want := max(-32768, min(32767, (int(input)*test.factor+2048)>>12))
+				if got := buffer[0].Get(side).ToIntSample(16); int(got) != want {
+					t.Fatalf("preamp %d sample %d: got %d, want %d",
+						test.level,
+						input,
+						got,
+						want)
+				}
+			}
+		}
+	}
+}
+
 func TestOpalResampling(t *testing.T) {
 	for _, rate := range []int{8000, 44100, 48000} {
 		stream := newOpalOutput(rate)
@@ -174,7 +266,7 @@ func TestOpalResampling(t *testing.T) {
 			fraction := int64(float64(remainder)*65536/float64(rate) + 0.5)
 			for side, prev := range raw[pos] {
 				want := int64(prev) + (int64(raw[pos+1][side])-int64(prev))*fraction/65536
-				if pair.StaticMatrix[side] != volume.Volume(want)*(6169.0/(1<<27)) {
+				if pair.StaticMatrix[side] != mixing.VolumeFromMixUnits(want*6169) {
 					t.Fatalf("%d Hz frame %d side %d: got %g want %d",
 						rate,
 						frame,

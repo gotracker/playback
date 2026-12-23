@@ -6,8 +6,6 @@ import (
 	"github.com/gotracker/opl2"
 
 	"github.com/gotracker/playback/index"
-	"github.com/gotracker/playback/mixing/panning"
-	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/player/machine/settings"
@@ -18,7 +16,7 @@ import (
 
 type factory struct {
 	accepts func(any) bool
-	create  func(song.Data, settings.UserSettings, any, bool) (MachineTicker, error)
+	create  func(song.Data, settings.UserSettings, any, settings.Playback) (MachineTicker, error)
 }
 
 var factoryRegistry []factory
@@ -46,10 +44,10 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		return ok
 	}
 
-	entry.create = func(songData song.Data, us settings.UserSettings, value any, rhythm bool) (MachineTicker, error) {
+	entry.create = func(songData song.Data, us settings.UserSettings, value any, playback settings.Playback) (MachineTicker, error) {
 		var m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 		m.arpeggios = pitchOps
-		m.opl2Rhythm = rhythm
+		m.audio = playback
 		m.ms = value.(*config)
 		if m.ms == nil {
 			return nil, fmt.Errorf("nil machine settings from songdata: %T",
@@ -57,32 +55,25 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		}
 
 		m.songData = songData
-		if provider, ok := songData.(interface{ GetMixProfile() panning.MixProfile }); ok && us.MixProfile == panning.Default {
-			us.MixProfile = provider.GetMixProfile()
-		}
-
-		originalMix := us.MixProfile == panning.Original
-		us.MixProfile = us.MixProfile.Resolve(us.SoftPanning)
 		m.us = us
-		var resampler *sampling.Resampler
-		if provider, ok := songData.(interface{ GetResampler() *sampling.Resampler }); ok {
-			resampler = provider.GetResampler()
-		}
-
-		if resampler == nil {
-			resampler = us.Resampler
-			if source, ok := songData.(interface{ IsAmiga() bool }); ok && source.IsAmiga() && us.Paula != sampling.PaulaOff && us.Paula <= sampling.PaulaAuto {
-				m.paula = &sampling.PaulaSettings{Model: us.Paula}
-			}
-		}
-
-		if source, ok := songData.(interface{ UsesSoundBlasterFilter() bool }); ok && us.SoundBlasterFilter && source.UsesSoundBlasterFilter() {
-			m.soundBlaster = new(soundBlasterMix)
-		}
 
 		// Apply quirks overrides (user profile or flag overrides)
 		msCopy := *m.ms
 		msCopy.Quirks = resolveQuirks(msCopy.Quirks, us)
+		if skip := msCopy.Quirks.DoNotProcessEffectsOnMutedChannels; skip != m.ms.Quirks.DoNotProcessEffectsOnMutedChannels {
+			m.channelOrder = make([]index.Channel, 0, songData.GetNumChannels())
+			if err := songData.ForEachChannel(false, func(ch index.Channel) (bool, error) {
+				cs := songData.GetChannelSettings(ch)
+				if cs.IsEnabled() && !(skip && cs.IsMuted()) {
+					m.channelOrder = append(m.channelOrder, ch)
+				}
+
+				return true, nil
+			}); err != nil {
+				return nil, err
+			}
+		}
+
 		m.ms = &msCopy
 
 		order := songData.GetInitialOrder()
@@ -124,18 +115,18 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			return nil, err
 		}
 
-		if provider, ok := songData.(interface{ GetSampleMix() *song.SampleMix }); ok {
-			m.sampleMix = provider.GetSampleMix()
-		}
-
-		master := volume.Volume(1)
-		if m.sampleMix == nil {
+		m.sampleMix = m.ms.SampleMix(songData, &us)
+		master, songLevel := volume.Volume(1), volume.Volume(1)
+		if m.audio.Gains.UseSongPreamp(m.sampleMix) || len(us.Cards) > 1 && m.sampleMix == nil {
 			mv, err := song.GetMixingVolume[TMixingVolume](songData)
 			if err != nil {
 				return nil, err
 			}
 
-			master = mv.ToVolume()
+			songLevel = mv.ToVolume()
+			if len(us.Cards) < 2 {
+				master = m.audio.Gains.Master(songData, m.audio.FM, songLevel)
+			}
 		}
 
 		if err := m.SetMixingVolume(master); err != nil {
@@ -150,9 +141,11 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			m.echoes.enablePlate(us.SongReverbDepth)
 		}
 
-		m.opl2Enabled = songData.IsOPL2Enabled()
-
 		mpnpc := sys.GetMaxPastNotesPerChannel()
+		if m.sampleMix != nil && us.EnableNewNoteActions {
+			mpnpc = max(mpnpc, 1)
+		}
+
 		if mpnpc > 0 {
 			past := channels * mpnpc
 			if us.EnableNewNoteActions && m.ms.MaxMixChannels > 0 {
@@ -163,11 +156,33 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			m.pastNotes = newPastNotes(len(m.virtualOutputs))
 		}
 
-		if err := m.pool.prepare(m.VoiceSlots(), us.VoiceBudget); err != nil {
+		assignments, err := us.CardAssignments(channels)
+		if err != nil {
 			return nil, err
 		}
 
-		if err := m.initChannels(resampler, originalMix); err != nil {
+		budget := us.VoiceBudget
+		if len(us.Cards) > 1 {
+			m.rack = newCardRack(songData, &us, assignments, m.VoiceSlots())
+			for number := range m.rack.cards {
+				card := &m.rack.cards[number]
+				card.master = 1
+				if card.audio.Gains.UseSongPreamp(m.sampleMix) {
+					card.master = card.audio.Gains.Master(songData, card.audio.FM, songLevel)
+				}
+			}
+
+			m.audio.TickSamples = m.rack.cards[0].audio.TickSamples
+			if m.rack.limited && budget.MaxPhysical == 0 {
+				budget.MaxPhysical = m.VoiceSlots()
+			}
+		}
+
+		if err := m.pool.prepare(m.VoiceSlots(), budget); err != nil {
+			return nil, err
+		}
+
+		if err := m.initChannels(); err != nil {
 			return nil, err
 		}
 
@@ -179,6 +194,16 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		if err := m.echoes.setup(songData, us.MissingPlugin, us.VST2Host, us.SlotHost); err != nil {
 			m.Close()
 			return nil, err
+		}
+
+		if m.rack != nil && len(m.echoes.slots) != 0 {
+			for number := 1; number < len(m.rack.cards); number++ {
+				effects := &m.rack.cards[number].effects
+				if err := effects.setup(songData, nil, nil, nil); err != nil {
+					m.Close()
+					return nil, err
+				}
+			}
 		}
 
 		if err := initTick(&m.ticker, &m, tickerSettings{
@@ -208,7 +233,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 				clear(m.pool.slots)
 				m.pastNotes = newPastNotes(len(m.virtualOutputs))
 				m.bpm, m.tempo, m.gv = m.songData.GetInitialBPM(), m.songData.GetInitialTempo(), gv
-				return m.initChannels(resampler, originalMix)
+				return m.initChannels()
 			}
 		}
 
@@ -218,10 +243,16 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	factoryRegistry = append(factoryRegistry, entry)
 }
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) initChannels(resampler *sampling.Resampler, originalMix bool) error {
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) initChannels() error {
+	var pcmChannels [settings.MaxCards]int
 	for i := range m.channels {
 		ch := index.Channel(i)
 		cs := m.songData.GetChannelSettings(ch)
+		audio, card := &m.audio, 0
+		if m.rack != nil {
+			card = m.rack.assignment[i]
+			audio = &m.rack.cards[card].audio
+		}
 
 		rc := &m.actualOutputs[ch]
 		rc.OutputFilter = nil
@@ -237,6 +268,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) init
 		}
 
 		rc.GetOPL2Chip = func() *opl2.Chip {
+			if m.rack != nil {
+				return m.rack.cards[card].fm.chip
+			}
+
 			return m.opl2
 		}
 
@@ -258,10 +293,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) init
 		rc.GlobalVolume = volume.Volume(1)
 
 		c := &m.channels[ch]
+		c.card = card
 		c.enabled = cs.IsEnabled()
 		c.reverb = m.us.SongReverb
-		c.cv = m.ms.VoiceFactory.NewVoice(voice.VoiceConfig[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]{
-			PC:                 m.ms.PeriodConverter,
+		config := voice.VoiceConfig[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]{
 			OPLChannel:         cs.GetOPLChannel(),
 			InitialVolume:      initialVolume,
 			InitialMixing:      initialMixing,
@@ -270,11 +305,26 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) init
 			Vol0Optimization:   cs.GetVol0OptimizationSettings(),
 			CubicInterpolation: m.us.CubicInterpolation,
 			IntegerMixer:       m.sampleMix != nil,
-			OriginalMix:        originalMix,
-			Resampler:          resampler,
-			Paula:              m.paula,
-		})
+		}
+
+		if route := audio.ChannelPan; route != nil {
+			config.FixedPan.Set(route(i))
+		}
+
+		c.cv = m.ms.NewVoice(audio, config)
 		c.memory = cs.GetMemory()
+		if m.sampleMix != nil {
+			if profile, ok := c.memory.(interface{ UseQuarterPeriods() }); ok {
+				profile.UseQuarterPeriods()
+			}
+		}
+
+		if audio.FM == settings.FMOPL3 && cs.GetOPLChannel().IsValid() {
+			if profile, ok := c.memory.(interface{ UseOPL3Portamento() }); ok {
+				profile.UseOPL3Portamento()
+			}
+		}
+
 		rc.StartVoice(c.cv, func() {}) // can't remove this channel, as it's hard-wired into actual
 		c.target.ActionTick.Reset()
 
@@ -291,7 +341,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) init
 			return err
 		}
 
-		m.SetChannelMute(ch, cs.IsMuted())
+		muted := cs.IsMuted()
+		if limit := audio.ChannelLimit; limit > 0 && cs.IsEnabled() && !muted && !cs.GetOPLChannel().IsValid() {
+			pcmChannels[card]++
+			muted = pcmChannels[card] > limit
+		}
+
+		m.SetChannelMute(ch, muted)
 		m.SetChannelMixingVolume(ch, initialMixing)
 		m.SetChannelVolume(ch, initialVolume)
 		m.SetChannelPan(ch, initialPan)

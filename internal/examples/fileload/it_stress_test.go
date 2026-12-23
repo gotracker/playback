@@ -158,7 +158,7 @@ func (work itWorkload) player(tb testing.TB) machine.MachineTicker {
 }
 
 func TestITBackgroundResampling(t *testing.T) {
-	render := func(background, overrides bool, global sampling.Mode) []mixing.StereoFrame {
+	render := func(background, overrides bool, global *sampling.Resampler) []mixing.StereoFrame {
 		data := (itWorkload{channels: 1, speed: 2, noteRows: 1}).song()
 		data.Instruments[0].Static.NewNoteAction = note.ActionContinue
 		if overrides {
@@ -167,7 +167,7 @@ func TestITBackgroundResampling(t *testing.T) {
 			data.Instruments[1].Static.Resampler = sampling.NewResampler(sampling.SINC8)
 		}
 
-		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true, Resampler: sampling.NewResampler(global)})
+		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true, Resampler: global})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,12 +201,18 @@ func TestITBackgroundResampling(t *testing.T) {
 			mode = sampling.Nearest
 		}
 
-		want := render(background, false, mode)
-		got := render(background, true, sampling.Linear)
-		if slices.Equal(want, render(background, false, sampling.Linear)) || !slices.Equal(got, want) {
+		want := render(background, false, sampling.NewResampler(mode))
+		got := render(background, true, sampling.NewResampler(sampling.Linear))
+		linear := render(background, false, sampling.NewResampler(sampling.Linear))
+		if slices.Equal(want, linear) || !slices.Equal(got, want) {
 			t.Fatalf("background=%t: voice did not retain mode %d across instrument switch",
 				background,
 				mode)
+		}
+
+		if !slices.Equal(linear, render(background, true, sampling.NewResamplerOverride(sampling.Linear))) {
+			t.Fatalf("background=%t: explicit interpolation did not override both metadata levels",
+				background)
 		}
 	}
 }
@@ -1200,6 +1206,133 @@ func TestITChannelTail(t *testing.T) {
 
 	if !out.Stereo.Drain() || len(out.Stereo.Frames) != 6 || out.Stereo.Frames[0] == (mixing.StereoFrame{}) || out.Stereo.Drain() {
 		t.Fatal("expected six low-pass filter tail frames after the cut")
+	}
+}
+
+func TestITRackGUSClocks(t *testing.T) {
+	renderBlock := func(channels int, rack bool) []volume.Volume {
+		t.Helper()
+		data := (itWorkload{channels: channels, speed: 4, noteRows: 4}).song()
+		row := data.Patterns[0][0].(layout.Row[period.Linear])
+		clear(row[1:])
+		user := settings.UserSettings{Player: settings.PlayerIT214, Platform: settings.PlatformGUS}
+		outputs := 2
+		if rack {
+			outputs = 4
+			user.Cards = []settings.Platform{settings.PlatformGUS, settings.PlatformGUS}
+			user.CardMap = append(slices.Repeat([]int{1}, 32), slices.Repeat([]int{2}, 16)...)
+			data.ChannelSettings[32].InitialPanning = data.ChannelSettings[0].InitialPanning
+			row[32] = row[0]
+		}
+
+		engine, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := sampler.NewSampler(48000, outputs, 1, nil)
+		var samples []volume.Volume
+		out.OnSpeakers = func(_ render.RowRender, block []volume.Volume) { samples = append(samples, block...) }
+		for range 2 {
+			if err := engine.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return samples
+	}
+
+	front, rear, rack := renderBlock(32, false), renderBlock(16, false), renderBlock(48, true)
+	if len(rack) != 2*len(front) || len(front) != len(rear) || slices.Equal(front, rear) {
+		t.Fatal("expected two independent GUS rates on a common timeline")
+	}
+
+	for index := range front {
+		offset := index/2*4 + index%2
+		if rack[offset] != front[index] || rack[offset+2] != rear[index] {
+			t.Fatalf("GUS clock or sample history mismatch at sample %d",
+				index)
+		}
+	}
+}
+
+func TestITRackVoiceBudget(t *testing.T) {
+	const channels = 40
+	for _, test := range []struct{ first, budget, want int }{{20, 0, 40}, {36, 0, 36}, {36, 34, 34}, {40, 0, 32}} {
+		data := (itWorkload{channels: channels, speed: 4, noteRows: 4}).song()
+		for _, inst := range data.Instruments {
+			inst.Static.VoiceFilter = filter.Info{}
+		}
+
+		user := settings.UserSettings{Player: settings.PlayerIT214, Cards: []settings.Platform{settings.PlatformGUS, settings.PlatformGUS}, UseHardwareLimits: true}
+		user.VoiceBudget.MaxPhysical = test.budget
+		for slot := range channels {
+			card := 1
+			if slot >= test.first {
+				card = 2
+			}
+
+			user.CardMap = append(user.CardMap, card)
+		}
+
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(48000)
+		var stats mixing.Telemetry
+		out.Stereo.Telemetry = &stats
+		for range 2 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if stats.Voices.Physical != test.want || stats.Voices.Virtual != channels-test.want {
+				t.Fatalf("rack limits %+v: %+v",
+					test,
+					stats.Voices)
+			}
+		}
+	}
+}
+
+func TestITGUSVoiceBudget(t *testing.T) {
+	const channels = 40
+	work := itWorkload{channels: channels, speed: 4, noteRows: 4}
+	for _, test := range []struct {
+		limits       bool
+		budget, want int
+	}{
+		{false, 0, channels},
+		{true, 0, 32},
+		{true, 12, 12},
+		{true, 36, 32},
+	} {
+		user := settings.UserSettings{Player: settings.PlayerIT214, Platform: settings.PlatformGUS, UseHardwareLimits: test.limits}
+		user.VoiceBudget.MaxPhysical = test.budget
+		data := work.song()
+		for _, inst := range data.Instruments {
+			inst.Static.VoiceFilter = filter.Info{}
+		}
+
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(48000)
+		var stats mixing.Telemetry
+		out.Stereo.Telemetry = &stats
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if stats.Voices.Physical != test.want || stats.Voices.Virtual != channels-test.want {
+			t.Fatalf("GUS limits %+v: %+v",
+				test,
+				stats.Voices)
+		}
 	}
 }
 

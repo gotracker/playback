@@ -81,7 +81,7 @@ func (p Panning) FMA(multiplier, add float32) Panning {
 
 func (p Panning) Fine() Panning {
 	if p < fineLeft {
-		return fineLeft + (p*256+7)/15
+		return fineLeft + (p*256+8)/15
 	}
 
 	return p

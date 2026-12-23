@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"slices"
+
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/format/common"
 	"github.com/gotracker/playback/format/it/channel"
@@ -10,6 +12,7 @@ import (
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/song"
 )
@@ -39,6 +42,50 @@ type Song[TPeriod period.Period] struct {
 
 func (s *Song[TPeriod]) GetSampleMix() *song.SampleMix {
 	return s.SampleMix
+}
+
+func (s *Song[TPeriod]) ITPlaybackCopy(replay settings.ITReplay) song.Data {
+	player := *s
+	player.ChannelSettings = slices.Clone(s.ChannelSettings)
+	if len(player.ChannelSettings) != 0 && player.ChannelSettings[0].Memory.Shared != nil {
+		shared := *player.ChannelSettings[0].Memory.Shared
+		shared.IgnoreHighOffset = replay.IgnoreHighOffset
+		shared.NoTempoSlides = replay.NoTempoSlides
+		shared.BasicVolumeColumn = replay.BasicVolumeColumn
+		shared.NoFilterMacros = replay.NoFilterMacros
+		shared.RestartPortaSample = replay.RestartPortaSample
+		shared.LegacyMultiSample = replay.LegacyMultiSample
+		shared.LegacyCombinedPorta = replay.LegacyCombinedPorta
+		if replay.ClassicFilters {
+			shared.ExtendedFilterRange = false
+		}
+
+		for idx := range player.ChannelSettings {
+			player.ChannelSettings[idx].Memory.Shared = &shared
+		}
+	}
+
+	if replay.NoVolumeSwing || replay.NoInstrumentFilters {
+		player.Instruments = slices.Clone(s.Instruments)
+		for slot, original := range s.Instruments {
+			if original == nil {
+				continue
+			}
+
+			inst := *original
+			if replay.NoVolumeSwing {
+				inst.Static.VolumeVariation = 0
+			}
+
+			if replay.NoInstrumentFilters && inst.Static.VoiceFilter.Name == "itresonant" {
+				inst.Static.VoiceFilter = filter.Info{}
+			}
+
+			player.Instruments[slot] = &inst
+		}
+	}
+
+	return &player
 }
 
 func (s *Song[TPeriod]) VisitBefore(target index.Order, targetRow index.Row, visit func(index.Order, index.Row) bool) {

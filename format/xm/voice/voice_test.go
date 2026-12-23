@@ -11,6 +11,7 @@ import (
 	xmSystem "github.com/gotracker/playback/format/xm/system"
 	xmVolume "github.com/gotracker/playback/format/xm/volume"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
@@ -75,6 +76,77 @@ func TestXMVoiceSetupAndSample(t *testing.T) {
 	}
 	if fv := v.GetFinalVolume(); fv <= 0 {
 		t.Fatalf("expected final volume > 0, got %v", fv)
+	}
+}
+
+func TestXMSilentLoopLifetime(t *testing.T) {
+	for _, integer := range []bool{false, true} {
+		cfg := voiceCore.VoiceConfig[period.Linear, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
+			PC: xmPeriod.LinearConverter, IntegerMixer: integer,
+		}
+
+		cfg.Vol0Optimization.Enabled = true
+		cfg.Vol0Optimization.MaxRowsAt0 = 3
+		current := New(cfg).(*xmVoice[period.Linear])
+		inst := makeXMInstrument()
+		data := inst.Inst.(*instrument.PCM[xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning])
+		data.Sample = pcm.NewSample(make([]byte, 33), 33, 1, pcm.SampleDataFormat8BitSigned)
+		data.Loop = &loop.Normal{Settings: loop.Settings{End: 33}}
+		if err := current.Setup(&inst); err != nil {
+			t.Fatal(err)
+		}
+
+		current.Attack()
+		for range 3 {
+			current.vol0Opt.ObserveVolume(0)
+		}
+
+		if current.IsDone() == integer {
+			t.Fatalf("integer=%t: unexpected silent loop retirement",
+				integer)
+		}
+
+		current.Stop()
+		if !current.IsDone() {
+			t.Fatal("explicit stop did not retire the loop")
+		}
+	}
+}
+
+func TestXMCutAcrossShortBlocks(t *testing.T) {
+	current := makeXMVoice().(*xmVoice[period.Linear])
+	inst := makeXMInstrument()
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.PrepareVolumeRamp(44100, 64, 1, panning.Compatible)
+	past := current.CloneBackground(nil).(*xmVoice[period.Linear])
+	if !past.BeginCutRamp() {
+		t.Fatal("could not start cut")
+	}
+
+	for block, end := range []int{0, 0, 10} {
+		past.PrepareVolumeRamp(44100, 16, 1, panning.Compatible)
+		if got := past.CutFrame(); got != end {
+			t.Fatalf("block %d: cut frame %d, want %d",
+				block,
+				got,
+				end)
+		}
+
+		if err := past.Tick(); err != nil || past.IsDone() != (end != 0) {
+			t.Fatalf("block %d: done %t, err %v",
+				block,
+				past.IsDone(),
+				err)
+		}
+	}
+
+	source := past.voicer
+	if next := current.CloneBackground(past); next != past || past.voicer != source || past.IsDone() || current.IsDone() {
+		t.Fatal("retired cut slot or sampler not reused independently")
 	}
 }
 

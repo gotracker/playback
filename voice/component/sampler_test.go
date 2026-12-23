@@ -602,6 +602,65 @@ func TestOneFrameLoopLookahead(t *testing.T) {
 	}
 }
 
+func TestAlignPortaLoop(t *testing.T) {
+	sample := pcm.NewSample(make([]byte, 37), 37, 1, pcm.SampleDataFormat8BitSigned)
+	current := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{Begin: 4, End: 37}}, nil)
+	current.settings.IntegerLinear = true
+	for _, frame := range []int{4, 36, 37, 38, 69, 70, 71} {
+		pos := current.GetPos().WithIncrement(sampling.NewIncrement(0.5))
+		pos.Pos = frame
+		pos.SetPhase(0x32101234)
+		current.SetPos(pos)
+		current.AlignPortaLoop()
+		want := frame
+		if frame == 37 || frame == 70 {
+			want = 4
+		}
+
+		if got := current.GetPos(); got.Phase() != pos.Phase() || got.Pos != want {
+			t.Fatalf("portamento at %d: got %+v",
+				frame,
+				got)
+		}
+	}
+}
+
+func TestWrappedAttackForward(t *testing.T) {
+	raw := make([]byte, 63)
+	raw[len(raw)-1] = 96
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	current := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{End: len(raw)}}, nil)
+	current.settings.Resampler = sampling.OpenMPTResampler()
+	current.unkeyed.mixVol = 1
+	start := sampling.Pos{Frac: 0.25}
+	wrapped := sampling.Pos{Pos: len(raw), Frac: 0.25}
+	want := current.GetSample(wrapped).Get(0)
+	if want == 0 || current.GetSample(start).Get(0) != 0 {
+		t.Fatal("first-pass history must be distinct from the wrapped tail")
+	}
+
+	current.SetWrappedLoopStart(true)
+	var block [18]volume.Volume
+	end := current.RenderMono(block[:], start, 1)
+	if block[0] != want || current.GetSample(start).Get(0) != want {
+		t.Fatal("reattack lost the wrapped filter history")
+	}
+
+	current.SetPos(end)
+	if current.GetSample(start).Get(0) != 0 {
+		t.Fatal("wrapped attack survived leaving the lookahead window")
+	}
+
+	current.settings.IntegerLinear = true
+	current.SetPos(wrapped)
+	current.Release()
+	current.Attack()
+	current.SetPos(start)
+	if current.GetSample(start).Get(0) != want {
+		t.Fatal("same-instrument retrigger lost the wrapped filter history")
+	}
+}
+
 func TestWrappedAttackPingPong(t *testing.T) {
 	raw := make([]byte, 64)
 	for frame := range raw {
@@ -622,6 +681,16 @@ func TestWrappedAttackPingPong(t *testing.T) {
 	if empty.WrappedLoopStart() {
 		t.Fatal("missing sample carried a loop")
 	}
+
+	for _, frame := range []int{52, 53, 68, 69} {
+		forward.SetPos(sampling.Pos{Pos: frame}.WithIncrement(sampling.NewIncrement(0.5)))
+		if forward.WrappedLoopStart() != (frame == 53 || frame == 68) {
+			t.Fatalf("unexpected last mixed frame at %d",
+				frame)
+		}
+	}
+
+	forward.SetPos(sampling.Pos{Pos: 53})
 
 	for _, it := range []bool{false, true} {
 		bounce := makePCMSampler(sample, &loop.PingPong{Settings: loop.Settings{End: len(raw)}, IT: it}, nil)
@@ -1208,6 +1277,13 @@ func TestInstrumentResampler(t *testing.T) {
 	current.Setup(settings)
 	if current.GetSample(pos).Get(0) != 0.25 || background.GetSample(pos).Get(0) != 0.5 {
 		t.Fatal("new note did not inherit linear or changed the background note")
+	}
+
+	settings.InstrumentResampler = sampling.NewResampler(sampling.Nearest)
+	settings.Resampler = sampling.NewResamplerOverride(sampling.Linear)
+	current.Setup(settings)
+	if current.GetSample(pos).Get(0) != 0.25 || background.GetSample(pos).Get(0) != 0.5 {
+		t.Fatal("explicit linear interpolation did not supersede the instrument for the new note")
 	}
 }
 

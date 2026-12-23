@@ -53,6 +53,10 @@ func PrepareSample[TPeriod Period](source RenderSampler[TPeriod], pc period.Peri
 		pending.PrepareSampleSwap(pos, step, details.Samples)
 	}
 
+	if pos.TrackLoopStep {
+		pos = pos.WithIncrement(step)
+	}
+
 	return pos, step, nil
 }
 
@@ -135,22 +139,32 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	}
 
 	pan := rs.GetFinalPan()
-	if end := SampleEndFrame(rs, pos, samplerAdd, details.Samples); end > 0 {
+	end := SampleEndFrame(rs, pos, samplerAdd, details.Samples)
+	if end > 0 {
 		if sink, ok := out.(interface{ PrepareSampleEnd(int, panning.Position) }); ok {
 			sink.PrepareSampleEnd(end, pan)
 		}
 	}
 
+	storePosition := func(next sampling.Pos) error {
+		if pos.TrackLoopStep && end > 0 && end < details.Samples {
+			next = pos
+			next.Advance(samplerAdd * sampling.Increment(end))
+		}
+
+		return rs.SetPos(next)
+	}
+
 	if bus != nil {
 		next := bus.MixVoiceFixed(slot, pan, rs, out, pos, samplerAdd)
-		return nil, rs.SetPos(next)
+		return nil, storePosition(next)
 	}
 
 	data := details.PrepareVoiceData(pan)
 	next := details.Mix.MixVoiceFixed(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
 
 	// reflect the sampling position back to the voice
-	if err := rs.SetPos(next); err != nil {
+	if err := storePosition(next); err != nil {
 		return nil, err
 	}
 

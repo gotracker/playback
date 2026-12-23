@@ -42,7 +42,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Setup(settings SamplerSetting
 		settings.SustainLoop = &loop.Disabled{}
 	}
 
-	if settings.InstrumentResampler != nil {
+	if settings.InstrumentResampler != nil && !settings.Resampler.OverridesMetadata() {
 		settings.Resampler = settings.InstrumentResampler
 		settings.Paula = nil
 	}
@@ -51,6 +51,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Setup(settings SamplerSetting
 		settings.CubicInterpolation = settings.Resampler.Mode() == sampling.Cubic
 	}
 
+	settings.DownmixToMono = settings.DownmixToMono && settings.Sample != nil && settings.Sample.Channels() > 1
 	s.settings = settings
 	s.paula = nil
 	if settings.Paula != nil && settings.Paula.Model != sampling.PaulaOff {
@@ -71,13 +72,33 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) WrappedLoopStart() bool {
 		return false
 	}
 
-	frame, wrapped := forward.CalcPos(s.unkeyed.pos.Pos, s.settings.Sample.Length())
+	frame, wrapped := forward.CalcPos(s.unkeyed.pos.PreviousForwardFrame(), s.settings.Sample.Length())
 	return wrapped && frame-forward.Begin < loop.LookaheadFrames
 }
 
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) AlignPortaLoop() {
+	pos := &s.unkeyed.pos
+	forward, ok := s.activeLoop().(*loop.Normal)
+	if !ok || !pos.TrackLoopStep || pos.IsReverse() || pos.Pos < forward.End || forward.Length() <= 0 {
+		return
+	}
+
+	boundary := pos.Pos - (pos.Pos-forward.End)%forward.Length()
+	if pos.PreviousForwardFrame() < boundary {
+		pos.Pos = forward.Begin
+	}
+}
+
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetWrappedLoopStart(wrapped bool) {
-	bounce, ok := s.settings.WholeLoop.(*loop.PingPong)
-	s.keyed.wrappedStart = wrapped && ok && bounce.Begin == 0 && bounce.End > loop.LookaheadFrames
+	s.keyed.wrappedStart = false
+	if wrapped {
+		switch active := s.settings.WholeLoop.(type) {
+		case *loop.Normal:
+			s.keyed.wrappedStart = active.Begin == 0 && active.End > loop.LookaheadFrames
+		case *loop.PingPong:
+			s.keyed.wrappedStart = active.Begin == 0 && active.End > loop.LookaheadFrames
+		}
+	}
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Reset() {
@@ -178,7 +199,10 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetPos(pos sampling.Pos) {
 // GetPos returns the current position of the sampler in the pcm data (and loops)
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetPos() sampling.Pos {
 	pos := s.unkeyed.pos
-	if bounce, ok := s.activeLoop().(*loop.PingPong); ok {
+	active := s.activeLoop()
+	_, forward := active.(*loop.Normal)
+	pos.TrackLoopStep = forward && s.settings.IntegerLinear
+	if bounce, ok := active.(*loop.PingPong); ok {
 		pos.SetPingPongMode(bounce.Begin, bounce.End, bounce.IT, bounce.Imprecise)
 	} else {
 		pos.SetPingPong(0, 0, false)
@@ -191,6 +215,10 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetPos() sampling.Pos {
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Attack() {
 	if s.paula != nil {
 		s.paula.Reset()
+	}
+
+	if s.settings.IntegerLinear && s.WrappedLoopStart() {
+		s.SetWrappedLoopStart(true)
 	}
 
 	s.slimKeyModulator.Attack()
@@ -242,6 +270,10 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetDefaultVolume() TVolume {
 }
 
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetNumChannels() int {
+	if s.settings.DownmixToMono {
+		return 1
+	}
+
 	if s.settings.Sample == nil {
 		return 0
 	}
@@ -262,12 +294,10 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 	}
 
 	mode := s.settings.Resampler.Mode()
-	if bounce, ok := active.(*loop.PingPong); ok {
-		if s.keyed.wrappedStart && bounce == s.settings.WholeLoop && pos.Pos >= 0 && pos.Pos < loop.LookaheadFrames && pos.Pos < bounce.End-loop.LookaheadFrames {
-			pos.Pos += bounce.Length()
-		} else if s.settings.CubicInterpolation || mode >= sampling.SINC8LP {
-			pos.Pos, pos.Frac = pos.InterpolationPosition()
-		}
+	if s.keyed.wrappedStart && active == s.settings.WholeLoop && pos.Pos >= 0 && pos.Pos < loop.LookaheadFrames && pos.Pos < active.Length()-loop.LookaheadFrames {
+		pos.Pos += active.Length()
+	} else if _, ok := active.(*loop.PingPong); ok && (s.settings.CubicInterpolation || mode >= sampling.SINC8LP) {
+		pos.Pos, pos.Frac = pos.InterpolationPosition()
 	}
 
 	read := func(delta int) volume.Matrix {
@@ -396,6 +426,10 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos, lengt
 		}
 
 		return volume.Matrix{}
+	}
+
+	if s.settings.DownmixToMono {
+		return data.AsMono()
 	}
 
 	return data

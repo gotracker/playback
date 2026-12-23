@@ -71,6 +71,7 @@ type itVoice[TPeriod Period] struct {
 	integerMixer       bool
 	originalMix        bool
 	resampler          *sampling.Resampler
+	paula              *sampling.PaulaSettings
 
 	// finals
 	gain        gainRamp
@@ -103,6 +104,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 		integerMixer:            config.IntegerMixer,
 		originalMix:             config.OriginalMix,
 		resampler:               config.Resampler,
+		paula:                   config.Paula,
 		pitchAndFilterEnvShared: true,
 		panEnabled:              config.PanEnabled,
 		random:                  *rand.NewPCG(rand.Uint64(), rand.Uint64()),
@@ -123,6 +125,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 	v.pan.Setup(component.PanModulatorSettings[itPanning.Panning]{
 		Enabled:    config.PanEnabled,
 		InitialPan: config.InitialPan,
+		FixedPan:   config.FixedPan,
 	})
 
 	v.vol0Opt.Setup(config.Vol0Optimization)
@@ -331,11 +334,14 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 			*sample = component.Sampler[TPeriod, itVolume.FineVolume, itVolume.Volume]{}
 		}
 
+		_, fixed := v.pan.FixedPan()
 		sample.Setup(component.SamplerSettings[TPeriod, itVolume.FineVolume, itVolume.Volume]{
+			DownmixToMono:       fixed,
 			IntegerLinear:       v.integerMixer,
 			Sample:              d.Sample,
 			CubicInterpolation:  v.cubicInterpolation,
 			Resampler:           v.resampler,
+			Paula:               v.paula,
 			InstrumentResampler: inst.Static.Resampler,
 			DefaultVolume:       inst.GetDefaultVolume(),
 			MixVolume:           itVolume.MaxItFineVolume,
@@ -514,6 +520,7 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		originalMix:             v.originalMix,
 		vibrato:                 v.vibrato,
 		resampler:               v.resampler,
+		paula:                   v.paula,
 		inst:                    v.inst,
 		background:              background,
 		pitchAndFilterEnvShared: v.pitchAndFilterEnvShared,
@@ -614,6 +621,11 @@ func (v *itVoice[TPeriod]) updateFinal() error {
 }
 
 func (v *itVoice[TPeriod]) updateFinalPan() {
+	if pan, fixed := v.pan.FixedPan(); fixed {
+		v.finalPan = pan
+		return
+	}
+
 	pan := v.pan.GetPan()
 	legacy := v.inst != nil && v.inst.Static.LegacyPitchPan
 	if !legacy {

@@ -36,3 +36,8 @@ func (data *Data) SetIntegerOutputSeparation(separation float32) {
 		apply:      applyIntegerPremixWidth,
 	}
 }
+
+func (data *Data) SetIntegerOutputRamp(gain volume.Volume, prefix []volume.Volume) {
+	data.outputWidth.gain = gain
+	data.outputWidth.prefix = prefix
+}

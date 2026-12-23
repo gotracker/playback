@@ -3,6 +3,8 @@ package render
 import (
 	"testing"
 
+	"github.com/gotracker/playback/filter"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
 )
@@ -19,6 +21,50 @@ func (stubChannelData) HasCommand() bool                { return false }
 func (stubChannelData) Channel() uint8                  { return 0 }
 func (stubChannelData) String() string                  { return "AAA" }
 func (stubChannelData) ShortString() string             { return "A" }
+
+func TestAudioOutputStageOrder(t *testing.T) {
+	newOutput := func() AudioOutput {
+		output := AudioOutput{DAC: mixing.NewCardDAC(48000, 1, 8, false), Filter: new(SoundBlasterFilter)}
+		output.SetPlaybackRate(48000)
+		return output
+	}
+
+	direct, premix := newOutput(), newOutput()
+	var lowpass filter.SoundBlasterLPF
+	lowpass.SetPlaybackRate(48000)
+	unity := mixing.StereoFrame{1, 1}.ToChannels(2)
+	var retained mixing.MixBuffer
+	var first volume.Matrix
+	for tick := range 3 {
+		var input mixing.StereoFrame
+		if tick == 0 {
+			input = mixing.StereoFrame{0.003, -0.003}
+		}
+
+		stem := mixing.Data{Data: mixing.MixBuffer{input.ToChannels(2)}, SamplesLen: 1, Volume: 1, PanMatrix: unity}
+		mixed := premix.Premix(mixing.ChannelData{stem, stem}, 1, 2, tick != 0)
+		frames := []mixing.StereoFrame{{2 * input[0], 2 * input[1]}}
+		direct.Stereo(frames)
+		for side, gain := range []volume.Volume{1.0 / 128, -1.0 / 128} {
+			if tick != 0 {
+				gain = 0
+			}
+
+			want := lowpass.ProcessChannel(side, gain)
+			if frames[0][side] != want || len(mixed) != 1 || mixed[0].Data[0].Get(side) != want {
+				t.Fatalf("tick %d side %d: expected summed, quantized and filtered PCM %g",
+					tick,
+					side,
+					want)
+			}
+		}
+		if tick == 0 {
+			retained, first = mixed[0].Data, mixed[0].Data[0]
+		} else if retained[0] != first {
+			t.Fatal("reusable output overwrote a previously retained premix")
+		}
+	}
+}
 
 func TestRowTextShortAndLong(t *testing.T) {
 	if got := FormatRowText(NewRowViewModel[stubChannelData](0), false).String(); got != "||" {

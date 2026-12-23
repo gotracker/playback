@@ -301,14 +301,19 @@ func advanceRowOrder[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	var outOrder optional.Value[index.Order]
 	orders := m.songData.GetOrderList()
 	restart := false
+	breakAtEnd := t.mode == LoopST3 && rowSet && desiredRow.breakOrder && !orderSet && row != 0
 	for {
 		if order >= len(orders) || order > 255 || orders[order] == index.InvalidPattern {
-			if restart || t.initial || t.settings.SongLoopCount == 0 {
+			if restart || t.initial || t.settings.SongLoopCount == 0 && !breakAtEnd {
 				return outRow, outOrder, song.ErrStopSong
 			}
 
 			restart, orderUpdated = true, true
-			order, row = int(t.settings.SongLoopStartingOrder), 0
+			order = int(t.settings.SongLoopStartingOrder)
+			if !breakAtEnd {
+				row = 0
+			}
+
 			if order == 0 {
 				for prev := int(t.current.Order) - 1; prev >= 0; prev-- {
 					if orders[prev] == index.InvalidPattern {
@@ -345,6 +350,10 @@ func advanceRowOrder[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		orderUpdated = true
 	}
 
+	if restart && breakAtEnd && order == int(t.current.Order) {
+		orderUpdated = false
+	}
+
 	if t.settings.SongLoopCount >= 0 {
 		var loops []byte
 		if !orderUpdated && m.sharedLoop.remaining != 0 {
@@ -357,7 +366,7 @@ func advanceRowOrder[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			}
 		}
 
-		if err := t.visit(index.Order(order), index.Row(row), loops, restart); err != nil {
+		if err := t.visit(index.Order(order), index.Row(row), loops, restart && !breakAtEnd); err != nil {
 			return outRow, outOrder, err
 		}
 	}

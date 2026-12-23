@@ -161,6 +161,10 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 		data.EffectParameter = mem.special.Coalesce(data.EffectParameter)
 		return specialEffect[TPeriod](data)
 	case 'T': // Set Tempo
+		if mem.Shared != nil && mem.Shared.NoTempoSlides && data.EffectParameter < 0x20 {
+			return nil
+		}
+
 		return SetTempo[TPeriod](data.EffectParameter)
 	case 'U': // Fine Vibrato
 		return FineVibrato[TPeriod](data.EffectParameter)
@@ -173,8 +177,16 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 	case 'Y': // Panbrello
 		return Panbrello[TPeriod](data.EffectParameter)
 	case 'Z': // MIDI Macro
+		if mem.Shared != nil && mem.Shared.NoFilterMacros {
+			return nil
+		}
+
 		return MIDIMacro[TPeriod](data.EffectParameter)
 	case '@' + 28:
+		if mem.Shared != nil && mem.Shared.NoFilterMacros {
+			return nil
+		}
+
 		return SmoothMIDI[TPeriod](data.EffectParameter)
 	default:
 	}

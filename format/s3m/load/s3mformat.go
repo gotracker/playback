@@ -458,6 +458,20 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 
 	schism, openMPT := s3mWriterVersions(f)
 	if !wasModFile {
+		s.ST3MasterVolume = uint8(f.Head.MixingVolume)
+		if st3 && f.Head.TrackerVersion >= 0x1310 {
+			s.ST3GUSVoices = f.Head.UltraClickRemoval
+		}
+
+		switch {
+		case f.Head.FileFormatInformation == 1 && s.ST3MasterVolume < 8:
+			s.ST3MasterVolume = min(127, (s.ST3MasterVolume+1)*16)
+		case s.ST3MasterVolume == 2:
+			s.ST3MasterVolume = 32
+		case s.ST3MasterVolume == 18:
+			s.ST3MasterVolume = 128 + 32
+		}
+
 		s.MixingVolume, s.FMVolume = s3mPreamps(&f.Head, schism, stereoMode || openMPT != 0, st3 && gusAddresses > 1)
 	}
 
@@ -468,6 +482,7 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 		OPLRealRetrig:              openMPT != 0 && openMPT < 0x01290000,
 		OPLPatchSwap:               !wasModFile && (st3 && gusAddresses <= 1 || f.Head.TrackerVersion&0xf000 == 0x3000),
 		IgnoreOffsetRecall:         st3 && f.Head.TrackerVersion <= 0x1301,
+		OffsetWithoutInstrument:    openMPT >= 0x01280000,
 		VolSlideEveryTick:          st300volSlides,
 		ST300Portas:                st300portas,
 		LowPassFilterEnable:        sbFilterEnable,
@@ -526,6 +541,18 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 
 	s.NumChannels = max(lastEnabledChannel, maxPatternChannel) + 1
 	s.ChannelSettings = channels[:s.NumChannels]
+	if wasModFile {
+		s.SampleMix = &song.SampleMix{PreAmp: 0.5}
+	} else if !s.IsOPL2Enabled() {
+		s.SampleMix = &song.SampleMix{PreAmp: volume.Volume(s.MixingVolume) / 128}
+		if !stereoMode {
+			for idx := range s.ChannelSettings {
+				cs := &s.ChannelSettings[idx]
+				cs.PanEnabled = true
+				cs.InitialPanning = s3mPanning.DefaultPanning
+			}
+		}
+	}
 
 	var channelOrders [4][]index.Channel
 	for i, cs := range s.ChannelSettings {

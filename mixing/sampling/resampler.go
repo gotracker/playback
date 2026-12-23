@@ -36,6 +36,7 @@ type polyTable [4096]coefficients
 
 type Resampler struct {
 	mode     Mode
+	override bool
 	fixed    *firTable
 	adaptive *[3]polyTable
 }
@@ -49,6 +50,16 @@ func (resampler *Resampler) Mode() Mode {
 }
 
 func OpenMPTResampler() *Resampler { return NewResampler(SINC8LP) }
+
+func NewResamplerOverride(mode Mode) *Resampler {
+	resampler := NewResampler(mode)
+	resampler.override = true
+	return resampler
+}
+
+func (resampler *Resampler) OverridesMetadata() bool {
+	return resampler != nil && resampler.override
+}
 
 func NewResampler(mode Mode) *Resampler {
 	switch mode {

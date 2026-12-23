@@ -57,6 +57,10 @@ type ScaledEnvelope[T ~uint8 | ~int8] struct {
 }
 
 func (e *ScaledEnvelope[T]) Setup(data envelope.Envelope[T], scale int) {
+	e.SetupWithSettings(EnvelopeSettings[T, int]{Envelope: data}, scale)
+}
+
+func (e *ScaledEnvelope[T]) SetupWithSettings(settings EnvelopeSettings[T, int], scale int) {
 	if e.updater == nil || e.scale != scale {
 		e.scale = scale
 		e.updater = func(start, end T, fraction float64) int {
@@ -65,7 +69,16 @@ func (e *ScaledEnvelope[T]) Setup(data envelope.Envelope[T], scale int) {
 		}
 	}
 
-	e.baseEnvelope.Setup(EnvelopeSettings[T, int]{Envelope: data})
+	e.baseEnvelope.Setup(settings)
+}
+
+func (e *ScaledEnvelope[T]) SetupLinear(settings EnvelopeSettings[T, int], scale int) {
+	e.scale = 0
+	e.updater = func(start, end T, fraction float64) int {
+		return (int(start) + int(fraction*float64(int(end)-int(start)))) * scale
+	}
+
+	e.baseEnvelope.Setup(settings)
 }
 
 func (e ScaledEnvelope[T]) Clone(onFinished voice.Callback) ScaledEnvelope[T] {
