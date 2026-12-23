@@ -24,9 +24,13 @@ const MaxTotalChannels = 64
 type Command uint8
 
 func (c Command) ToRune() rune {
+	const smoothMIDICommand = 0x1c
+
 	switch {
 	case c > 0 && c <= 26:
 		return '@' + rune(c)
+	case c == smoothMIDICommand:
+		return '\\'
 	default:
 		return '?'
 	}

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 	itPanning "github.com/gotracker/playback/format/it/panning"
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/index"
@@ -88,6 +89,31 @@ func (m *macroMachine) SendChannelMIDI(ch index.Channel, message []byte) error {
 func (m *macroMachine) SetChannelPluginParameter(ch index.Channel, parameter int, value float32) error {
 	m.params = append(m.params, parameter)
 	return nil
+}
+
+func TestITMacroDisplay(t *testing.T) {
+	const smoothMIDI = 0x1c
+
+	for _, test := range []struct {
+		command   Command
+		parameter DataEffect
+		want      string
+	}{
+		{smoothMIDI, 0x00, `... .. .. \00`},
+		{smoothMIDI, 0x25, `... .. .. \25`},
+		{smoothMIDI, 0xaf, `... .. .. \AF`},
+		{0x1a, 0x25, "... .. .. Z25"},
+		{0x00, 0x00, "... .. .. ..."},
+		{0x1b, 0x25, "... .. .. ?25"},
+	} {
+		cell := Data[period.Hertz]{What: itfile.ChannelDataFlagCommand, Effect: test.command, EffectParameter: test.parameter}
+		if got := cell.String(); got != test.want {
+			t.Errorf("command %02X: got %q, want %q",
+				test.command,
+				got,
+				test.want)
+		}
+	}
 }
 
 func TestITMacroSysEx(t *testing.T) {
