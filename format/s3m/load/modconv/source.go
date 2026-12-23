@@ -59,42 +59,36 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 		}
 	}
 
-	required, count := 1, 1
-	for idx, order := range file.Head.Order {
-		count = max(count, int(order)+1)
-		if idx < int(file.Head.SongLen) {
-			required = count
-		}
+	required := 1
+	for _, order := range file.Head.Order[:file.Head.SongLen] {
+		required = max(required, int(order)+1)
 	}
 
-	if count > required {
-		blocksPerPattern := channels / width
-		maxPatterns := maxPatternBlocks / blocksPerPattern
-		patternSize := len(modfile.Pattern{}) * channels * len(modfile.Channel{})
-		var sampleSize int
-		for _, header := range file.Head.Instrument {
-			sampleSize += header.Len.Value()
-		}
-
-		maxPayload := maxPatterns*patternSize + sampleSize
-		payload, err := io.ReadAll(io.LimitReader(reader, int64(maxPayload)+1))
-		if err != nil {
-			return nil, err
-		}
-
-		if len(payload) > maxPayload {
-			return nil, errors.New("MOD pattern data exceeds format limit")
-		}
-
-		patternBytes := len(payload) - sampleSize
-		if patternBytes < required*patternSize || patternBytes%patternSize != 0 {
-			return nil, io.ErrUnexpectedEOF
-		}
-
-		count = patternBytes / patternSize
-		reader = bytes.NewReader(payload)
+	blocksPerPattern := channels / width
+	maxPatterns := maxPatternBlocks / blocksPerPattern
+	patternSize := len(modfile.Pattern{}) * channels * len(modfile.Channel{})
+	var sampleSize int
+	for _, header := range file.Head.Instrument {
+		sampleSize += header.Len.Value()
 	}
 
+	maxPayload := maxPatterns*patternSize + sampleSize
+	payload, err := io.ReadAll(io.LimitReader(reader, int64(maxPayload)+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(payload) > maxPayload {
+		return nil, errors.New("MOD pattern data exceeds format limit")
+	}
+
+	patternBytes := len(payload) - sampleSize
+	if patternBytes < required*patternSize || patternBytes%patternSize != 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+
+	count := patternBytes / patternSize
+	reader = bytes.NewReader(payload)
 	file.Patterns = make([]modfile.Pattern, count)
 	for idx := range file.Patterns {
 		pattern := modfile.NewPattern(channels)

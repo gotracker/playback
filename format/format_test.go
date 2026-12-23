@@ -194,6 +194,7 @@ func TestMODUnusedOrders(t *testing.T) {
 		{"padding", 127, 1},
 		{"stored", 1, 2},
 		{"storedWithPadding", 127, 2},
+		{"storedWithoutOrder", 0, 2},
 		{"unlistedPattern", 1, 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -226,6 +227,20 @@ func TestMODUnusedOrders(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("boundedStream", func(t *testing.T) {
+		raw := module(1, 2, pcm)
+		tail := make([]byte, patternSize)
+		stream := bytes.NewBuffer(append(raw, tail...))
+		source, err := modconv.ReadSource(io.LimitReader(stream, int64(len(raw))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !bytes.Equal(source.Samples[0], pcm) || !bytes.Equal(stream.Bytes(), tail) {
+			t.Fatal("expected intact PCM and unread trailing data")
+		}
+	})
 
 	t.Run("wholePatternAmbiguity", func(t *testing.T) {
 		longPCM := append(slices.Clone(pcm), make([]byte, patternSize)...)
