@@ -50,7 +50,12 @@ func (data MixBuffer) addIntegerStems(stems ChannelData) {
 
 			gain := stem.PanMatrix.Apply(stem.Volume)
 			for index := max(start, stem.Pos); index < min(end, stem.Pos+len(stem.Data)); index++ {
-				pair := gain.ApplyToMatrix(stem.Data[index-stem.Pos]).AsStereo()
+				sample := stem.Data[index-stem.Pos]
+				if sample.Channels == 0 {
+					continue
+				}
+
+				pair := gain.ApplyToMatrix(sample).AsStereo()
 				sums[index-start][0] += int64(pair.Get(0) * MixScale)
 				sums[index-start][1] += int64(pair.Get(1) * MixScale)
 			}

@@ -81,6 +81,52 @@ func TestMixBufferAddBounds(t *testing.T) {
 	MatrixMix(gain).Mix(nil, src)
 }
 
+func TestMixBufferZeroChannelFrames(t *testing.T) {
+	gain := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}
+	signal := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{0.25, -0.5}}
+	src := make(MixBuffer, 3)
+	src[1] = signal
+	dst := MixBuffer{{}, {}, signal}
+
+	MatrixMix(gain).Mix(dst, src)
+	if dst[0] != (volume.Matrix{}) || dst[1] != signal || dst[2] != signal {
+		t.Fatalf("mix with empty frames: got %+v",
+			dst)
+	}
+
+	src.Reset(len(src))
+	dst.Add(0, src, gain)
+	if dst[0] != (volume.Matrix{}) || dst[1] != signal || dst[2] != signal {
+		t.Fatalf("adding reset buffer changed destination: %+v",
+			dst)
+	}
+}
+
+func TestZeroChannelPremix(t *testing.T) {
+	gain := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}
+	src := make(MixBuffer, 3)
+	src[1] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{0.25, -0.5}}
+	stems := ChannelData{{Data: src, PanMatrix: &gain, Volume: 1}}
+	bus := StereoMixer{Frames: make([]StereoFrame, len(src))}
+	if err := bus.AddPremix(stems[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	stems.UseIntegerStems()
+	var flat MixBuffer
+	flat.Flatten(len(src), []ChannelData{stems})
+	for index, want := range []StereoFrame{{}, {0.25, -0.5}, {}} {
+		pair := StereoFrame{flat[index].Get(0), flat[index].Get(1)}
+		if bus.Frames[index] != want || pair != want {
+			t.Fatalf("frame %d: direct %v, integer %v, want %v",
+				index,
+				bus.Frames[index],
+				pair,
+				want)
+		}
+	}
+}
+
 func TestIntegerOutputBounds(t *testing.T) {
 	frames := []StereoFrame{{0.5, -0.25}, {1, -1}}
 	src := MixBuffer{

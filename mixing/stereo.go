@@ -284,6 +284,10 @@ func (m *StereoMixer) AddPremix(d Data) error {
 	g := d.PanMatrix.Apply(d.Volume)
 	dst := m.Frames[d.Pos:][:len(d.Data)]
 	for i, s := range d.Data {
+		if s.Channels == 0 {
+			continue
+		}
+
 		v := g.ApplyToMatrix(s).AsStereo()
 		dst[i][0] += v.StaticMatrix[0]
 		dst[i][1] += v.StaticMatrix[1]
