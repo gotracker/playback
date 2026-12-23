@@ -18,9 +18,18 @@ func isMODSong(data song.Data) bool {
 
 func (user *UserSettings) PreparePlayback(data song.Data) (song.Data, Playback) {
 	user.ApplyPlayerDefaults()
-	user.ApplyPlatformDefaults()
+	if len(user.Cards) == 1 {
+		*user = user.ForCard(0)
+	} else {
+		user.ApplyPlatformDefaults()
+	}
+
 	data = user.Player.App().PrepareSong(data, user)
-	data, mode := user.prepareFM(data)
+	var mode FMMode
+	if len(user.Cards) < 2 {
+		data, mode = user.prepareFM(data)
+	}
+
 	if provider, ok := data.(interface{ GetMixProfile() panning.MixProfile }); ok && user.MixProfile == panning.Default {
 		user.MixProfile = provider.GetMixProfile()
 	}

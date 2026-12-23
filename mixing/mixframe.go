@@ -4,10 +4,10 @@ import "github.com/gotracker/playback/mixing/volume"
 
 const MixScale = 1 << 27
 
-type mixFrame [2]int32
+type mixFrame [2]int64
 
-func integerProduct(input, level volume.Volume) int32 {
-	return int32(float64(input) * float64(level) * MixScale)
+func integerProduct(input, level volume.Volume) int64 {
+	return int64(float64(input) * float64(level) * MixScale)
 }
 
 func (frame *mixFrame) addGain(left, right volume.Volume, gain StereoFrame) {

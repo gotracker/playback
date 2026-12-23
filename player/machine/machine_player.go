@@ -1,19 +1,17 @@
 package machine
 
 import (
+	"fmt"
+
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/volume"
+	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/voice"
 )
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderPlayerVoices(frame renderFrame) ([]mixing.Data, error) {
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderPlayerVoices(frame renderFrame, renderer render.VoiceRenderer) ([]mixing.Data, error) {
 	count, rate := frame.details.Samples, int(frame.details.SampleRate)
-	renderer := m.audio.Renderer
-	if m.rack != nil {
-		renderer = m.rack.cards[frame.card].audio.Renderer
-	}
-
 	renderer.Begin(rate, count)
 	for slot := range m.actualOutputs {
 		if m.rack != nil && m.rack.assignment[slot] != frame.card {
@@ -35,33 +33,34 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 			gain = 0
 		}
 
-		if err := voice.FinishTick(current, renderer.MixVoice(current, gain)); err != nil {
+		target := renderer
+		if send := m.echoSend(slot, frame.stereo, false); send != nil {
+			st3, ok := renderer.(render.ScreamTrackerRenderer)
+			if !ok {
+				return nil, fmt.Errorf("renderer %T does not support effect sends",
+					renderer)
+			}
+
+			if !send.active {
+				send.begin(count, frame.details.SampleRate, frame.details.StereoSeparation, frame.stereo)
+				send.st3 = st3.BeginSend(send.st3)
+			}
+
+			target = render.ScreamTrackerRenderer{ST3Mixer: send.st3}
+		}
+
+		if err := voice.FinishTick(current, target.MixVoice(current, gain)); err != nil {
 			return nil, err
 		}
 	}
 
-	if frame.card == 0 {
-		m.publishTick(count, rate)
-	}
-
-	var frames []mixing.StereoFrame
 	if frame.stereo != nil {
-		frames = frame.stereo.Frames
-	} else {
-		frames = renderer.OutputBuffer(count)
+		renderer.Render(frame.stereo.Frames)
+		return nil, nil
 	}
 
+	frames := renderer.OutputBuffer(count)
 	renderer.Render(frames)
-	if m.rack != nil {
-		return nil, nil
-	}
-
-	if frame.stereo != nil {
-		m.outputStereo(frame.stereo)
-		return nil, nil
-	}
-
-	m.audio.Stereo(frames)
 	if frame.buffers != nil {
 		frame.details.Buffer = &frame.buffers.slots[0]
 	}

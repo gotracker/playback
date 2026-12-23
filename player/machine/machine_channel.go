@@ -195,7 +195,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		}
 
 		traceChannelValueChangeWithComment(m, ch, "target.Inst", oldID, i, "SetChannelInstrumentByID")
-		inst, _ := m.songData.GetInstrument(i, c.prev.Semitone)
+		inst, _ := m.instrumentSource(c.card).GetInstrument(i, c.prev.Semitone)
 		var ok bool
 		c.target.Inst, ok = inst.(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning])
 		if !ok {
@@ -567,7 +567,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Star
 
 					if compatible {
 						c.newNote.Inst.Set(c.target.Inst)
-						_, key := m.songData.GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
+						_, key := m.instrumentSource(c.card).GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
 						c.newNote.Period.Set(m.periodAtRate(note.Normal(key), c.target.Inst.SampleRate))
 					} else {
 						if ramp := mixing.VoiceRamp(c.cv); ramp != nil && m.actualOutputs[ch].TailFrames() == 0 {

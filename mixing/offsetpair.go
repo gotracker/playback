@@ -18,7 +18,7 @@ func (pair *offsetPair) mix(start, end int, dst []StereoFrame, stem MixBuffer, i
 			units = decayOffset(units)
 			pair[lane] = units
 			if len(integer) != 0 {
-				integer[index][lane] += int32(units)
+				integer[index][lane] += units
 			} else if dst != nil {
 				dst[index][lane] += volume.Volume(units) / MixScale
 			} else {

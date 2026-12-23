@@ -106,6 +106,36 @@ func (mix *ST3Mixer) Begin(rate, frames int) {
 	clear(mix.sums)
 }
 
+func (mix *ST3Mixer) BeginSend(send *ST3Mixer) *ST3Mixer {
+	if send == nil {
+		send = &ST3Mixer{
+			ST3Clock:    mix.ST3Clock,
+			divisor:     mix.divisor,
+			dacClock:    mix.dacClock,
+			mono:        mix.mono,
+			card:        mix.card,
+			cardGain:    mix.cardGain,
+			gus:         mix.gus,
+			interleaved: mix.interleaved,
+			post:        mix.post,
+			output:      mix.output,
+		}
+
+		if mix.paula != nil {
+			send.paula = &paulaOutput{}
+		}
+	}
+
+	if mix.paula != nil {
+		send.paula.settings = mix.paula.settings
+	}
+
+	send.phase, send.scale, send.pendingByte = mix.phase, mix.scale, mix.pendingByte
+	send.sums = slices.Grow(send.sums[:0], len(mix.sums))[:len(mix.sums)]
+	clear(send.sums)
+	return send
+}
+
 func (mix *ST3Mixer) Add(source sampling.SampleStream, pos sampling.Pos, hz, level, pan int, nearest bool) sampling.Pos {
 	step := sampling.Increment((int64(hz) << 16) / int64(mix.clock) << 16)
 	if mix.gus {

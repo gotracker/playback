@@ -16,6 +16,16 @@ type finetuneConverter[Pitch Period] interface {
 	GetPeriodWithFinetune(int, note.Finetune) Pitch
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) instrumentSource(card int) song.Data {
+	if m.rack != nil {
+		if source := m.rack.cards[card].audio.InstrumentSource; source != nil {
+			return source
+		}
+	}
+
+	return m.songData
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) periodAtRate(n note.Note, rate frequency.Frequency) TPeriod {
 	if tuned, ok := m.ms.PeriodConverter.(interface {
 		GetPeriodAtRate(note.Note, frequency.Frequency) TPeriod
@@ -96,12 +106,13 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 	var inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
 	if hasInstrument || normal && c.prev.InstrumentNumber != 0 {
 		number := c.prev.InstrumentNumber
-		if keyboard, ok := m.songData.(instrumentKeyboard); ok && (normal || n == nil) && keyboard.IsUnmappedKey(number, c.prev.Semitone) {
+		source := m.instrumentSource(c.card)
+		if keyboard, ok := source.(instrumentKeyboard); ok && (normal || n == nil) && keyboard.IsUnmappedKey(number, c.prev.Semitone) {
 			return false, nil
 		}
 
 		var ii instrument.InstrumentIntf
-		ii, st = m.songData.GetInstrument(number, c.prev.Semitone)
+		ii, st = source.GetInstrument(number, c.prev.Semitone)
 		inst, _ = ii.(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning])
 		pendingMODSample := m.ticker.mode == LoopMOD && n == nil
 		if hasInstrument && !pendingMODSample {

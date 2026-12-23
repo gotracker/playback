@@ -63,6 +63,16 @@ func (c AmigaConverter) GetPeriod(n note.Note) Amiga {
 	}
 }
 
+func (c AmigaConverter) GetMaxPeriod() Amiga { return c.MaxPeriod }
+
+func AmigaPeriodLimit(pc PeriodConverter[Amiga]) int64 {
+	if bounded, ok := pc.(interface{ GetMaxPeriod() Amiga }); ok {
+		return int64(bounded.GetMaxPeriod())
+	}
+
+	return 1<<16 - 1
+}
+
 func (c AmigaConverter) PortaToNote(p Amiga, delta Delta, target Amiga) (Amiga, error) {
 	return p.PortaTo(delta, target, c.MinPeriod, c.MaxPeriod), nil
 }

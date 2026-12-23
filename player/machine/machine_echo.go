@@ -34,6 +34,7 @@ type echoPath struct {
 	route                             mixing.SourceRoute
 	effect                            filter.EchoFilter
 	bus                               mixing.StereoMixer
+	st3                               *mixing.ST3Mixer
 	active                            bool
 	separation                        float32
 }
@@ -510,6 +511,10 @@ func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequen
 			}
 
 			if path.active {
+				if path.st3 != nil {
+					path.st3.Render(path.bus.Frames)
+				}
+
 				path.swapOffset.SetRenderPeriod(rack.periodFrames, rack.periodPhase)
 				path.bus.FinishIntegerMix(&path.swapOffset)
 			}

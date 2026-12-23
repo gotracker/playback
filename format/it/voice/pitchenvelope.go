@@ -13,11 +13,16 @@ import (
 
 type pitchEnvelope[Pitch Period] = func(Pitch, int, frequency.Frequency) (Pitch, float64)
 
-func pitchEnvelopeFor[Pitch Period]() pitchEnvelope[Pitch] {
-	for _, candidate := range [...]any{linearEnvelope, hertzEnvelope, amigaEnvelope} {
+func pitchEnvelopeFor[Pitch Period](pc period.PeriodConverter[Pitch]) pitchEnvelope[Pitch] {
+	for _, candidate := range [...]any{linearEnvelope, hertzEnvelope} {
 		if shift, ok := candidate.(pitchEnvelope[Pitch]); ok {
 			return shift
 		}
+	}
+
+	amiga, _ := any(pc).(period.PeriodConverter[period.Amiga])
+	if shift, ok := any(amigaEnvelope(period.AmigaPeriodLimit(amiga))).(pitchEnvelope[Pitch]); ok {
+		return shift
 	}
 
 	return func(base Pitch, _ int, _ frequency.Frequency) (Pitch, float64) { return base, 1 }
@@ -49,11 +54,13 @@ func hertzEnvelope(pitch period.Hertz, modifier int, _ frequency.Frequency) (per
 	return period.Hertz(min(int64(pitch)*ratio>>16, math.MaxInt32)), 1
 }
 
-func amigaEnvelope(pitch period.Amiga, modifier int, _ frequency.Frequency) (period.Amiga, float64) {
-	if pitch == 0 {
-		return 0, 1
-	}
+func amigaEnvelope(limit int64) pitchEnvelope[period.Amiga] {
+	return func(pitch period.Amiga, modifier int, _ frequency.Frequency) (period.Amiga, float64) {
+		if pitch == 0 {
+			return 0, 1
+		}
 
-	ratio := itpitch.CoarseFixed(-modifier)
-	return period.Amiga(min(max(int64(pitch)*ratio>>16, 1), math.MaxUint16)), 1
+		ratio := itpitch.CoarseFixed(-modifier)
+		return period.Amiga(min(max(int64(pitch)*ratio>>16, 1), limit)), 1
+	}
 }

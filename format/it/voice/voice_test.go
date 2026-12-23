@@ -418,14 +418,35 @@ func TestITLowPitchEnvelope(t *testing.T) {
 	}
 }
 
+func TestITAmigaEnvelopeBounds(t *testing.T) {
+	for _, test := range []struct {
+		pc         period.PeriodConverter[period.Amiga]
+		base, want period.Amiga
+	}{
+		{itPeriod.AmigaConverter, 60000, math.MaxUint16},
+		{itPeriod.LegacyLinearConverter{}, 80000, 160000},
+		{itPeriod.LegacyLinearConverter{ModPlug: true}, math.MaxInt32, math.MaxInt32},
+	} {
+		current := New[period.Amiga](voiceCore.VoiceConfig[period.Amiga, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{PC: test.pc}).(*itVoice[period.Amiga])
+		current.pitchEnv.Setup(envelope.Envelope[int8]{Enabled: true, Values: []envelope.Point[int8]{{Y: -24}}}, 8)
+		if got, _ := current.applyPitchEnvelope(test.base); got != test.want {
+			t.Errorf("%T envelope on %d: got %d, want %d",
+				test.pc,
+				test.base,
+				got,
+				test.want)
+		}
+	}
+}
+
 func TestITPitchEnvelope(t *testing.T) {
 	for _, key := range []note.Normal{36, 60} {
 		for _, level := range []int8{-32, -24, -3, 0, 3, 24, 32} {
 			for _, filterMode := range []bool{false, true} {
 				env := envelope.Envelope[int8]{Enabled: true, Values: []envelope.Point[int8]{{Y: level}}}
-				linear := itVoice[period.Linear]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Linear]()}
-				amiga := itVoice[period.Amiga]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Amiga]()}
-				hertz := itVoice[period.Hertz]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Hertz]()}
+				linear := itVoice[period.Linear]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Linear](itPeriod.LinearConverter)}
+				amiga := itVoice[period.Amiga]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor(itPeriod.AmigaConverter)}
+				hertz := itVoice[period.Hertz]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Hertz](itPeriod.HertzConverter{})}
 				linear.pitchEnv.Setup(env, 8)
 				amiga.pitchEnv.Setup(env, 8)
 				hertz.pitchEnv.Setup(env, 8)

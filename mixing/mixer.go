@@ -51,8 +51,8 @@ func (data MixBuffer) addIntegerStems(stems ChannelData) {
 			gain := stem.PanMatrix.Apply(stem.Volume)
 			for index := max(start, stem.Pos); index < min(end, stem.Pos+len(stem.Data)); index++ {
 				pair := gain.ApplyToMatrix(stem.Data[index-stem.Pos]).AsStereo()
-				sums[index-start][0] += int32(pair.Get(0) * MixScale)
-				sums[index-start][1] += int32(pair.Get(1) * MixScale)
+				sums[index-start][0] += int64(pair.Get(0) * MixScale)
+				sums[index-start][1] += int64(pair.Get(1) * MixScale)
 			}
 
 			residuals := stem.residuals
@@ -73,7 +73,7 @@ func (data MixBuffer) addIntegerStems(stems ChannelData) {
 
 				value := stem.Data[residual.frame].Get(residual.lane)
 				if value == volume.Volume(residual.units)/MixScale {
-					sums[index-start][residual.lane] += residual.units - int32(value*MixScale)
+					sums[index-start][residual.lane] += residual.units - int64(value*MixScale)
 				}
 			}
 		}
@@ -126,7 +126,7 @@ func (data *MixBuffer) Flatten(samplesLen int, row []ChannelData) {
 
 			sample := &(*data)[index]
 			for lane := 0; lane < sample.Channels; lane++ {
-				units := int32(float64(sample.StaticMatrix[lane]*MixScale) * float64(level))
+				units := integerProduct(sample.StaticMatrix[lane], level)
 				sample.StaticMatrix[lane] = volume.Volume(units) / MixScale
 			}
 		}

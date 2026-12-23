@@ -98,6 +98,33 @@ func TestITAutoVibratoWaves(t *testing.T) {
 	}
 }
 
+func TestITAmigaVibratoBounds(t *testing.T) {
+	for _, test := range []struct {
+		pc    period.PeriodConverter[period.Amiga]
+		base  period.Amiga
+		limit int64
+	}{
+		{itPeriod.AmigaConverter, math.MaxUint16, math.MaxUint16},
+		{itPeriod.LegacyLinearConverter{}, 80000, math.MaxInt32},
+		{itPeriod.LegacyLinearConverter{}, math.MaxInt32, math.MaxInt32},
+	} {
+		var current AutoVibratoModulator[period.Amiga]
+		current.settings.PC = test.pc
+		current.keyed.wave, current.keyed.depth = -64, 4*256
+		got, ratio, err := amigaVibrato(&current, test.base)
+		fixed := min(itAutoSlide(int64(test.base)<<8, 4), test.limit<<8)
+		if err != nil || got != period.Amiga(fixed>>8) || ratio != float64(fixed&^255)/float64(fixed) {
+			t.Errorf("%T vibrato on %d: got %d, ratio %g, want fixed %d: %v",
+				test.pc,
+				test.base,
+				got,
+				ratio,
+				fixed,
+				err)
+		}
+	}
+}
+
 func TestModPlugAutoVibrato(t *testing.T) {
 	var current AutoVibratoModulator[period.Amiga]
 	current.Setup(autovibrato.AutoVibratoSettings[period.Amiga]{

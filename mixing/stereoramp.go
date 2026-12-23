@@ -60,7 +60,7 @@ func (r *StereoRamp) ApplyStem(data *Data, unity panning.PanMixer) {
 			value := input.ApplySingle(level)
 			if r.IntegerMixer && (value >= 0.125 || value <= -0.125) {
 				units := integerProduct(input, level)
-				if int32(value*MixScale) != units {
+				if int64(value*MixScale) != units {
 					data.residuals = append(data.residuals, stemResidual{frame, lane, units})
 				}
 			}

@@ -352,7 +352,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 	}
 
 	if audio.Renderer != nil && !frame.draining {
-		return m.renderPlayerVoices(frame)
+		mixData, err := m.renderPlayerVoices(frame, audio.Renderer)
+		if err != nil {
+			return nil, err
+		}
+
+		return m.finishVoices(frame, echoes, offset, mixData, 0)
 	}
 
 	var mixData []mixing.Data
@@ -518,6 +523,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 		return nil, err
 	}
 
+	return m.finishVoices(frame, echoes, offset, mixData, remaining)
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) finishVoices(frame renderFrame, echoes *echoSlots, offset *mixing.SampleOffsets, mixData []mixing.Data, remaining int) ([]mixing.Data, error) {
 	if frame.card == 0 {
 		if frame.draining {
 			m.publishDrain(frame.details.Samples)

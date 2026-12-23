@@ -2,7 +2,7 @@ package mixing
 
 import "github.com/gotracker/playback/mixing/volume"
 
-type stereoSum[Sample ~int32 | ~float32, Frame ~[2]Sample] struct{}
+type stereoSum[Sample ~int64 | ~float32, Frame ~[2]Sample] struct{}
 
 func (stereoSum[Sample, Frame]) Mix(dst, src []Frame) {
 	for index, pair := range src {
@@ -12,4 +12,4 @@ func (stereoSum[Sample, Frame]) Mix(dst, src []Frame) {
 }
 
 type StereoSum = stereoSum[volume.Volume, StereoFrame]
-type integerSum = stereoSum[int32, mixFrame]
+type integerSum = stereoSum[int64, mixFrame]

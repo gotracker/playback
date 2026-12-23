@@ -63,7 +63,7 @@ func amigaVibrato(mod *AutoVibratoModulator[period.Amiga], pitch period.Amiga) (
 		return pitch, 1, nil
 	}
 
-	fixed := min(max(itAutoSlide(int64(pitch)<<8, -delta), 256), math.MaxUint16<<8)
+	fixed := min(max(itAutoSlide(int64(pitch)<<8, -delta), 256), period.AmigaPeriodLimit(mod.settings.PC)<<8)
 	whole := fixed >> 8
 	return period.Amiga(whole), float64(whole<<8) / float64(fixed), nil
 }

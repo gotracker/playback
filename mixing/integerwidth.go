@@ -39,11 +39,11 @@ func applyIntegerWidth(bus *StereoMixer, separation float32) {
 		if index < len(bus.summed) {
 			sum := bus.summed[index]
 			if pair[0] == volume.Volume(sum[0])/MixScale {
-				left = int64(sum[0])
+				left = sum[0]
 			}
 
 			if pair[1] == volume.Volume(sum[1])/MixScale {
-				right = int64(sum[1])
+				right = sum[1]
 			}
 		}
 

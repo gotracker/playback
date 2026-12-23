@@ -194,6 +194,64 @@ func TestRackCardPreamp(t *testing.T) {
 	}
 }
 
+func TestSingleCardOverride(t *testing.T) {
+	calls := 0
+	user := settings.UserSettings{
+		Cards: []settings.Platform{settings.PlatformSB16},
+		ConfigureCard: func(card *settings.UserSettings) {
+			calls++
+			if card.Platform != settings.PlatformSB16 || !card.OpenMPTOPL3 {
+				t.Fatal("SB16 defaults missing before override")
+			}
+			card.OpenMPTOPL3 = false
+		},
+	}
+
+	_, audio := user.PreparePlayback(rhythmSong(t, 2))
+	if calls != 1 || audio.FM != settings.FMOPL2 {
+		t.Fatalf("single SB16: callback ran %d times, FM mode %v",
+			calls,
+			audio.FM)
+	}
+}
+
+func TestRackRhythmInstruments(t *testing.T) {
+	for kind := byte(3); kind <= 7; kind++ {
+		data := rhythmSong(t, kind)
+		for _, cards := range [][]settings.Platform{
+			{settings.PlatformDefault, settings.PlatformSB16},
+			{settings.PlatformSB16, settings.PlatformDefault},
+		} {
+			user := settings.UserSettings{
+				Cards: cards,
+				ConfigureCard: func(card *settings.UserSettings) {
+					card.OPL2Rhythm = card.Platform == settings.PlatformSB16
+				},
+			}
+
+			for slot, platform := range cards {
+				user.CardMap = []int{slot + 1}
+				energy := rackEnergy(t, data, user)
+				for pair := range cards {
+					active := energy[2*pair]+energy[2*pair+1] > 0
+					if active != (pair == slot && platform == settings.PlatformSB16) {
+						t.Errorf("type %d, cards %q, assigned %d: energy %v",
+							kind,
+							cards,
+							slot,
+							energy)
+					}
+				}
+			}
+		}
+
+		if fmEnergy(renderSequence(t, data, 1)[0]) != 0 {
+			t.Fatalf("type %d altered the source instruments",
+				kind)
+		}
+	}
+}
+
 func TestMixedRackFM(t *testing.T) {
 	data := fmSequence(sequenceCell{inst: 1}, sequenceCell{}, sequenceCell{})
 	data.ChannelSettings[0].Category = s3mfile.ChannelCategoryOPL2Melody

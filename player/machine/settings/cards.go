@@ -62,8 +62,12 @@ func (user UserSettings) ForCard(card int) UserSettings {
 func (user UserSettings) CardPlayback(data song.Data, card, voices int) Playback {
 	user = user.ForCard(card)
 	user.cardVoices = max(1, voices)
-	_, mode := user.prepareFM(data)
+	data, mode := user.prepareFM(data)
 	playback := user.Player.App().NewPlayback(data, &user)
 	playback.OriginalMix, playback.FM = user.originalMix, mode
+	if mode == FMRhythm {
+		playback.InstrumentSource = data
+	}
+
 	return playback
 }

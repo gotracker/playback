@@ -5,7 +5,7 @@ import "cmp"
 type stemResidual struct {
 	frame int
 	lane  int
-	units int32
+	units int64
 }
 
 func compareResidualFrame(residual stemResidual, frame int) int {

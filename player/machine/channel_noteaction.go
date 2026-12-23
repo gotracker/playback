@@ -170,7 +170,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 
 					velocity := byte(min(max(level.ToVolume()*128+0.5, 0), 127))
 					midi := m.MIDIMacroValue(ch, 'c')
-					_, mapped := m.songData.GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
+					_, mapped := m.instrumentSource(c.card).GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
 					key := min(byte(mapped), 127)
 					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, velocity})
 					if velocity != 0 {

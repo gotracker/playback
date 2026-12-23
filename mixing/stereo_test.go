@@ -296,6 +296,57 @@ func TestVoiceWorkersResolveRampOnce(t *testing.T) {
 	}
 }
 
+func TestIntegerMixHeadroom(t *testing.T) {
+	const voices, frames = 128, 512
+	const level = 0.5 * 48 / 128
+	pool, err := NewVoiceWorkers(2, voices, frames)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer pool.Close()
+	var stats Telemetry
+	bus := StereoMixer{Telemetry: &stats}
+	bus.Begin(frames, 1)
+	bus.SetMixProfile(panning.Compatible)
+	bus.BeginIntegerMix()
+	jobs := pool.Jobs(frames)
+	stems := make(ChannelData, voices)
+	unity := &volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}
+	for slot := range jobs {
+		source := &countedRampStream{}
+		source.value = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, -1}}
+		source.ramp.target = StereoFrame{level, level}
+		jobs[slot] = VoiceJob{Slot: slot, Source: source, Filter: source, Step: 1, Pan: panning.CenterAhead}
+		stems[slot] = Data{Data: MixBuffer{source.value}, Volume: level, PanMatrix: unity}
+	}
+
+	pool.Render(voices, &bus, nil, nil)
+	bus.FinishIntegerMix(&SampleOffsets{})
+	stems.UseIntegerStems()
+	var flat MixBuffer
+	flat.Flatten(1, []ChannelData{stems})
+	if stats.BackgroundVoices == 0 || bus.Frames[0] != (StereoFrame{24, -24}) || flat[0].Get(0) != 24 || flat[0].Get(1) != -24 {
+		t.Fatalf("background voices %d, worker mix %v, stem mix %v",
+			stats.BackgroundVoices,
+			bus.Frames[0],
+			flat[0])
+	}
+
+	bus.UseIntegerOutput()
+	bus.ApplyMasterRamp(1.0/32, []volume.Volume{0.75})
+	if bus.Frames[0] != (StereoFrame{18, -18}) || bus.Frames[1] != (StereoFrame{0.75, -0.75}) {
+		t.Fatalf("master gain lost headroom: %v",
+			bus.Frames[:2])
+	}
+
+	pcm := bus.AppendPCM16LE(nil)
+	if pcm[0] != 0xff || pcm[1] != 0x7f || pcm[2] != 0 || pcm[3] != 0x80 {
+		t.Fatalf("incorrect clipping: %x",
+			pcm[:4])
+	}
+}
+
 func TestAdaptiveVoiceWorkers(t *testing.T) {
 	pool, err := NewVoiceWorkers(4, 11, 960)
 	if err != nil {

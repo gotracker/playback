@@ -316,10 +316,10 @@ func (m *StereoMixer) ApplyMasterRamp(gain volume.Volume, prefix []volume.Volume
 			for lane, sample := range pair {
 				units := m.summed[index][lane]
 				if sample != volume.Volume(units)/MixScale {
-					units = int32(sample * MixScale)
+					units = int64(sample * MixScale)
 				}
 
-				units = int32(float64(units) * float64(level))
+				units = int64(float64(units) * float64(level))
 				m.summed[index][lane] = units
 				m.Frames[index][lane] = volume.Volume(units) / MixScale
 			}

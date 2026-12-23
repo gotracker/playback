@@ -13,13 +13,91 @@ import (
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/song"
 )
+
+func TestST3ReverbSend(t *testing.T) {
+	data := s3mSequence([]sequenceCell{{inst: 1}, {}, {}}, false)
+	data.ST3MasterVolume = 128 + 32
+	data.ChannelSettings[0].Category = s3mfile.ChannelCategoryPCMLeft
+	user := settings.UserSettings{Player: settings.PlayerST321, Platform: settings.PlatformSBPro2}
+	newEngine := func() machine.MachineTicker {
+		t.Helper()
+		engine, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return engine
+	}
+
+	dry := newEngine()
+	user.SongReverb = true
+	wet, premix := newEngine(), newEngine()
+	out := pullOutput(8000)
+	out.StereoSeparation = 1
+	if err := dry.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	plain := slices.Clone(out.Stereo.Frames)
+	if err := wet.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	if fmEnergy(plain) == 0 || slices.Equal(plain, out.Stereo.Frames) {
+		t.Error("native ST3 reverb did not change the dry signal")
+	}
+
+	var pcm []byte
+	mixed := sampler.NewSampler(8000, 2, 1, func(block *output.PremixData) {
+		pcm = (mixing.Mixer{Channels: 2}).Flatten(block.SamplesLen, block.Data, block.MixerVolume, sampling.Format16BitLESigned)
+	})
+	if err := premix.Tick(mixed); err != nil || !bytes.Equal(pcm, out.Stereo.AppendPCM16LE(nil)) {
+		t.Fatalf("ST3 reverb premix differs from direct playback: %v",
+			err)
+	}
+
+	if !out.Stereo.Drain() || fmEnergy(out.Stereo.Frames) == 0 {
+		t.Error("missing direct ST3 reverb tail")
+	}
+
+	user.Cards = []settings.Platform{settings.PlatformSBPro2, settings.PlatformSBPro2}
+	user.CardMap = []int{2}
+	rack := newEngine()
+	speakers := sampler.NewSampler(8000, 4, 1, nil)
+	var rear bool
+	speakers.OnSpeakers = func(_ render.RowRender, samples []volume.Volume) {
+		for index, value := range samples {
+			if index%4 < 2 && value != 0 {
+				t.Fatal("secondary ST3 reverb leaked onto the first card")
+			}
+
+			rear = rear || value != 0
+		}
+	}
+
+	if err := rack.Tick(speakers); err != nil {
+		t.Fatal(err)
+	}
+
+	rear = false
+	drain := rack.(interface {
+		DrainSpeakers(*sampler.Sampler) (int, error)
+	})
+	if count, err := drain.DrainSpeakers(speakers); err != nil || count == 0 || !rear {
+		t.Errorf("missing secondary ST3 reverb tail: %d frames, %v",
+			count,
+			err)
+	}
+}
 
 func TestST3SoundBlasterPCM(t *testing.T) {
 	user := settings.UserSettings{Player: settings.PlayerST321, Platform: settings.PlatformSBPro2}

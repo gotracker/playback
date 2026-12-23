@@ -65,8 +65,10 @@ func (LegacyLinearConverter) PortaToNote(pitch period.Amiga, delta period.Delta,
 	return min(target, slideLegacyLinear(pitch, -int64(delta))), nil
 }
 
+func (LegacyLinearConverter) GetMaxPeriod() period.Amiga { return math.MaxInt32 }
+
 func slideLegacyLinear(pitch period.Amiga, delta int64) period.Amiga {
-	return period.Amiga(slideLinear(int64(pitch), -delta, math.MaxInt32))
+	return period.Amiga(slideLinear(int64(pitch), -delta, int64(LegacyLinearConverter{}.GetMaxPeriod())))
 }
 
 func slideLinear(pitch, delta, limit int64) int64 {

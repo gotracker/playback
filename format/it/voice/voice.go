@@ -99,7 +99,7 @@ var (
 
 func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) voice.RenderVoice[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning] {
 	v := &itVoice[TPeriod]{
-		shiftPitch:              pitchEnvelopeFor[TPeriod](),
+		shiftPitch:              pitchEnvelopeFor(config.PC),
 		cubicInterpolation:      config.CubicInterpolation,
 		integerMixer:            config.IntegerMixer,
 		originalMix:             config.OriginalMix,
