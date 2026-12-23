@@ -72,23 +72,49 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 		sampleSize += header.Len.Value()
 	}
 
-	maxPayload := maxPatterns*patternSize + sampleSize
-	payload, err := io.ReadAll(io.LimitReader(reader, int64(maxPayload)+1))
-	if err != nil {
-		return nil, err
+	maxPayload := int64(maxPatterns*patternSize + sampleSize)
+	payloadSize := int64(-1)
+	switch input := reader.(type) {
+	case *bytes.Buffer:
+		payloadSize = int64(input.Len())
+
+	case io.Seeker:
+		if start, err := input.Seek(0, io.SeekCurrent); err == nil {
+			end, seekErr := input.Seek(0, io.SeekEnd)
+			if _, err := input.Seek(start, io.SeekStart); err != nil {
+				return nil, err
+			}
+
+			if seekErr == nil {
+				if end < start {
+					return nil, io.ErrUnexpectedEOF
+				}
+
+				payloadSize = end - start
+			}
+		}
 	}
 
-	if len(payload) > maxPayload {
+	if payloadSize < 0 {
+		payload, err := io.ReadAll(io.LimitReader(reader, maxPayload+1))
+		if err != nil {
+			return nil, err
+		}
+
+		payloadSize = int64(len(payload))
+		reader = bytes.NewReader(payload)
+	}
+
+	if payloadSize > maxPayload {
 		return nil, errors.New("MOD pattern data exceeds format limit")
 	}
 
-	patternBytes := len(payload) - sampleSize
+	patternBytes := int(payloadSize) - sampleSize
 	if patternBytes < required*patternSize || patternBytes%patternSize != 0 {
 		return nil, io.ErrUnexpectedEOF
 	}
 
 	count := patternBytes / patternSize
-	reader = bytes.NewReader(payload)
 	file.Patterns = make([]modfile.Pattern, count)
 	for idx := range file.Patterns {
 		pattern := modfile.NewPattern(channels)

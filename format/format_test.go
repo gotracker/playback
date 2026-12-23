@@ -12,6 +12,9 @@ import (
 
 	"github.com/gotracker/playback/format/mod"
 	"github.com/gotracker/playback/format/s3m/load/modconv"
+	"github.com/gotracker/playback/format/s3m/panning"
+	"github.com/gotracker/playback/format/s3m/volume"
+	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/song"
 )
@@ -206,10 +209,35 @@ func TestMODUnusedOrders(t *testing.T) {
 						hint,
 						loader,
 						err)
-				} else if orders := data.GetOrderList(); len(orders) != 1 || orders[0] != 0 {
+					continue
+				}
+
+				if orders := data.GetOrderList(); len(orders) != 1 || orders[0] != 0 {
 					t.Errorf("hint %q: got orders %v, want [0]",
 						hint,
 						orders)
+				}
+
+				inst, _ := data.GetInstrument(1, 48)
+				if inst == nil {
+					t.Fatalf("hint %q: missing instrument 1", hint)
+				}
+
+				decoded, ok := inst.GetData().(*instrument.PCM[volume.FineVolume, volume.Volume, panning.Panning])
+				if !ok || decoded == nil || decoded.Sample == nil || decoded.Sample.Channels() != 1 || decoded.Sample.Length() != len(pcm) {
+					t.Fatalf("hint %q: expected four mono samples in instrument 1", hint)
+				}
+
+				for frame, want := range []float32{0.25, 0.75, -0.5, -1} {
+					got, err := decoded.Sample.Read()
+					if err != nil || float32(got.Get(0)) != want {
+						t.Errorf("hint %q, frame %d: got %v, error %v, want %g",
+							hint,
+							frame,
+							got,
+							err,
+							want)
+					}
 				}
 			}
 
@@ -227,6 +255,13 @@ func TestMODUnusedOrders(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("failedPayloadRewind", func(t *testing.T) {
+		raw := module(0, 1, pcm)
+		if _, err := modconv.ReadSource(failedRewind{bytes.NewReader(raw)}); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("payload rewind: %v", err)
+		}
+	})
 
 	t.Run("boundedStream", func(t *testing.T) {
 		raw := module(1, 2, pcm)
@@ -264,8 +299,10 @@ func TestMODUnusedOrders(t *testing.T) {
 	t.Run("excessPatternData", func(t *testing.T) {
 		const maxPatterns = 1 << 8
 		raw := module(1, maxPatterns+1, pcm)
-		if _, err := modconv.ReadSource(bytes.NewBuffer(raw)); err == nil {
-			t.Fatal("accepted data beyond the MOD pattern limit")
+		for _, reader := range []io.Reader{bytes.NewReader(raw), io.LimitReader(bytes.NewReader(raw), int64(len(raw)))} {
+			if _, err := modconv.ReadSource(reader); err == nil {
+				t.Fatalf("%T accepted data beyond the MOD pattern limit", reader)
+			}
 		}
 	})
 
