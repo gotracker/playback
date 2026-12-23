@@ -64,23 +64,21 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) RenderFixed(pos sampling.Pos,
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos, step sampling.Increment, lanes ...[]volume.Volume) sampling.Pos {
 	mode := s.settings.Resampler.Mode()
 	view, available := pcm.ViewInterleaved(s.settings.Sample, len(lanes))
-	if !available || s.paula != nil || s.keyed.wrappedStart || mode >= sampling.SINC8LP {
-		for frame := range lanes[0] {
-			sample := s.GetSample(pos.WithIncrement(step))
-			for channel, dst := range lanes {
-				dst[frame] = sample.Get(channel)
-			}
-
-			pos.Advance(step)
-		}
-
-		return pos
+	if !available || s.paula != nil || s.keyed.wrappedStart || s.settings.DownmixToMono {
+		return s.renderScalar(lanes, pos, step)
 	}
 
 	active := s.activeLoop()
-
 	length := s.settings.Sample.Length()
 	unity := pos.WithIncrement(step).UseNearest()
+	if mode >= sampling.SINC8LP {
+		if unity || active != nil && !supportedLoop(active, length) {
+			return s.renderScalar(lanes, pos, step)
+		}
+
+		return fillSinc(lanes, pos, step, &view, length, active, s.unkeyed.mixVol, s.settings.Resampler)
+	}
+
 	if unity || mode == sampling.Nearest {
 		for idx := range lanes[0] {
 			if active == nil && (pos.Pos < 0 || pos.Pos >= length) {
@@ -110,6 +108,78 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderLanes(pos sampling.Pos,
 	}
 
 	return fillCubic(lanes, pos, step, &view, length, active, s.unkeyed.mixVol)
+}
+
+func (s *Sampler[TPeriod, TMixingVolume, TVolume]) renderScalar(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment) sampling.Pos {
+	for frame := range lanes[0] {
+		sample := s.GetSample(pos.WithIncrement(step))
+		for channel, dst := range lanes {
+			dst[frame] = sample.Get(channel)
+		}
+
+		pos.Advance(step)
+	}
+
+	return pos
+}
+
+func canSlideSinc(active loop.Loop, frame int) bool {
+	switch current := active.(type) {
+	case nil, *loop.Legacy:
+		return true
+	case *loop.Normal:
+		return frame < current.End-loop.LookaheadFrames || frame > current.End
+	default:
+		return false
+	}
+}
+
+func fillSinc(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,
+	length int, active loop.Loop, gain volume.Volume, resampler *sampling.Resampler) sampling.Pos {
+	_, pingPong := active.(*loop.PingPong)
+	var windows [4]sampling.SincWindow
+	previous := -1
+	for idx := range lanes[0] {
+		frame, phase := pos.Pos, pos.Phase()
+		if pingPong {
+			read := pos
+			read.Pos, read.Frac = pos.InterpolationPosition()
+			frame, phase = read.Pos, read.Phase()
+		}
+
+		if active == nil && (frame < 0 || frame >= length) {
+			for _, dst := range lanes {
+				dst[idx] = 0
+			}
+
+			previous = -1
+			pos.Advance(step)
+			continue
+		}
+
+		if previous >= 0 && frame == previous+1 && canSlideSinc(active, frame) {
+			base := loop.Tap(active, frame, 4, length) * len(lanes)
+			for channel := range lanes {
+				windows[channel].Push(src.At(base + channel))
+			}
+		} else if previous < 0 || frame != previous {
+			for tap := range 8 {
+				base := loop.Tap(active, frame, tap-3, length) * len(lanes)
+				for channel := range lanes {
+					windows[channel].Set(tap, src.At(base+channel))
+				}
+			}
+		}
+
+		previous = frame
+		for channel, dst := range lanes {
+			dst[idx] = gain.ApplySingle(windows[channel].Filter(resampler, phase, step))
+		}
+
+		pos.Advance(step)
+	}
+
+	return pos
 }
 
 func fillCubic(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment, src *pcm.InterleavedView,

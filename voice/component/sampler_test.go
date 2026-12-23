@@ -1005,6 +1005,10 @@ func BenchmarkNearestBlock(b *testing.B) {
 	benchmarkPCMBlock(b, sampling.Nearest)
 }
 
+func BenchmarkSincBlock(b *testing.B) {
+	benchmarkPCMBlock(b, sampling.SINC8LP)
+}
+
 func benchmarkPCMBlock(b *testing.B, mode sampling.Mode) {
 	for _, layout := range []struct {
 		name     string
@@ -1057,8 +1061,8 @@ func TestPCMBlocksMatchScalar(t *testing.T) {
 
 			for _, sample := range []pcm.Sample{raw, native} {
 				for _, mode := range []loop.Mode{loop.ModeDisabled, loop.ModeNormal, loop.ModeLegacy, loop.ModePingPong, loop.ModeITPingPong} {
-					for _, step := range []float32{0, 0.185, 1, 1.123, 19.75} {
-						for _, interpolation := range []sampling.Mode{sampling.Nearest, sampling.Linear, sampling.Cubic} {
+					for _, step := range []float32{0, 0.185, 1, 1.123, 1.25, 19.75} {
+						for _, interpolation := range []sampling.Mode{sampling.Nearest, sampling.Linear, sampling.Cubic, sampling.SINC8LP, sampling.SINC8} {
 							checkBlockCursor(t, sample, mode, step, interpolation)
 						}
 					}
@@ -1087,7 +1091,7 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 			sampler.Attack()
 			pos = sampling.Pos{}
 		case 6, 7:
-			if interpolation != sampling.Nearest {
+			if interpolation != sampling.Nearest && interpolation < sampling.SINC8LP {
 				continue
 			}
 
@@ -1119,8 +1123,9 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 			t.Fatal("shared sample cursor changed")
 		}
 
+		increment := sampling.NewIncrement(float64(step))
 		for idx := range size {
-			frame := sampler.GetSample(pos)
+			frame := sampler.GetSample(pos.WithIncrement(increment))
 			for channel := range sample.Channels() {
 				got, want := buf[channel][idx], frame.Get(channel)
 				if math.Float32bits(float32(got)) != math.Float32bits(float32(want)) {
@@ -1143,6 +1148,45 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 
 		if next != pos {
 			t.Fatalf("cursor %v != %v",
+				next,
+				pos)
+		}
+	}
+}
+
+func TestSincBlockWindows(t *testing.T) {
+	var data [64]byte
+	for index := range data {
+		data[index] = byte(71*index + index/5)
+	}
+
+	sample := pcm.NewSample(data[:], len(data), 1, pcm.SampleDataFormat8BitSigned)
+	for _, mode := range []loop.Mode{loop.ModeDisabled, loop.ModeNormal, loop.ModeLegacy, loop.ModePingPong, loop.ModeITPingPong} {
+		current := makePCMSampler(sample, loop.NewLoop(mode, loop.Settings{Begin: 9, End: 52}), nil)
+		current.settings.Resampler = sampling.NewResampler(sampling.SINC8LP)
+		pos := current.GetPos()
+		pos.Pos = -1
+		pos.SetPhase(0xabcdef01)
+		step := sampling.NewIncrement(44100.0 / 48000)
+		var block [257]volume.Volume
+		next := current.RenderFixed(pos, step, [4][]volume.Volume{block[:]})
+		for index, got := range block {
+			want := current.GetSample(pos.WithIncrement(step)).Get(0)
+			if got != want {
+				t.Fatalf("mode %d frame %d at %v: %g != %g",
+					mode,
+					index,
+					pos,
+					got,
+					want)
+			}
+
+			pos.Advance(step)
+		}
+
+		if next != pos {
+			t.Fatalf("mode %d: cursor %+v, want %+v",
+				mode,
 				next,
 				pos)
 		}
