@@ -384,8 +384,8 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 
 func integerLinear(start, end volume.Volume, phase uint32) volume.Volume {
 	const sampleUnit = 1 << 15
-	fraction := int32(phase >> 18)
-	delta := int32((end - start) * sampleUnit)
+	fraction := int64(phase >> 18)
+	delta := int64((end - start) * sampleUnit)
 	return start + volume.Volume(fraction*delta/(1<<14))/sampleUnit
 }
 

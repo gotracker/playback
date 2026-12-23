@@ -374,6 +374,36 @@ func TestSamplerIntegerLinear(t *testing.T) {
 	}
 }
 
+func TestSamplerIntegerLinearHeadroom(t *testing.T) {
+	frames := []volume.Matrix{
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{-3}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{3}},
+	}
+
+	sample, err := pcm.DecodeNative(pcm.NewSampleNative(frames, len(frames), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	current := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{End: len(frames)}}, nil)
+	current.unkeyed.mixVol = 1
+	current.settings.IntegerLinear = true
+	for frame, want := range []volume.Volume{1.5, -1.5} {
+		pos := sampling.Pos{Pos: frame}
+		pos.SetPhase(0xc0000000)
+		scalar := current.GetSample(pos).Get(0)
+		var block [1]volume.Volume
+		current.RenderFixed(pos, sampling.NewIncrement(0.125), [4][]volume.Volume{block[:]})
+		if scalar != want || block[0] != want {
+			t.Errorf("frame %d: scalar %g, block %g, want %g",
+				frame,
+				scalar,
+				block[0],
+				want)
+		}
+	}
+}
+
 func TestUnityNearestPhase(t *testing.T) {
 	raw := []byte{0, 16, 32, 64}
 	current := makePCMSampler(pcm.NewSample(raw, 4, 1, pcm.SampleDataFormat8BitSigned), &loop.Normal{Settings: loop.Settings{End: 4}}, nil)
