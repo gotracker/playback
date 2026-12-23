@@ -28,6 +28,60 @@ func (cells snapshotCells) ForEach(fn func(index.Channel, song.ChannelData[itVol
 	return nil
 }
 
+func TestStringRowMIDI(t *testing.T) {
+	const (
+		panbrello  = 0x19
+		midiMacro  = 0x1a
+		smoothMIDI = 0x1c
+		row        = StringRow[period.Hertz](`|... .. .. Y25|... .. .. Z25|... .. .. \25|... .. .. ...|... .. .. [25|` +
+			`... .. .. Z00|... .. .. \00|... .. .. ZFF|... .. .. \FF|`)
+	)
+
+	want := []struct {
+		command channel.Command
+		effect  channel.EffectIT
+	}{
+		{panbrello, channel.Panbrello[period.Hertz](0x25)},
+		{midiMacro, channel.MIDIMacro[period.Hertz](0x25)},
+		{smoothMIDI, channel.SmoothMIDI[period.Hertz](0x25)},
+		{0, nil},
+		{0, nil},
+		{midiMacro, channel.MIDIMacro[period.Hertz](0x00)},
+		{smoothMIDI, channel.SmoothMIDI[period.Hertz](0x00)},
+		{midiMacro, channel.MIDIMacro[period.Hertz](0xff)},
+		{smoothMIDI, channel.SmoothMIDI[period.Hertz](0xff)},
+	}
+
+	visits := 0
+	err := row.ForEach(func(ch index.Channel, data song.ChannelData[itVolume.Volume]) (bool, error) {
+		if int(ch) != visits || visits >= len(want) {
+			t.Fatalf("unexpected channel %d at visit %d",
+				ch,
+				visits)
+		}
+
+		cell := data.(channel.Data[period.Hertz])
+		effect := channel.EffectFactory[period.Hertz](&channel.Memory{}, cell)
+		if cell.Effect != want[ch].command || effect != want[ch].effect {
+			t.Errorf("channel %d: got command %02X and effect %v, want %02X and %v",
+				ch,
+				cell.Effect,
+				effect,
+				want[ch].command,
+				want[ch].effect)
+		}
+
+		visits++
+		return true, nil
+	})
+	if err != nil || visits != len(want) {
+		t.Fatalf("visited %d channels, want %d: %v",
+			visits,
+			len(want),
+			err)
+	}
+}
+
 func TestRowSnapshotCustomCells(t *testing.T) {
 	note, err := StringRow[period.Linear]("").decodeChannel("C-4 01 .. ...")
 	if err != nil {
