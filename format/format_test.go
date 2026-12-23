@@ -2,6 +2,7 @@ package format
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -162,7 +163,7 @@ func TestFormatProbeMOD(t *testing.T) {
 
 func TestMODUnusedOrders(t *testing.T) {
 	const (
-		sampleWords  = 43
+		sampleWords  = 42
 		sampleVolume = 45
 		loopWords    = 49
 		songLength   = 950
@@ -173,13 +174,14 @@ func TestMODUnusedOrders(t *testing.T) {
 	)
 
 	pcm := []byte{0x20, 0x60, 0xc0, 0x80}
-	module := func(order byte, patterns int) []byte {
+	module := func(order byte, patterns int, sample []byte) []byte {
 		raw := make([]byte, headerSize+patterns*patternSize)
-		raw[sampleWords], raw[sampleVolume], raw[loopWords] = byte(len(pcm)/2), 64, 1
+		binary.BigEndian.PutUint16(raw[sampleWords:], uint16(len(sample)/2))
+		raw[sampleVolume], raw[loopWords] = 64, 1
 		raw[songLength], raw[secondOrder] = 1, order
 		copy(raw[signature:], "M.K.")
 		copy(raw[headerSize:], []byte{0x01, 0xac, 0x10, 0x00})
-		return append(raw, pcm...)
+		return append(raw, sample...)
 	}
 
 	for _, test := range []struct {
@@ -192,9 +194,10 @@ func TestMODUnusedOrders(t *testing.T) {
 		{"padding", 127, 1},
 		{"stored", 1, 2},
 		{"storedWithPadding", 127, 2},
+		{"unlistedPattern", 1, 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			raw := module(test.order, test.patterns)
+			raw := module(test.order, test.patterns, pcm)
 			for _, hint := range []string{"", "mod"} {
 				data, loader, err := LoadFromReader(hint, bytes.NewReader(raw))
 				if err != nil || loader != mod.MOD {
@@ -224,9 +227,36 @@ func TestMODUnusedOrders(t *testing.T) {
 		})
 	}
 
-	active := module(1, 1)
+	t.Run("wholePatternAmbiguity", func(t *testing.T) {
+		longPCM := append(slices.Clone(pcm), make([]byte, patternSize)...)
+		full := module(1, 2, longPCM)
+		short := full[:len(full)-patternSize]
+		want := append(make([]byte, patternSize), pcm...)
+		if !bytes.Equal(short, module(1, 1, want)) {
+			t.Fatal("expected identical bytes for both layouts")
+		}
+
+		source, err := modconv.ReadSource(bytes.NewBuffer(short))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(source.Patterns) != 1 || !bytes.Equal(source.Samples[0], want) {
+			t.Fatal("expected one whole pattern and the complete declared sample bank")
+		}
+	})
+
+	t.Run("excessPatternData", func(t *testing.T) {
+		const maxPatterns = 1 << 8
+		raw := module(1, maxPatterns+1, pcm)
+		if _, err := modconv.ReadSource(bytes.NewBuffer(raw)); err == nil {
+			t.Fatal("accepted data beyond the MOD pattern limit")
+		}
+	})
+
+	active := module(1, 1, pcm)
 	active[songLength] = 2
-	padded := module(127, 2)
+	padded := module(127, 2, pcm)
 	for _, test := range []struct {
 		name string
 		raw  []byte

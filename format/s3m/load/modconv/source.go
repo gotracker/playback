@@ -66,15 +66,22 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 	}
 
 	if count > required {
+		const maxPatterns = 1 << 8
+
 		patternSize := len(modfile.Pattern{}) * channels * len(modfile.Channel{})
 		var sampleSize int
 		for _, header := range file.Head.Instrument {
 			sampleSize += header.Len.Value()
 		}
 
-		payload, err := io.ReadAll(io.LimitReader(reader, int64(count*patternSize+sampleSize)))
+		maxPayload := maxPatterns*patternSize + sampleSize
+		payload, err := io.ReadAll(io.LimitReader(reader, int64(maxPayload)+1))
 		if err != nil {
 			return nil, err
+		}
+
+		if len(payload) > maxPayload {
+			return nil, errors.New("MOD pattern data exceeds format limit")
 		}
 
 		patternBytes := len(payload) - sampleSize

@@ -278,6 +278,8 @@ Paula reconstructs sample changes at 3,546,895 Hz. With A500 or A1200, `E00` ena
 
 MOD supports `1CHN` through `9CHN`, `TDZ1` through `TDZ9`, two-digit `CH` and `CN` counts up to 99, and Startrekker `FLT4`, `FLT8`, `EXO4` and `EXO8`. XM accepts up to 192 channels, stores up to 4000 patterns and loads up to 255 instruments. XM order entries are still bytes.
 
+When unused MOD orders suggest extra patterns, pass a reader ending at the module boundary. The loader reserves the declared sample bank at the end and requires whole patterns covering all active orders. MOD stores no independent pattern count or sample offset. If truncation removes exactly a whole pattern's worth of sample data, the bytes can also describe a complete song with one fewer stored pattern. In that case the loader accepts the complete shorter layout.
+
 S3M and XM support `Yxy` panbrello. S3M also supports `Pxy` slides, `S5x` waveform selection and internal MIDI filter macros (`SFx`, `Zxx` and command 28). XM restricts extended `X` commands by default outside ModPlug/OpenMPT files. `X1x` and `X2x` remain available in either mode.
 
 Modern linear-slide IT files load as `layout.Song[period.Hertz]` with integer `C5Speed` frequencies and multiplicative slides. Legacy writers that used inverse periods retain `period.Amiga`, now backed by `uint32` so descending IT linear slides can exceed 65535. Other converters retain their format limits. Programmatically constructed `period.Linear` songs remain supported. The IT loader selects historical ModPlug pattern vibrato, sample auto-vibrato and ping-pong loop turns by writer version.
