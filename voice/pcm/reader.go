@@ -1,10 +1,6 @@
 package pcm
 
-import (
-	"sync"
-
-	"github.com/gotracker/playback/mixing/volume"
-)
+import "github.com/gotracker/playback/mixing/volume"
 
 // SampleReader is a reader interface that can return a whole multichannel sample at the current position
 type SampleReader interface {
@@ -35,22 +31,6 @@ func NewFrameReader(sample Sample) FrameReader {
 	}
 
 	return legacyReader{sample}
-}
-
-type legacyReader struct{ sample Sample }
-
-var legacyCursor sync.Mutex
-
-func (r legacyReader) ReadFrame(index int) (volume.Matrix, error) {
-	if index < 0 || index >= r.sample.Length() {
-		return volume.Matrix{}, ErrIndexOutOfRange
-	}
-
-	legacyCursor.Lock()
-	defer legacyCursor.Unlock()
-	defer r.sample.Seek(r.sample.Tell())
-	r.sample.Seek(index)
-	return r.sample.Read()
 }
 
 func (s *SampleData) readFrame(index int, converter SampleConverter) (volume.Matrix, error) {

@@ -7,6 +7,10 @@ type Period interface {
 
 type Hertz uint32
 
+func (pitch Hertz) ITZeroSpeedPorta(target Hertz) Hertz {
+	return max(pitch, target)
+}
+
 func (pitch Hertz) IsInvalid() bool {
 	return pitch == 0
 }

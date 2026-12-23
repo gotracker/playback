@@ -415,6 +415,54 @@ func TestPrepareRenderFrameSkipsRowStringerOnNonZeroTick(t *testing.T) {
 	}
 }
 
+func TestPlaybackClockAndGainAreIndependentOfRenderer(t *testing.T) {
+	engine := premixFixture(0)
+	engine.bpm, engine.gv, engine.mv = 137, 0.5, 0.25
+	output := sampler.NewSampler(48000, 2, 1, nil)
+	output.Stereo = &mixing.StereoMixer{}
+	calls := 0
+	engine.audio.TickSamples = func(rate, bpm int) int {
+		calls++
+		if rate != 48000 || bpm != 137 {
+			t.Fatalf("clock got %d Hz, %d BPM",
+				rate,
+				bpm)
+		}
+
+		return 617
+	}
+
+	for _, onVoices := range []bool{false, true} {
+		engine.audio.Gains.GlobalOnVoices = onVoices
+		frame, err := engine.prepareRenderFrame(output, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sample, master := volume.Volume(1), volume.Volume(0.125)
+		if onVoices {
+			sample, master = 0.5, 0.25
+		}
+
+		if frame.details.Samples != 617 || frame.sampleGain != sample || frame.premix.MixerVolume != master {
+			t.Fatalf("voice gain %t: %d frames, sample %g, master %g",
+				onVoices,
+				frame.details.Samples,
+				frame.sampleGain,
+				frame.premix.MixerVolume)
+		}
+	}
+
+	engine.echoes.tickFrames = 101
+	frame, err := engine.prepareRenderFrame(output, 37)
+	if err != nil || calls != 2 || frame.details.Samples != 37 {
+		t.Fatalf("drain advanced the player clock: %d calls, %d frames, %v",
+			calls,
+			frame.details.Samples,
+			err)
+	}
+}
+
 func TestPrepareRenderFrameUsesTickDurationForSamples(t *testing.T) {
 	m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{
 		globals: globals[stubGV]{
@@ -442,6 +490,68 @@ func TestPrepareRenderFrameUsesTickDurationForSamples(t *testing.T) {
 	}
 	if frame.details.Duration != 1500*time.Millisecond {
 		t.Fatalf("unexpected duration: %v", frame.details.Duration)
+	}
+}
+
+func TestITGlobalRamp(t *testing.T) {
+	var ramp globalRamp
+	if len(ramp.prepare(44100, 42, 0, 1, false)) != 0 {
+		t.Fatal("first-row mute should be immediate")
+	}
+
+	up := ramp.prepare(44100, 8, 1, 0.5, false)
+	if len(up) != 8 || up[0] != 1.0/32 || up[7] != 0.25 {
+		t.Fatal("incorrect first half of master ramp", up)
+	}
+
+	down := ramp.prepare(44100, 6, 0, 1, false)
+	if len(down) != 6 || down[0] != 0.5-12483.0/1048576 || down[5] >= down[0] {
+		t.Fatal("reversal did not use the current gain", down)
+	}
+
+	if len(ramp.prepare(44100, 50, 0, 1, false)) != 36 || ramp.current != 0 {
+		t.Fatal("interrupted global ramp did not finish")
+	}
+
+	legacy := ramp.prepare(44100, 64, 1, 1, true)
+	if len(legacy) != 64 || legacy[0] > 588.0/1048576 || ramp.remaining == 0 {
+		t.Fatal("RC2 ramp was not lengthened")
+	}
+}
+
+func TestRetainedPremixFade(t *testing.T) {
+	var ramp globalRamp
+	ramp.prepare(44100, 32, 1, 1, false)
+	ramp.prepare(44100, 32, 0, 1, false)
+	levels, gain := ramp.premix(32, 0, false)
+	first := levels[0]
+	if first == 0 || gain != 1 || len(levels) != 32 {
+		t.Fatal("missing fade to silence")
+	}
+
+	ramp.prepare(44100, 32, 0, 1, false)
+	tail, _ := ramp.premix(32, 0, true)
+	if levels[0] != first || tail[0] >= first || tail[10] != 0 || tail[31] != 0 {
+		t.Fatal("retained ramp changed or reusable block kept stale gain")
+	}
+}
+
+func TestGlobalRamp48k(t *testing.T) {
+	var ramp globalRamp
+	if len(ramp.prepare(48000, 960, 1, 1, false)) != 0 || ramp.current != 1<<20 {
+		t.Fatal("initial level should be immediate")
+	}
+
+	if len(ramp.prepare(48000, 960, 0, 1, false)) != 46 || len(ramp.prepare(48000, 960, 1, 1, false)) != 17 {
+		t.Fatal("unexpected 48 kHz master ramp duration")
+	}
+
+	if allocs := testing.AllocsPerRun(50, func() {
+		ramp.prepare(48000, 960, 0, 1, false)
+		ramp.prepare(48000, 960, 1, 1, false)
+	}); allocs != 0 {
+		t.Fatalf("master ramp allocated %v times per cycle",
+			allocs)
 	}
 }
 

@@ -56,6 +56,11 @@ func (p Linear) PortaTo(amount int, target Linear) Linear {
 	return p
 }
 
+func (p Linear) ITZeroSpeedPorta(target Linear) Linear {
+	p.Finetune = max(target.Finetune, p.Finetune-1)
+	return p
+}
+
 func (p Linear) IsInvalid() bool {
 	return p.Finetune == 0
 }

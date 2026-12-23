@@ -7,13 +7,22 @@ import (
 	"github.com/heucuva/comparison"
 )
 
-type Amiga uint16
+type Amiga uint32
+
+func (p Amiga) ST3Frequency() int {
+	if p == 0 {
+		return 0
+	}
+
+	return 14317056 / int(p.Clamp(64, 32767))
+}
 
 // Add adds the current period to a delta value then returns the resulting period
 func (p Amiga) Add(d Delta, minPeriod, maxPeriod Amiga, canSlideTo0 bool) Amiga {
 	if d == 0 {
 		return p
 	}
+
 	a := int(p)
 	if a == 0 {
 		// 0 means "not playing", so keep it that way
@@ -24,11 +33,13 @@ func (p Amiga) Add(d Delta, minPeriod, maxPeriod Amiga, canSlideTo0 bool) Amiga 
 	if a == 0 && canSlideTo0 {
 		return 0
 	}
+
 	// can't use Clamp() here because we need to clamp negatives
 	c := min(Amiga(max(a, int(minPeriod))), maxPeriod)
 	if c < 64 {
 		_ = c
 	}
+
 	return c
 }
 
@@ -57,6 +68,10 @@ func (p Amiga) PortaTo(amount Delta, target, minPeriod, maxPeriod Amiga) Amiga {
 		p = p.PortaUp(amount, target, maxPeriod, false)
 	}
 	return p
+}
+
+func (p Amiga) ITZeroSpeedPorta(target Amiga) Amiga {
+	return max(p, target)
 }
 
 func (p Amiga) IsInvalid() bool {

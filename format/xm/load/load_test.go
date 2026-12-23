@@ -80,19 +80,117 @@ func TestXMEmptyInstrument(t *testing.T) {
 			{{Flags: 3, Note: 49, Instrument: 1}},
 			{{Flags: xmfile.ChannelFlagsAll, Note: 61, Instrument: 0}},
 		})
-		out := sampler.NewSampler(44100, 2, 0.5, nil)
+		out := sampler.NewSampler(25600, 2, 0.5, nil)
 		out.Stereo = &mixing.StereoMixer{}
 		for tick := range 18 {
 			if err := player.Tick(out); err != nil {
 				t.Fatal(err)
 			}
 
-			audible := slices.ContainsFunc(out.Stereo.Frames, func(frame mixing.StereoFrame) bool { return frame[0] != 0 || frame[1] != 0 })
+			frames := out.Stereo.Frames
+			if tick == 3 {
+				for index, frame := range frames[:24] {
+					want := volume.Volume(23-index) / 256
+					if frame != (mixing.StereoFrame{want, want}) {
+						t.Fatalf("flags %d cut frame %d: got %v, want %g per side",
+							flags,
+							index,
+							frame,
+							want)
+					}
+				}
+
+				frames = frames[24:]
+			}
+
+			audible := slices.ContainsFunc(frames, func(frame mixing.StereoFrame) bool { return frame[0] != 0 || frame[1] != 0 })
 			if want := tick < 3 || tick >= 12; audible != want {
 				t.Fatalf("flags %d tick %d: audible %t, want %t",
 					flags,
 					tick,
 					audible,
+					want)
+			}
+		}
+	}
+}
+
+func TestXMRememberedInstrumentPan(t *testing.T) {
+	sample := xmfile.SampleHeader{
+		Length: 4, Volume: 48, Panning: 64, SampleData: []byte{64, 64, 64, 64},
+		Flags: xmfile.SampleFlags(xmfile.SampleLoopModeEnabled), LoopLength: 4,
+	}
+
+	for _, flags := range []xmfile.HeaderFlags{0, xmfile.HeaderFlagLinearSlides} {
+		player := xmPitchPlayer(t, flags, []xmfile.SampleHeader{sample}, []xmfile.PatternRow{
+			{{Flags: 2, Instrument: 1}},
+			{{Flags: 0x19, Note: 49, Effect: 14, EffectParameter: 0xd1}},
+		})
+		out := sampler.NewSampler(44100, 2, 1, nil)
+		out.Stereo = &mixing.StereoMixer{}
+		for tick := range 5 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			frame := out.Stereo.Frames[256]
+			if tick < 4 && frame != (mixing.StereoFrame{}) || tick == 4 && (frame[0] <= frame[1] || frame[1] <= 0) {
+				t.Fatalf("flags %d tick %d: unexpected delayed note or sample pan %v",
+					flags,
+					tick,
+					frame)
+			}
+		}
+	}
+}
+
+func TestXMColumnPanWithOffset(t *testing.T) {
+	data := make([]byte, 1024)
+	for index := 512; index < len(data); index++ {
+		data[index] = 64
+	}
+
+	sample := xmfile.SampleHeader{Length: uint32(len(data)), Volume: 64, Panning: 146, SampleData: data}
+	player := xmPitchPlayer(t, xmfile.HeaderFlagLinearSlides, []xmfile.SampleHeader{sample}, []xmfile.PatternRow{
+		{{Flags: 0x1f, Note: 49, Instrument: 1, Volume: 0xc2, Effect: 9, EffectParameter: 2}},
+	})
+	out := sampler.NewSampler(44100, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{}
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := out.Stereo.Frames[31]; got != (mixing.StereoFrame{21.0 / 128, 3.0 / 128}) {
+		t.Fatalf("offset 512 with pan 32: got %v",
+			got)
+	}
+}
+
+func TestXMRetriggerEnvelopeRamp(t *testing.T) {
+	inst := xmfile.InstrumentHeader{VolFlags: xmfile.EnvelopeFlagEnabled, VolPoints: 2}
+	inst.VolEnv[0] = xmfile.EnvPoint{Y: 64}
+	inst.VolEnv[1] = xmfile.EnvPoint{X: 4, Y: 63}
+	inst.Samples = []xmfile.SampleHeader{{
+		Length: 4, Volume: 64, Panning: 128, SampleData: []byte{64, 64, 64, 64},
+		Flags: xmfile.SampleFlags(xmfile.SampleLoopModeEnabled), LoopLength: 4,
+	}}
+	player := xmTestPlayer(t, xmfile.HeaderFlagLinearSlides, []xmfile.InstrumentHeader{inst}, []xmfile.PatternRow{
+		{{Flags: 0x1b, Note: 49, Instrument: 1, Effect: 0x1b, EffectParameter: 1}},
+	})
+	out := sampler.NewSampler(25600, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{}
+	for tick, first := range []int{86, 736 + 85, 733 + 85} {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		for frame, gain := range map[int]int{0: first, 23: 768 - 3*tick, 511: 768 - 3*tick} {
+			want := volume.Volume(gain) / 8192
+			if got := out.Stereo.Frames[frame]; got != (mixing.StereoFrame{want, want}) {
+				t.Fatalf("tick %d frame %d: got %v, want %g per side",
+					tick,
+					frame,
+					got,
 					want)
 			}
 		}
@@ -179,26 +277,36 @@ func TestXMKeyOff(t *testing.T) {
 			player := xmTestPlayer(t, xmfile.HeaderFlagLinearSlides, banks, []xmfile.PatternRow{
 				{{Flags: 3, Note: 49, Instrument: 1}}, test.row, {{}},
 			})
-			out := sampler.NewSampler(48000, 2, 1, nil)
+			const tickFrames = 512
+			out := sampler.NewSampler(tickFrames*50, 2, 1, nil)
 			out.Stereo = &mixing.StereoMixer{}
-			var reference volume.Volume
+			const reference volume.Volume = 0.5 * (48.0 / 128) * 0.5
+			previous := reference
 			for tick := range 9 {
 				if err := player.Tick(out); err != nil {
 					t.Fatal(err)
 				}
 
-				got := out.Stereo.Frames[800][0]
-				if tick < 3 {
-					reference = got
-					continue
+				want := reference
+				if tick >= 3 {
+					want *= volume.Volume(test.levels[tick-3]) / 8
 				}
 
-				if want := reference * volume.Volume(test.levels[tick-3]) / 8; reference <= 0 || math.Abs(float64(got-want)) > 1e-6 {
+				if got := out.Stereo.Frames[tickFrames-1][0]; got != want {
 					t.Fatalf("tick %d: got %g, want %g",
 						tick-3,
 						got,
 						want)
 				}
+
+				if got := out.Stereo.Frames[tickFrames/2-1][0]; previous > want && want > 0 && got != (previous+want)/2 {
+					t.Fatalf("tick %d: halfway gain %g, want %g",
+						tick-3,
+						got,
+						(previous+want)/2)
+				}
+
+				previous = want
 			}
 		})
 	}

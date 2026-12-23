@@ -1,5 +1,10 @@
 package sampling
 
+import (
+	"math"
+	"math/bits"
+)
+
 type Increment int64
 
 const unit = 1 << 32
@@ -17,19 +22,31 @@ type Pos struct {
 	Pos  int
 	Frac float32
 
-	increment Increment
-	low       uint8
-	turnStart int
-	turnEnd   int
-	itTurn    bool
-	reverse   bool
-	wrapped   bool
-	lowHold   uint32
+	increment      Increment
+	low            uint8
+	turnStart      int
+	turnEnd        int
+	itTurn         bool
+	imprecise      bool
+	xmTurn         bool
+	NearestAtUnity bool
+	TrackLoopStep  bool
+	reverse        bool
+	wrapped        bool
+	lowHold        uint32
 }
 
 func (p Pos) WithIncrement(step Increment) Pos {
 	p.increment = step
 	return p
+}
+
+func (p Pos) PreviousForwardFrame() int {
+	return p.Pos + int((int64(p.Phase())-int64(p.increment))>>32)
+}
+
+func (p Pos) UseNearest() bool {
+	return p.NearestAtUnity && p.increment == unit
 }
 
 func (p Pos) IsReverse() bool { return p.reverse }
@@ -40,11 +57,21 @@ func (p *Pos) SetReverse(reverse bool) {
 }
 
 func (p *Pos) SetPingPong(begin, end int, it bool) {
-	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn {
+	p.SetPingPongMode(begin, end, it, false)
+}
+
+func (p *Pos) SetPingPongMode(begin, end int, it, imprecise bool) {
+	p.xmTurn = false
+	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn || imprecise != p.imprecise {
 		p.turnStart, p.turnEnd, p.itTurn, p.reverse = begin, end, it, false
+		p.imprecise = imprecise
 		p.wrapped = false
 		p.lowHold = 0
 	}
+}
+
+func (p *Pos) UseXMPingPong() {
+	p.xmTurn = p.turnEnd > p.turnStart && !p.itTurn && !p.imprecise
 }
 
 func (p Pos) Phase() uint32 {
@@ -103,6 +130,43 @@ func (p *Pos) Add(amt float32) {
 	p.Advance(NewIncrement(float64(amt)))
 }
 
+func (p Pos) EndFrame(end int, step Increment, frames int) int {
+	if step <= 0 || frames <= 0 || p.Pos < 0 || p.Pos >= end {
+		return 0
+	}
+
+	whole, phase := uint64(end-1-p.Pos), ^p.Phase()
+	if p.reverse {
+		whole, phase = uint64(p.Pos), p.Phase()
+	}
+
+	high, low := whole>>32, whole<<32|uint64(phase)
+	var last uint64
+	if high == 0 {
+		last = low / uint64(step)
+	} else if high < uint64(step) {
+		last, _ = bits.Div64(high, low, uint64(step))
+	} else {
+		return 0
+	}
+
+	if last >= uint64(frames) {
+		return 0
+	}
+
+	return int(last) + 1
+}
+
+func (p Pos) ForwardSpan(step Increment, frames int) (Pos, bool) {
+	if frames <= 0 || p.reverse || p.turnEnd > p.turnStart || step < 0 || step > math.MaxInt64/Increment(frames) {
+		return p, false
+	}
+
+	start := p.Pos
+	p.Advance(step * Increment(frames))
+	return p, p.Pos >= start
+}
+
 func (p *Pos) Advance(amt Increment) {
 	frames, fraction := int(amt>>32), int64(uint32(amt))
 	if p.reverse {
@@ -121,6 +185,11 @@ func (p *Pos) Advance(amt Increment) {
 	if length == 1 {
 		p.Pos = p.turnStart
 		p.SetPhase(0)
+		return
+	}
+
+	if p.xmTurn || p.imprecise {
+		p.trackerTurn()
 		return
 	}
 
@@ -146,4 +215,45 @@ func (p *Pos) Advance(amt Increment) {
 			p.reflect(2*p.turnStart + returnFrame)
 		}
 	}
+}
+
+func (p *Pos) trackerTurn() {
+	if p.Pos < p.turnStart {
+		p.reflect(2 * p.turnStart)
+		if p.Pos >= (p.turnStart+p.turnEnd)/2 {
+			p.Pos = p.turnStart
+			p.SetPhase(0)
+		}
+
+		p.reverse = false
+		return
+	}
+
+	if p.xmTurn {
+		if p.Pos-p.turnEnd < p.turnEnd-p.turnStart {
+			p.reflect(2 * p.turnEnd)
+		} else {
+			p.Pos = p.turnStart
+			p.SetPhase(0)
+		}
+
+		p.reverse = true
+		return
+	}
+
+	phase := p.Phase()
+	p.Pos = 2*p.turnEnd - p.Pos
+	if phase == 0 {
+		p.Pos--
+	}
+
+	p.SetPhase(-phase)
+	if p.Pos <= p.turnStart || p.Pos >= p.turnEnd {
+		p.Pos = p.turnEnd - 1
+		if p.itTurn {
+			p.Pos--
+		}
+	}
+
+	p.reverse = true
 }

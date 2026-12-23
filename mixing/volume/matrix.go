@@ -116,6 +116,13 @@ func (m Matrix) AsMono() Matrix {
 		return Matrix{}
 	case 1:
 		return m
+	case 2, 4:
+		pair := m.AsStereo()
+		return Matrix{
+			StaticMatrix: StaticMatrix{(pair.Get(0) + pair.Get(1)) * 0.5},
+			Channels:     1,
+		}
+
 	default:
 		return Matrix{
 			StaticMatrix: StaticMatrix{m.Sum()},

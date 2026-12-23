@@ -1,6 +1,8 @@
 package voice
 
 import (
+	"errors"
+
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
@@ -51,37 +53,57 @@ func PrepareSample[TPeriod Period](source RenderSampler[TPeriod], pc period.Peri
 		pending.PrepareSampleSwap(pos, step, details.Samples)
 	}
 
+	if pos.TrackLoopStep {
+		pos = pos.WithIncrement(step)
+	}
+
 	return pos, step, nil
 }
 
 func SampleEndFrame(source any, pos sampling.Pos, step sampling.Increment, frames int) int {
+	cut := 0
+	if ramp, ok := source.(interface{ CutFrame() int }); ok {
+		cut = ramp.CutFrame()
+	}
+
 	sample, ok := source.(interface{ SampleEnd() int })
 	if !ok || step <= 0 {
-		return 0
+		return cut
 	}
 
-	end := sample.SampleEnd()
-	if end <= 0 || pos.Pos >= end || frames <= 0 {
-		return 0
+	if frame := pos.EndFrame(sample.SampleEnd(), step, frames); frame != 0 && (cut == 0 || frame < cut) {
+		return frame
 	}
 
-	distance := uint64(end-pos.Pos)<<32 - uint64(pos.Phase())
-	last := (distance - 1) / uint64(step)
-	if last < uint64(frames) {
-		return int(last) + 1
+	return cut
+}
+
+func FinishTick(in Voice, prior error) error {
+	tickErr := in.Tick()
+	if prior == nil {
+		return tickErr
 	}
 
-	return 0
+	if tickErr != nil {
+		return errors.Join(prior, tickErr)
+	}
+
+	return prior
 }
 
 func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	centerAheadPan panning.PanMixer, details mixer.Details, out mixer.ApplyFilter,
-	bus *mixing.StereoMixer, slot int, virtual bool) (*mixing.Data, error) {
+	bus *mixing.StereoMixer, slot int, virtual bool) (result *mixing.Data, err error) {
 	if in.IsDone() {
 		return nil, nil
 	}
 
-	defer in.Tick()
+	defer func() {
+		err = FinishTick(in, err)
+		if err != nil {
+			result = nil
+		}
+	}()
 
 	rs, ok := in.(RenderSampler[TPeriod])
 	if !ok {
@@ -105,30 +127,44 @@ func renderAndTick[TPeriod Period](in Voice, pc period.PeriodConverter[TPeriod],
 	}
 
 	if virtual {
-		for range details.Samples {
-			pos.Advance(samplerAdd)
+		if next, ok := pos.ForwardSpan(samplerAdd, details.Samples); ok {
+			pos = next
+		} else {
+			for range details.Samples {
+				pos.Advance(samplerAdd)
+			}
 		}
 
 		return nil, rs.SetPos(pos)
 	}
 
 	pan := rs.GetFinalPan()
-	if end := SampleEndFrame(rs, pos, samplerAdd, details.Samples); end > 0 {
+	end := SampleEndFrame(rs, pos, samplerAdd, details.Samples)
+	if end > 0 {
 		if sink, ok := out.(interface{ PrepareSampleEnd(int, panning.Position) }); ok {
 			sink.PrepareSampleEnd(end, pan)
 		}
 	}
 
+	storePosition := func(next sampling.Pos) error {
+		if pos.TrackLoopStep && end > 0 && end < details.Samples {
+			next = pos
+			next.Advance(samplerAdd * sampling.Increment(end))
+		}
+
+		return rs.SetPos(next)
+	}
+
 	if bus != nil {
 		next := bus.MixVoiceFixed(slot, pan, rs, out, pos, samplerAdd)
-		return nil, rs.SetPos(next)
+		return nil, storePosition(next)
 	}
 
 	data := details.PrepareVoiceData(pan)
 	next := details.Mix.MixVoiceFixed(data.Data, centerAheadPan, rs, out, pos, samplerAdd)
 
 	// reflect the sampling position back to the voice
-	if err := rs.SetPos(next); err != nil {
+	if err := storePosition(next); err != nil {
 		return nil, err
 	}
 

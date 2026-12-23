@@ -1,37 +1,12 @@
 package pull
 
 import (
-	"errors"
-	"math"
 	"sync/atomic"
 
 	"github.com/gotracker/playback/mixing"
-	"github.com/gotracker/playback/mixing/volume"
 )
 
-const (
-	BlockFrames     = 128
-	CommandCapacity = 64
-)
-
-var (
-	ErrQueueFull      = errors.New("pull: command queue full")
-	ErrInvalidCommand = errors.New("pull: invalid host parameter or value")
-)
-
-type Parameter uint8
-
-const (
-	Gain Parameter = iota
-	Balance
-)
-
-type Command struct {
-	Frame      uint64
-	Parameter  Parameter
-	Value      float32
-	RampFrames uint32
-}
+const BlockFrames = 128
 
 type automation struct {
 	incoming    chan Command
@@ -52,16 +27,7 @@ func (r *Renderer) Schedule(command Command) error {
 		return r.end
 	}
 
-	switch command.Parameter {
-	case Gain:
-		if !(command.Value >= 0 && command.Value <= math.MaxFloat32) {
-			return ErrInvalidCommand
-		}
-	case Balance:
-		if !(command.Value >= -1 && command.Value <= 1) {
-			return ErrInvalidCommand
-		}
-	default:
+	if !command.valid() {
 		return ErrInvalidCommand
 	}
 
@@ -113,36 +79,6 @@ func (host *automation) render(dst, src []mixing.StereoFrame) {
 	}
 
 	host.frame.Store(position)
-}
-
-type control struct {
-	value     float64
-	step      float64
-	target    float64
-	remaining uint32
-}
-
-func (param *control) set(command Command) {
-	param.target = float64(command.Value)
-	param.remaining = command.RampFrames
-	if param.remaining == 0 {
-		param.value = param.target
-	} else {
-		param.step = (param.target - param.value) / float64(param.remaining)
-	}
-}
-
-func (param *control) advance() volume.Volume {
-	if param.remaining != 0 {
-		param.remaining--
-		if param.remaining == 0 {
-			param.value = param.target
-		} else {
-			param.value += param.step
-		}
-	}
-
-	return volume.Volume(param.value)
 }
 
 func (host *automation) apply(dst, src []mixing.StereoFrame) {

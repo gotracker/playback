@@ -3,6 +3,11 @@ package panning
 import "testing"
 
 func TestPanningClampAndPosition(t *testing.T) {
+	if got := Panning(7).Fine(); got != FromMOD(120) || got.Fine() != got {
+		t.Fatalf("S87: expected fine position 120, got %d",
+			got-fineLeft)
+	}
+
 	if got := Panning(0x02).FMA(2, 1); got != 0x05 {
 		t.Fatalf("expected FMA result 0x05, got %d", got)
 	}

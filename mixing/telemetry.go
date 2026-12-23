@@ -31,14 +31,15 @@ type VoiceCounts struct {
 }
 
 type Telemetry struct {
-	Voices       VoiceCounts
-	VoiceSteals  uint64
-	WorkerVoices uint64
-	BufferGrowth uint64
-	Underruns    uint64
-	Fallbacks    FallbackCounts
-	OutputBlocks BlockTimes
-	VoiceBlocks  BlockTimes
+	Voices           VoiceCounts
+	VoiceSteals      uint64
+	WorkerVoices     uint64
+	BackgroundVoices uint64
+	BufferGrowth     uint64
+	Underruns        uint64
+	Fallbacks        FallbackCounts
+	OutputBlocks     BlockTimes
+	VoiceBlocks      BlockTimes
 }
 
 type BlockTimes struct {

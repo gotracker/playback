@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/player/machine"
+	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/pull"
 	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/song"
@@ -92,6 +93,64 @@ func BenchmarkPullCallbacks(b *testing.B) {
 			b.ReportMetric(float64(depth), "lead-frames")
 		})
 	}
+}
+
+func TestCovoxInstrumentBus(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{{inst: 1}, {}})
+	player, err := machine.NewMachine(data, settings.UserSettings{Player: settings.PlayerPT2, Platform: settings.PlatformCovox})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	graph, err := mixing.NewBusGraph([]mixing.Bus{
+		{Kind: mixing.InstrumentBus, Channels: 2, Sends: []mixing.BusSend{{To: 1, Matrix: mixing.BusMatrix{{1}, {0, 1}}}}},
+		{Kind: mixing.MasterBus, Channels: 2, Effects: []mixing.BusEffect{mixing.Delay(64, 1, 0)}},
+	}, 960)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := graph.PrepareSources(mixing.SourceRoutes{Instruments: map[int][]mixing.BusSend{
+		1: {{To: 0, Matrix: mixing.BusMatrix{{1}}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := graph.SetSources(plan); err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(48000)
+	out.StereoSeparation = 1
+	out.Stereo.Graph = graph
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(stage string) {
+		t.Helper()
+		if fmEnergy(out.Stereo.Frames) == 0 {
+			t.Fatalf("silent Covox %s",
+				stage)
+		}
+		for index, pair := range out.Stereo.Frames {
+			if pair[0] != pair[1] {
+				t.Fatalf("Covox %s frame %d: left %g, right %g",
+					stage,
+					index,
+					pair[0],
+					pair[1])
+			}
+		}
+	}
+
+	check("bus")
+	if !out.Stereo.Drain() {
+		t.Fatal("missing delay tail")
+	}
+
+	check("tail")
 }
 
 func TestInstrumentBuses(t *testing.T) {

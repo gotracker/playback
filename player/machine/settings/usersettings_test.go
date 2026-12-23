@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing/panning"
+	"github.com/gotracker/playback/mixing/sampling"
 )
 
 type fakeTracer struct {
@@ -68,6 +70,107 @@ func (f *fakeTracer) TraceChannelValueChangeWithComment(ch index.Channel, op str
 	f.calls = append(f.calls, "channelvalcomment:"+op)
 }
 
+func TestAudioDrivePCM(t *testing.T) {
+	for _, test := range []struct {
+		platform             Platform
+		clock, divisor, bits int
+		mono                 bool
+	}{
+		{PlatformES488, 44100, 1, 12, true},
+		{PlatformES688, 44100, 1, 16, false},
+		{PlatformES1488, 44100, 1, 12, true},
+		{PlatformESS, 44100, 1, 16, false},
+		{PlatformES1868, 795444, 18, 16, false},
+		{PlatformES1869, 48000, 1, 16, false},
+		{PlatformES1968, 48000, 1, 16, false},
+	} {
+		clock, divisor, bits, mono := test.platform.PCM(8)
+		if clock != test.clock || divisor != test.divisor || bits != test.bits || mono != test.mono {
+			t.Fatalf("%s: clock %d/%d, %d-bit, mono %t",
+				test.platform,
+				clock,
+				divisor,
+				bits,
+				mono)
+		}
+	}
+}
+
+func TestPlatformFM(t *testing.T) {
+	var user UserSettings
+	for _, test := range []struct {
+		platforms      []Platform
+		fm, dual, opl3 bool
+	}{
+		{[]Platform{PlatformPAS16, PlatformAWE32, PlatformAWE64, PlatformAdLibGold, PlatformWSS, PlatformCrystal}, true, false, true},
+		{[]Platform{PlatformES688, PlatformES1488, PlatformESS, PlatformES1868, PlatformES1869}, true, false, true},
+		{[]Platform{PlatformPAS}, true, true, false},
+		{[]Platform{PlatformSB1, PlatformSB2, PlatformAdLib, PlatformES488, PlatformSoundscape}, true, false, false},
+		{[]Platform{PlatformGUS, PlatformGUSMax, PlatformGUSPnP, PlatformES1968, PlatformCovox, PlatformDisney}, false, false, false},
+	} {
+		for _, platform := range test.platforms {
+			user.Platform = platform
+			user.ApplyPlatformDefaults()
+			if platform.HasFM() != test.fm || user.OpenMPTOPL3 != test.opl3 || user.DualOPL2 != test.dual || user.SoundBlasterFilter || user.SBProStereo {
+				t.Fatalf("unexpected FM or Pro defaults on %s",
+					platform)
+			}
+		}
+	}
+}
+
+func TestGUSInterpolationDefaults(t *testing.T) {
+	user := UserSettings{Player: PlayerST321, Platform: PlatformGUS}
+	user.ApplyPlayerDefaults()
+	prior := user.Resampler
+	for _, platform := range []Platform{PlatformGUS, PlatformGUSMax, PlatformGUSPnP} {
+		user.Platform = platform
+		user.ApplyPlatformDefaults()
+		if !user.Resampler.OverridesMetadata() || user.Resampler.Mode() != sampling.Linear {
+			t.Fatalf("%s did not select linear interpolation",
+				platform)
+		}
+	}
+
+	user.Platform = PlatformPAS16
+	user.ApplyPlatformDefaults()
+	if user.Resampler != prior {
+		t.Fatal("GUS left a stale interpolation setting on PAS16")
+	}
+	user.Platform = PlatformGUS
+	user.ApplyPlatformDefaults()
+	user.Resampler = sampling.NewResamplerOverride(sampling.Cubic)
+	user.Platform = PlatformPAS
+	user.ApplyPlatformDefaults()
+	if user.Resampler.Mode() != sampling.Cubic {
+		t.Fatal("changing platform replaced explicit interpolation")
+	}
+}
+
+func TestPlayerAndPlatformDefaults(t *testing.T) {
+	for _, player := range []Player{PlayerST321, PlayerFT210, PlayerIT212, PlayerIT214} {
+		user := UserSettings{Player: player, Platform: PlatformA500}
+		user.ApplyPlayerDefaults()
+		user.ApplyPlatformDefaults()
+		if profile, _ := user.Quirks.Profile.Get(); profile != string(player) || user.Paula != sampling.PaulaA500 || user.OpenMPTOPL3 {
+			t.Fatalf("player and hardware settings were not independent for %s",
+				player)
+		}
+
+		if (player == PlayerFT210) != (user.MixProfile == panning.CompatibleFT2) {
+			t.Fatalf("unexpected FT2 mix profile for %s",
+				player)
+		}
+
+		user.Paula, user.Resampler = sampling.PaulaOff, sampling.NewResamplerOverride(sampling.Cubic)
+		user.ApplyPlayerDefaults()
+		user.ApplyPlatformDefaults()
+		if user.Paula != sampling.PaulaOff || user.Resampler.Mode() != sampling.Cubic {
+			t.Fatal("machine initialization replaced explicit overrides")
+		}
+	}
+}
+
 func TestUserSettingsReset(t *testing.T) {
 	ft := &fakeTracer{}
 	s := UserSettings{Tracer: ft, SongLoopCount: 2}
@@ -78,15 +181,23 @@ func TestUserSettingsReset(t *testing.T) {
 	s.PlayUntil.Order.Set(index.Order(9))
 	s.PlayUntil.Row.Set(index.Row(10))
 	s.LongChannelOutput = false
+	s.SkipRowText = true
 	s.IgnoreUnknownEffect = true
 	s.EnableNewNoteActions = false
 	s.CubicInterpolation = true
 	s.RawMODPeriods, s.SoundBlasterFilter = true, true
-	s.OPL2Rhythm = true
+	s.Platform, s.Player, s.UseHardwareLimits = PlatformA500, PlayerST321, true
+	s.ApplyPlatformDefaults()
+	s.SBProStereo = true
+	s.DualOPL2, s.OPL2Rhythm = true, true
 
 	s.Reset()
 
-	if s.RawMODPeriods || s.SoundBlasterFilter || s.OPL2Rhythm {
+	if s.Platform != PlatformDefault || s.Player != PlayerDefault || s.UseHardwareLimits {
+		t.Fatal("playback target survived reset")
+	}
+
+	if s.RawMODPeriods || s.SoundBlasterFilter || s.SBProStereo || s.DualOPL2 || s.OPL2Rhythm {
 		t.Fatal("optional hardware playback settings survived reset")
 	}
 
@@ -119,8 +230,8 @@ func TestUserSettingsReset(t *testing.T) {
 		t.Fatal("expected PlayUntil.Row cleared")
 	}
 
-	if !s.LongChannelOutput {
-		t.Fatal("expected LongChannelOutput default true")
+	if !s.LongChannelOutput || s.SkipRowText {
+		t.Fatal("expected long row output enabled by default")
 	}
 
 	if s.IgnoreUnknownEffect {

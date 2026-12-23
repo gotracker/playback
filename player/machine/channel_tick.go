@@ -32,11 +32,15 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowS
 		pd := freqMod.GetPeriodDelta()
 		var reset period.Delta
 		traceChannelValueChangeWithComment(m, ch, "pd", pd, reset, "channel.RowStart")
-		freqMod.SetPeriodDelta(reset)
+		if err := freqMod.SetPeriodDelta(reset); err != nil {
+			return err
+		}
 	}
 
 	if amp, ok := c.cv.(voice.AmpModulator[TGlobalVolume, TMixingVolume, TVolume]); ok && amp.GetVolumeDelta() != 0 {
-		amp.SetVolumeDelta(0)
+		if err := amp.SetVolumeDelta(0); err != nil {
+			return err
+		}
 	}
 
 	for _, i := range c.instructions {
@@ -80,7 +84,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 				inst = c.target.Inst
 			}
 
-			c.prepareNewVoice(m, inst)
+			c.prepareNewVoice(m, int(ch), inst)
 		}
 	}
 
@@ -106,8 +110,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 	if tp, set := info.Period.Get(); set {
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			orig := freqMod.GetPeriod()
-			traceChannelValueChangeWithComment(m, ch, "target.Period", orig, tp, "channel.RowStart")
-			freqMod.SetPeriod(tp)
+			traceChannelStateChange(m, ch, "target.Period", orig, tp, "channel.RowStart")
+			if err := freqMod.SetPeriod(tp); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -128,7 +134,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 			next = inst.GetID()
 		}
 
-		traceChannelValueChangeWithComment(m, ch, "target.Inst", prev, next, "channel.RowStart")
+		traceChannelStateChange(m, ch, "target.Inst", prev, next, "channel.RowStart")
 		c.target.Inst = inst
 	}
 
@@ -149,7 +155,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 
 			orig := ampMod.GetMixingVolume()
 			traceChannelValueChangeWithComment(m, ch, "mv", orig, mv, "channel.RowStart")
-			ampMod.SetMixingVolume(mv)
+			if err := ampMod.SetMixingVolume(mv); err != nil {
+				return err
+			}
 		}
 
 		if vol, set := info.Vol.Get(); set {
@@ -158,8 +166,27 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 			}
 
 			orig := ampMod.GetVolume()
+			if action, set := info.ActionTick.Get(); info.explicitVolume && set && action.Action == note.ActionRetrigger && c.target.Inst != nil && c.target.Inst.Static.LegacySwing {
+				if swing, ok := c.cv.(interface{ PrepareVolumeSwing(TVolume) }); ok {
+					base := orig
+					if info.NewNoteAction.IsSet() {
+						base = c.target.Inst.GetDefaultVolume()
+					}
+
+					swing.PrepareVolumeSwing(base)
+				}
+			}
+
 			traceChannelValueChangeWithComment(m, ch, "vol", orig, vol, "channel.RowStart")
-			ampMod.SetVolume(vol)
+			if err := ampMod.SetVolume(vol); err != nil {
+				return err
+			}
+
+			if info.explicitVolume {
+				if ramp, ok := c.cv.(interface{ FastVolumeRamp() }); ok {
+					ramp.FastVolumeRamp()
+				}
+			}
 		}
 	}
 
@@ -171,7 +198,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) appl
 		if panMod, ok := c.cv.(voice.PanModulator[TPanning]); ok {
 			orig := panMod.GetPan()
 			traceChannelValueChangeWithComment(m, ch, "pan", orig, pan, "channel.RowStart")
-			panMod.SetPan(pan)
+			if err := panMod.SetPan(pan); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -256,7 +285,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowE
 	if c.target.Inst != nil {
 		curID = c.target.Inst.GetID()
 	}
-	traceChannelValueChangeWithComment(m, ch, "prev.Inst", prevID, curID, "channel.RowEnd")
+	traceChannelStateChange(m, ch, "prev.Inst", prevID, curID, "channel.RowEnd")
 	c.prev.Inst = c.target.Inst
 
 	c.prev.Arpeggio.Reset()
@@ -284,7 +313,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) RowE
 			p = freqMod.GetPeriod()
 		}
 
-		traceChannelValueChangeWithComment(m, ch, "prev.Period", c.prev.Period, p, "channel.RowEnd")
+		traceChannelStateChange(m, ch, "prev.Period", c.prev.Period, p, "channel.RowEnd")
 		c.prev.Period = p
 	}
 

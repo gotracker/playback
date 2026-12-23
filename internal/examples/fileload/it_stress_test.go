@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
@@ -21,6 +22,7 @@ import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/note"
@@ -28,6 +30,7 @@ import (
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
@@ -45,7 +48,7 @@ type itWorkload struct {
 	retrigger bool
 }
 
-func stressEnvelope[Value ~uint8 | ~int8](values ...Value) envelope.Envelope[Value] {
+func stressEnvelope[Value ~uint8 | ~int8 | ~uint16](values ...Value) envelope.Envelope[Value] {
 	length := 2 * (len(values) - 1)
 	result := envelope.Envelope[Value]{
 		Enabled: true, Length: length,
@@ -155,7 +158,7 @@ func (work itWorkload) player(tb testing.TB) machine.MachineTicker {
 }
 
 func TestITBackgroundResampling(t *testing.T) {
-	render := func(background, overrides bool, global sampling.Mode) []mixing.StereoFrame {
+	render := func(background, overrides bool, global *sampling.Resampler) []mixing.StereoFrame {
 		data := (itWorkload{channels: 1, speed: 2, noteRows: 1}).song()
 		data.Instruments[0].Static.NewNoteAction = note.ActionContinue
 		if overrides {
@@ -164,7 +167,7 @@ func TestITBackgroundResampling(t *testing.T) {
 			data.Instruments[1].Static.Resampler = sampling.NewResampler(sampling.SINC8)
 		}
 
-		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true, Resampler: sampling.NewResampler(global)})
+		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true, Resampler: global})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,12 +201,337 @@ func TestITBackgroundResampling(t *testing.T) {
 			mode = sampling.Nearest
 		}
 
-		want := render(background, false, mode)
-		got := render(background, true, sampling.Linear)
-		if slices.Equal(want, render(background, false, sampling.Linear)) || !slices.Equal(got, want) {
+		want := render(background, false, sampling.NewResampler(mode))
+		got := render(background, true, sampling.NewResampler(sampling.Linear))
+		linear := render(background, false, sampling.NewResampler(sampling.Linear))
+		if slices.Equal(want, linear) || !slices.Equal(got, want) {
 			t.Fatalf("background=%t: voice did not retain mode %d across instrument switch",
 				background,
 				mode)
+		}
+
+		if !slices.Equal(linear, render(background, true, sampling.NewResamplerOverride(sampling.Linear))) {
+			t.Fatalf("background=%t: explicit interpolation did not override both metadata levels",
+				background)
+		}
+	}
+}
+
+func TestITPortaSharedSample(t *testing.T) {
+	makePlayer := func(change bool) machine.MachineTicker {
+		data := (itWorkload{channels: 1, speed: 2, noteRows: 64}).song()
+		first, second := data.Instruments[0], data.Instruments[1]
+		second.Static.ID = channel.SampleID{InstID: 2, SampID: 0}
+		original := first.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+		shared := *original
+		shared.VolEnv = stressEnvelope[itVolume.Volume](64, 64, 16, 48, 56)
+		second.Inst = &shared
+		firstCell := &data.Patterns[0][0].(layout.Row[period.Linear])[0]
+		slide := &data.Patterns[0][1].(layout.Row[period.Linear])[0]
+		*slide = *firstCell
+		slide.Note++
+		slide.What |= itfile.ChannelDataFlagCommand
+		slide.Effect, slide.EffectParameter = 'G'-'@', 0x3a
+		if change {
+			original.VolEnv = stressEnvelope[itVolume.Volume](64, 64, 64, 64, 64)
+			firstCell.What |= itfile.ChannelDataFlagCommand
+			firstCell.Effect, firstCell.EffectParameter = 'G'-'@', 0x3a
+			slide.Instrument = 2
+		} else {
+			original.VolEnv = shared.VolEnv
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return player
+	}
+
+	player, control := makePlayer(true), makePlayer(false)
+	out, ref := pullOutput(8000), pullOutput(8000)
+	for tick := range 7 {
+		if err := errors.Join(player.Tick(out), control.Tick(ref)); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(out.Stereo.Frames, ref.Stereo.Frames) || out.Stereo.Frames[50] == (mixing.StereoFrame{}) {
+			t.Fatalf("tick %d: shared sample changed phase or lost its envelope position",
+				tick)
+		}
+	}
+}
+
+func TestITVolumeRamps(t *testing.T) {
+	const channels = 8
+	var reference [17][]mixing.StereoFrame
+	for _, mode := range []string{"scalar", "block", "workers", "premix", "premix-workers"} {
+		data := (itWorkload{channels: channels, speed: 2, noteRows: 1}).song()
+		data.SampleMix = &song.SampleMix{PreAmp: 1}
+		data.Patterns[0][5].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagNote, Note: 254}
+		for _, row := range data.Patterns[0][7:9] {
+			clear(row.(layout.Row[period.Linear]))
+		}
+
+		for idx, inst := range data.Instruments {
+			payload := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+			payload.Sample = pcm.NewSample([]byte{64, 64, 64, 64, 64, 64, 64, 64}, 4, 2, pcm.SampleDataFormat8BitSigned)
+			payload.Loop = &loop.Normal{Settings: loop.Settings{End: 4}}
+			inst.Static.NewNoteAction = note.ActionCut
+			if idx%channels != 0 || idx/channels%2 != 0 {
+				inst.Static.Volume = 0
+			}
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true, MixProfile: panning.Compatible})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(44100)
+		out.Stereo.DisableBlockVoices = mode == "scalar"
+		var stats mixing.Telemetry
+		var premix mixing.MixBuffer
+		if mode == "premix" || mode == "premix-workers" {
+			out = sampler.NewSampler(44100, 2, 0.5, func(block *output.PremixData) {
+				premix.Flatten(block.SamplesLen, block.Data)
+				for frame := range premix {
+					premix[frame] = premix[frame].Apply(block.MixerVolume)
+				}
+			})
+			out.ReusePremix = mode == "premix-workers"
+			out.Mixer().Telemetry = &stats
+		} else {
+			out.Stereo.Telemetry = &stats
+		}
+
+		if mode == "workers" || mode == "premix-workers" {
+			out.Workers = voiceWorkers(t, 2, 2*channels, 882)
+		}
+
+		controls := player.(interface {
+			SetGlobalVolume(itVolume.FineVolume) error
+			SetMixingVolume(volume.Volume) error
+		})
+		for tick := range reference {
+			if tick >= 13 {
+				global := [...]itVolume.FineVolume{0, 64, 128, 128}
+				if err := controls.SetGlobalVolume(global[tick-13]); err != nil {
+					t.Fatal(err)
+				}
+
+				if tick == 16 {
+					if err := controls.SetMixingVolume(0.5); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if out.Stereo == nil {
+				if len(premix) != len(reference[tick]) {
+					t.Fatalf("%s: unexpected frame count",
+						mode)
+				}
+
+				for index, sample := range premix {
+					if (mixing.StereoFrame{sample.Get(0), sample.Get(1)}) != reference[tick][index] {
+						t.Fatalf("%s tick %d frame %d: got %v, want %v",
+							mode,
+							tick,
+							index,
+							sample,
+							reference[tick][index])
+					}
+				}
+
+				continue
+			}
+
+			frames := out.Stereo.Frames
+			if mode == "scalar" {
+				reference[tick] = slices.Clone(frames)
+			} else if !slices.Equal(frames, reference[tick]) {
+				t.Fatalf("%s tick %d: different ramp output",
+					mode,
+					tick)
+			}
+
+			switch tick {
+			case 0, 4, 8:
+				if frames[0][0] <= 0 || frames[0][0] >= frames[14][0] || frames[14][0] >= frames[15][0] || frames[15] != frames[160] {
+					t.Fatalf("tick %d: expected a 16-frame attack",
+						tick)
+				}
+
+			case 2, 6, 10:
+				if frames[0][0] <= frames[40][0] || frames[40][0] <= 0 || frames[41][0] >= 0 || frames[42][0] != frames[41][0]*255/256 || frames[160][0] <= frames[42][0] {
+					t.Fatalf("tick %d: expected a 42-frame cut, got %v %v %v",
+						tick,
+						frames[0],
+						frames[40],
+						frames[41])
+				}
+
+			case 3, 7, 11:
+				last := reference[tick-1][881]
+				if last[0]*mixing.MixScale != -490 || frames[0][0]*mixing.MixScale != -488 || frames[881] != (mixing.StereoFrame{}) {
+					t.Fatalf("cut offset at tick %d: %v to %v, ended at %v",
+						tick,
+						last[0]*mixing.MixScale,
+						frames[0][0]*mixing.MixScale,
+						frames[881])
+				}
+
+			case 13:
+				if frames[0][0] <= frames[40][0] || frames[40][0] <= 0 || frames[42] != (mixing.StereoFrame{}) || frames[881] != (mixing.StereoFrame{}) {
+					t.Fatal("global fade to zero truncated or leaked")
+				}
+
+			case 14, 15:
+				if frames[0][0] <= 0 || frames[14][0] >= frames[15][0] || frames[15] != frames[881] {
+					t.Fatalf("tick %d: global fade did not rise for 16 frames",
+						tick)
+				}
+
+			case 16:
+				if frames[0] != reference[14][881] || frames[0] != frames[881] {
+					t.Fatal("output master alone must not ramp")
+				}
+			}
+		}
+
+		if out.Workers != nil && stats.WorkerVoices == 0 {
+			t.Fatal("worker path not exercised")
+		}
+	}
+}
+
+func TestITPanRampTiming(t *testing.T) {
+	data := (itWorkload{channels: 1, speed: 2, noteRows: 64}).song()
+	data.SampleMix = &song.SampleMix{PreAmp: 1}
+	data.MixProfile = panning.Compatible
+	data.ChannelSettings[0].InitialPanning = 0
+	pattern := data.Patterns[0]
+	pattern[1].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagCommand, Effect: 'X' - '@', EffectParameter: 128}
+	pattern[2].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagCommand, Effect: 'P' - '@', EffectParameter: 0x0f}
+	pattern[3].(layout.Row[period.Linear])[0] = channel.Data[period.Linear]{What: itfile.ChannelDataFlagNote | itfile.ChannelDataFlagCommand, Note: 255, Effect: 'S' - '@', EffectParameter: 0x8c}
+	payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+	payload.VolEnv = stressEnvelope[itVolume.Volume](64, 64, 64, 64, 64)
+	payload.Sample = pcm.NewSample([]byte{64, 64, 64, 64}, 4, 1, pcm.SampleDataFormat8BitSigned)
+	payload.Loop = &loop.Normal{Settings: loop.Settings{End: 4}}
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(44100)
+	out.StereoSeparation = 1
+	for tick := range 7 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		frames := out.Stereo.Frames
+		switch tick {
+		case 2:
+			if frames[0][1] <= 0 || frames[14][1] >= frames[15][1] || frames[15][0] != frames[15][1] || frames[15] != frames[881] {
+				t.Fatal("X80 should reach center after 16 frames")
+			}
+
+		case 5:
+			if frames[128][1] <= frames[16][1] || frames[128][1] >= frames[800][1] || frames[128][0] <= frames[800][0] {
+				t.Fatal("pan slide should continue across blocks")
+			}
+
+		case 6:
+			if frames[14][1] >= frames[15][1] || frames[15][1] <= frames[15][0] || frames[15] != frames[881] {
+				t.Fatal("S8C on key-off should finish panning in 16 frames")
+			}
+		}
+	}
+}
+
+func TestITRampSilence(t *testing.T) {
+	data := (itWorkload{channels: 1, speed: 6, noteRows: 64}).song()
+	data.SampleMix = &song.SampleMix{PreAmp: 1}
+	data.MixProfile = panning.Compatible
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	control := player.(interface {
+		SetChannelMute(index.Channel, bool) error
+		SetChannelVolumeActive(index.Channel, bool) error
+	})
+	out := pullOutput(8000)
+	for tick := range 5 {
+		if err := errors.Join(control.SetChannelMute(0, tick == 1), control.SetChannelVolumeActive(0, tick != 3)); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if silent := slices.Equal(out.Stereo.Frames, make([]mixing.StereoFrame, 160)); silent != (tick == 1 || tick == 3) {
+			t.Fatalf("tick %d: silent=%t",
+				tick,
+				silent)
+		}
+	}
+}
+
+func TestITSilentPastNoteOffset(t *testing.T) {
+	data := (itWorkload{channels: 1, speed: 1, noteRows: 1}).song()
+	data.SampleMix = &song.SampleMix{PreAmp: 1}
+	data.ChannelSettings[0].InitialPanning = 128
+	data.Instruments[0].Static.NewNoteAction = note.ActionContinue
+	data.Instruments[1].Static.Volume = 0
+	payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+	payload.Sample = pcm.NewSample([]byte{64, 64, 64, 64}, 4, 1, pcm.SampleDataFormat8BitSigned)
+	payload.Loop = &loop.Normal{Settings: loop.Settings{End: 4}}
+	player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true, MixProfile: panning.Compatible})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := sampler.NewSampler(44100, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{}
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	last := out.Stereo.Frames[len(out.Stereo.Frames)-1]
+	if last[0] <= 0 || last[0] != last[1] {
+		t.Fatalf("expected positive centered outgoing sample, got %v",
+			last)
+	}
+
+	control := player.(interface {
+		SetChannelMixingVolume(index.Channel, itVolume.FineVolume) error
+	})
+	if err := control.SetChannelMixingVolume(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	units := int(last[0] * mixing.MixScale)
+	for frame, pair := range out.Stereo.Frames {
+		units = units * 255 / 256
+		want := volume.Volume(units) / mixing.MixScale
+		if pair != (mixing.StereoFrame{want, want}) {
+			t.Fatalf("frame %d: got %v, want only the previous sample offset %g",
+				frame,
+				pair,
+				want)
 		}
 	}
 }
@@ -355,13 +683,21 @@ func TestITCurrentTick(t *testing.T) {
 	type controller = machine.Machine[period.Linear, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPan.Panning]
 	var reference [6][]mixing.StereoFrame
 	for _, mode := range []string{"plain", "scalar", "block", "worker", "virtual"} {
-		data := (itWorkload{channels: 2, speed: 3, noteRows: 64}).song()
+		channels := 2
+		if mode == "worker" {
+			channels = 8
+		}
+
+		data := (itWorkload{channels: channels, speed: 3, noteRows: 64}).song()
 		payload := data.Instruments[0].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
 		payload.Sample = sequenceSample(1)
 		payload.Loop = &loop.Normal{Settings: loop.Settings{End: 509}}
 		payload.VolEnv = stressEnvelope[itVolume.Volume](64, 48, 32, 48, 64)
-		other := data.Instruments[1].Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
-		other.Sample = pcm.NewSample(make([]byte, 257), 257, 1, pcm.SampleDataFormat8BitSigned)
+		for _, inst := range data.Instruments[1:channels] {
+			other := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
+			other.Sample = pcm.NewSample(make([]byte, 257), 257, 1, pcm.SampleDataFormat8BitSigned)
+		}
+
 		data.ChannelSettings[0].InitialPanning = itPan.FromPan64(32)
 		data.Instruments[0].Static.Volume = 32
 		var user settings.UserSettings
@@ -388,7 +724,7 @@ func TestITCurrentTick(t *testing.T) {
 		var stats mixing.Telemetry
 		out.Stereo.Telemetry = &stats
 		if mode == "worker" {
-			out.Workers = voiceWorkers(t, 2, 2, 160)
+			out.Workers = voiceWorkers(t, 2, channels, 160)
 		}
 
 		for tick := range reference {
@@ -444,7 +780,7 @@ func TestITCurrentTick(t *testing.T) {
 			}
 		}
 
-		if mode == "worker" && stats.WorkerVoices == 0 {
+		if mode == "worker" && stats.BackgroundVoices == 0 {
 			t.Fatal("worker path not exercised")
 		}
 	}
@@ -678,6 +1014,50 @@ func TestITNoteTiming(t *testing.T) {
 	}
 }
 
+func TestITStreamDecoderFailure(t *testing.T) {
+	failure := errors.New("second page failed")
+	stream, err := pcm.NewStream(257, 2, pcm.StreamConfig{PageFrames: 128}, func(ctx context.Context, first int, dst []volume.Matrix) error {
+		if first != 0 {
+			return failure
+		}
+
+		for index := range dst {
+			dst[index].Channels = 2
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	if err := stream.Prime(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	data := (itWorkload{channels: 1, speed: 4, noteRows: 1}).song()
+	for _, inst := range data.Instruments {
+		inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning]).Sample = stream
+	}
+
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := stream.Prime(t.Context(), 128); !errors.Is(err, failure) {
+		t.Fatalf("second page: %v",
+			err)
+	}
+
+	if err := player.Tick(pullOutput(8000)); !errors.Is(err, failure) || stream.Underruns() != 0 {
+		t.Fatalf("tick: %v, misses: %d",
+			err,
+			stream.Underruns())
+	}
+}
+
 func TestITStreamTelemetry(t *testing.T) {
 	testITStreamTelemetry(t, settings.VoiceBudget{})
 }
@@ -773,6 +1153,35 @@ func testITStreamTelemetry(t *testing.T, budget settings.VoiceBudget) {
 	}
 }
 
+func TestITSubsongVoiceGeneration(t *testing.T) {
+	data := itWorkload{channels: 1, speed: 1, noteRows: 1}.song()
+	data.Patterns[0] = data.Patterns[0][:1]
+	data.OrderList = []index.Pattern{0, index.InvalidPattern, 0}
+	player, err := machine.NewMachine(data, settings.UserSettings{ITAllSubsongs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	controller := player.(machine.VoiceController)
+	out := pullOutput(8000)
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	previous, ok := controller.VoiceAt(0)
+	if !ok {
+		t.Fatal("missing first subsong voice")
+	}
+
+	if err := player.Tick(out); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := controller.VoiceAt(0); !ok || controller.ApplyVoiceAction(previous, note.ActionCut) {
+		t.Fatal("expected a fresh foreground voice at the subsong boundary")
+	}
+}
+
 func TestITChannelTail(t *testing.T) {
 	player := itWorkload{channels: 1, speed: 4, noteRows: 4}.player(t)
 	controller := player.(machine.VoiceController)
@@ -797,6 +1206,133 @@ func TestITChannelTail(t *testing.T) {
 
 	if !out.Stereo.Drain() || len(out.Stereo.Frames) != 6 || out.Stereo.Frames[0] == (mixing.StereoFrame{}) || out.Stereo.Drain() {
 		t.Fatal("expected six low-pass filter tail frames after the cut")
+	}
+}
+
+func TestITRackGUSClocks(t *testing.T) {
+	renderBlock := func(channels int, rack bool) []volume.Volume {
+		t.Helper()
+		data := (itWorkload{channels: channels, speed: 4, noteRows: 4}).song()
+		row := data.Patterns[0][0].(layout.Row[period.Linear])
+		clear(row[1:])
+		user := settings.UserSettings{Player: settings.PlayerIT214, Platform: settings.PlatformGUS}
+		outputs := 2
+		if rack {
+			outputs = 4
+			user.Cards = []settings.Platform{settings.PlatformGUS, settings.PlatformGUS}
+			user.CardMap = append(slices.Repeat([]int{1}, 32), slices.Repeat([]int{2}, 16)...)
+			data.ChannelSettings[32].InitialPanning = data.ChannelSettings[0].InitialPanning
+			row[32] = row[0]
+		}
+
+		engine, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := sampler.NewSampler(48000, outputs, 1, nil)
+		var samples []volume.Volume
+		out.OnSpeakers = func(_ render.RowRender, block []volume.Volume) { samples = append(samples, block...) }
+		for range 2 {
+			if err := engine.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return samples
+	}
+
+	front, rear, rack := renderBlock(32, false), renderBlock(16, false), renderBlock(48, true)
+	if len(rack) != 2*len(front) || len(front) != len(rear) || slices.Equal(front, rear) {
+		t.Fatal("expected two independent GUS rates on a common timeline")
+	}
+
+	for index := range front {
+		offset := index/2*4 + index%2
+		if rack[offset] != front[index] || rack[offset+2] != rear[index] {
+			t.Fatalf("GUS clock or sample history mismatch at sample %d",
+				index)
+		}
+	}
+}
+
+func TestITRackVoiceBudget(t *testing.T) {
+	const channels = 40
+	for _, test := range []struct{ first, budget, want int }{{20, 0, 40}, {36, 0, 36}, {36, 34, 34}, {40, 0, 32}} {
+		data := (itWorkload{channels: channels, speed: 4, noteRows: 4}).song()
+		for _, inst := range data.Instruments {
+			inst.Static.VoiceFilter = filter.Info{}
+		}
+
+		user := settings.UserSettings{Player: settings.PlayerIT214, Cards: []settings.Platform{settings.PlatformGUS, settings.PlatformGUS}, UseHardwareLimits: true}
+		user.VoiceBudget.MaxPhysical = test.budget
+		for slot := range channels {
+			card := 1
+			if slot >= test.first {
+				card = 2
+			}
+
+			user.CardMap = append(user.CardMap, card)
+		}
+
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(48000)
+		var stats mixing.Telemetry
+		out.Stereo.Telemetry = &stats
+		for range 2 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			if stats.Voices.Physical != test.want || stats.Voices.Virtual != channels-test.want {
+				t.Fatalf("rack limits %+v: %+v",
+					test,
+					stats.Voices)
+			}
+		}
+	}
+}
+
+func TestITGUSVoiceBudget(t *testing.T) {
+	const channels = 40
+	work := itWorkload{channels: channels, speed: 4, noteRows: 4}
+	for _, test := range []struct {
+		limits       bool
+		budget, want int
+	}{
+		{false, 0, channels},
+		{true, 0, 32},
+		{true, 12, 12},
+		{true, 36, 32},
+	} {
+		user := settings.UserSettings{Player: settings.PlayerIT214, Platform: settings.PlatformGUS, UseHardwareLimits: test.limits}
+		user.VoiceBudget.MaxPhysical = test.budget
+		data := work.song()
+		for _, inst := range data.Instruments {
+			inst.Static.VoiceFilter = filter.Info{}
+		}
+
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(48000)
+		var stats mixing.Telemetry
+		out.Stereo.Telemetry = &stats
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if stats.Voices.Physical != test.want || stats.Voices.Virtual != channels-test.want {
+			t.Fatalf("GUS limits %+v: %+v",
+				test,
+				stats.Voices)
+		}
 	}
 }
 
@@ -1016,6 +1552,52 @@ func TestITReverbSend(t *testing.T) {
 			right[165],
 			plugin[96],
 			plugin[320])
+	}
+}
+
+func TestITEchoSamplePreAmp(t *testing.T) {
+	render := func(mix song.SampleMix, mute bool) float64 {
+		t.Helper()
+		data := echoSong(false)
+		data.SampleMix = &mix
+		data.GlobalVolume = 64
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		out.StereoSeparation = 1
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if mute {
+			control := player.(interface {
+				SetGlobalVolume(itVolume.FineVolume) error
+			})
+			if err := control.SetGlobalVolume(0); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for range 2 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return float64(out.Stereo.Frames[0][1])
+	}
+
+	full := render(song.SampleMix{PreAmp: 1}, false)
+	legacy := render(song.SampleMix{PreAmp: 0.5, GlobalVolumeOnSamples: true}, true)
+	master := render(song.SampleMix{PreAmp: 0.5}, true)
+	if full <= 0 || math.Abs(legacy-full/2) > 1e-6 || master != 0 {
+		t.Fatalf("delayed return: full %v, half preamp before mute %v, muted master %v",
+			full,
+			legacy,
+			master)
 	}
 }
 
@@ -1974,8 +2556,8 @@ func TestITFilterGain(t *testing.T) {
 			var outputs [4]*sampler.Sampler
 			var stats mixing.Telemetry
 			for path := range players {
-				data := (itWorkload{channels: 2, speed: 1, noteRows: 64}).song()
-				for slot, inst := range data.Instruments[:2] {
+				data := (itWorkload{channels: 4, speed: 1, noteRows: 64}).song()
+				for slot, inst := range data.Instruments[:4] {
 					payload := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning])
 					if mono {
 						payload.Sample = sequenceSample(1)
@@ -2003,11 +2585,11 @@ func TestITFilterGain(t *testing.T) {
 				}
 
 				players[path] = player
-				outputs[path] = pullOutput(8000)
+				outputs[path] = pullOutput(16000)
 				outputs[path].Stereo.DisableBlockVoices = path <= 1
 			}
 
-			outputs[3].Workers = voiceWorkers(t, 2, 2, 160)
+			outputs[3].Workers = voiceWorkers(t, 2, 4, 320)
 			outputs[3].Stereo.Telemetry = &stats
 			for tick, scale := range []volume.Volume{1, 0, 0.5, 1} {
 				for path, player := range players {
@@ -2035,7 +2617,7 @@ func TestITFilterGain(t *testing.T) {
 				}
 			}
 
-			if stats.WorkerVoices == 0 {
+			if stats.BackgroundVoices == 0 {
 				t.Fatal("parallel path not used")
 			}
 		}
@@ -2076,11 +2658,11 @@ func TestITWorkers(t *testing.T) {
 				}
 
 				players[index] = player
-				outputs[index] = pullOutput(8000)
+				outputs[index] = pullOutput(24000)
 				outputs[index].Stereo.Telemetry = &stats[index]
 			}
 
-			outputs[1].Workers = voiceWorkers(t, count, 7, 160)
+			outputs[1].Workers = voiceWorkers(t, count, 7, 480)
 			for tick := range 256 {
 				for index, player := range players {
 					if err := player.Tick(outputs[index]); err != nil {
@@ -2113,10 +2695,168 @@ func TestITWorkers(t *testing.T) {
 				t.Fatal("missing worker or past-note coverage", stats[1].WorkerVoices, stats[1].VoiceSteals)
 			}
 
+			if (stats[1].BackgroundVoices > 0) != (count > 1) {
+				t.Fatalf("width %d: got %d background voices",
+					count,
+					stats[1].BackgroundVoices)
+			}
+
 			t.Logf("%d worker voices, %d steals",
 				stats[1].WorkerVoices,
 				stats[1].VoiceSteals)
 		})
+	}
+}
+
+func TestITWorkerCost(t *testing.T) {
+	pool := voiceWorkers(t, 2, 2, 160)
+	for _, test := range []struct {
+		mode     sampling.Mode
+		filtered bool
+		parallel bool
+	}{
+		{sampling.Linear, false, false},
+		{sampling.Linear, true, true},
+		{sampling.Cubic, false, true},
+		{sampling.SINC8, false, true},
+	} {
+		data := (itWorkload{channels: 2, speed: 4, noteRows: 4, envelopes: test.filtered}).song()
+		for _, instrument := range data.Instruments {
+			instrument.Static.Resampler = sampling.NewResampler(test.mode)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var stats mixing.Telemetry
+		out := pullOutput(8000)
+		out.Workers = pool
+		out.Stereo.Telemetry = &stats
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if stats.WorkerVoices != 2 || (stats.BackgroundVoices > 0) != test.parallel {
+			t.Fatalf("mode %v filtered=%t: jobs %d background %d",
+				test.mode,
+				test.filtered,
+				stats.WorkerVoices,
+				stats.BackgroundVoices)
+		}
+	}
+}
+
+func TestITLiveWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := voiceWorkers(t, 4, 16, 960)
+		for _, stereo := range []bool{true, false} {
+			var stats mixing.Telemetry
+			var queued int64
+			reads := 0
+			pool.SetPlaybackQueue(func() int64 {
+				reads++
+				return queued
+			})
+
+			work := itWorkload{channels: 8, speed: 4, noteRows: 4, envelopes: true}
+			player, reference := work.player(t), work.player(t)
+			out, serial := pullOutput(48000), pullOutput(48000)
+			var got, want []byte
+			out.Workers = pool
+			if stereo {
+				out.Stereo.Telemetry = &stats
+				out.OnStereo = func(render.RowRender, *mixing.StereoMixer) { time.Sleep(40 * time.Millisecond) }
+			} else {
+				out.Stereo, serial.Stereo = nil, nil
+				out.Mixer().Telemetry = &stats
+				serial.OnGenerate = func(data *output.PremixData) {
+					want = serial.Mixer().Flatten(data.SamplesLen, data.Data, data.MixerVolume, sampling.Format16BitLESigned)
+				}
+				out.OnGenerate = func(data *output.PremixData) {
+					got = out.Mixer().Flatten(data.SamplesLen, data.Data, data.MixerVolume, sampling.Format16BitLESigned)
+					time.Sleep(40 * time.Millisecond)
+				}
+			}
+
+			for tick := range 19 {
+				queued = 4800
+				switch tick {
+				case 2, 15, 17:
+					queued = 0
+				case 16:
+					out.SampleRate, serial.SampleRate = 24000, 24000
+				case 18:
+					for _, current := range []machine.MachineTicker{player, reference} {
+						if err := current.(machine.TransportControl).SeekBeat(0); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+
+				jobs, background := stats.WorkerVoices, stats.BackgroundVoices
+				if err := reference.Tick(serial); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := player.Tick(out); err != nil {
+					t.Fatal(err)
+				}
+
+				if stereo && !slices.Equal(out.Stereo.Frames, serial.Stereo.Frames) || !stereo && (len(got) == 0 || !slices.Equal(got, want)) {
+					t.Fatalf("stereo=%t tick=%d: output differs from inline",
+						stereo,
+						tick)
+				}
+
+				wantHelpers := tick >= 2 && tick < 14 || tick == 15 || tick == 17
+				if reads != tick+1 || (stats.BackgroundVoices > background) != wantHelpers || (stats.WorkerVoices > jobs) != wantHelpers {
+					t.Fatalf("stereo=%t tick=%d: queue reads %d, jobs=%d, helpers=%d",
+						stereo,
+						tick,
+						reads,
+						stats.WorkerVoices-jobs,
+						stats.BackgroundVoices-background)
+				}
+			}
+		}
+	})
+}
+
+func TestITWorkerSends(t *testing.T) {
+	var players [2]machine.MachineTicker
+	outputs := [2]*sampler.Sampler{pullOutput(48000), pullOutput(48000)}
+	var stats mixing.Telemetry
+	outputs[1].Workers = voiceWorkers(t, 4, 11, 960)
+	outputs[1].Stereo.Telemetry = &stats
+	for index := range players {
+		data := (itWorkload{channels: 8, speed: 4, noteRows: 2, envelopes: true}).song()
+		data.ChannelPlugins = []uint32{1, 0, 2, 1, 0, 2, 1, 0}
+		data.FilterPlugins = echoSong(false).FilterPlugins
+		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		players[index] = player
+	}
+
+	for tick := range 32 {
+		for index, player := range players {
+			if err := player.Tick(outputs[index]); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if !slices.Equal(outputs[0].Stereo.Frames, outputs[1].Stereo.Frames) {
+			t.Fatalf("tick %d: worker sends changed stereo output",
+				tick)
+		}
+
+		if tick == 0 && stats.BackgroundVoices == 0 {
+			t.Fatal("alternating effect sends prevented parallel rendering")
+		}
 	}
 }
 
@@ -2160,7 +2900,7 @@ func TestWorkerBusReduction(t *testing.T) {
 
 		out.Stereo.Graph = graph
 		if index == 1 {
-			out.Workers = voiceWorkers(t, 3, 5, 160)
+			out.Workers = voiceWorkers(t, 3, 11, 160)
 		}
 	}
 
@@ -2185,7 +2925,7 @@ func TestWorkerBusReduction(t *testing.T) {
 		compare()
 	}
 
-	if stats.WorkerVoices == 0 || !outputs[0].Stereo.Drain() || !outputs[1].Stereo.Drain() {
+	if stats.BackgroundVoices == 0 || !outputs[0].Stereo.Drain() || !outputs[1].Stereo.Drain() {
 		t.Fatal("expected worker contributions and a shared delay tail")
 	}
 
@@ -2196,7 +2936,7 @@ func TestWorkerBusReduction(t *testing.T) {
 }
 
 func TestWorkerPremix(t *testing.T) {
-	pool := voiceWorkers(t, 3, 5, 160)
+	pool := voiceWorkers(t, 3, 5, 480)
 	work := itWorkload{channels: 6, speed: 4, noteRows: 2, envelopes: true}
 	for _, channels := range []int{1, 2, 4} {
 		for _, reuse := range []bool{false, true} {
@@ -2204,7 +2944,7 @@ func TestWorkerPremix(t *testing.T) {
 			var outputs [2]*sampler.Sampler
 			players := [2]machine.MachineTicker{work.player(t), work.player(t)}
 			for index := range outputs {
-				outputs[index] = sampler.NewSampler(8000, channels, 0.5, func(data *output.PremixData) {
+				outputs[index] = sampler.NewSampler(24000, channels, 0.5, func(data *output.PremixData) {
 					pcm16[index] = outputs[index].Mixer().Flatten(data.SamplesLen, data.Data, data.MixerVolume, sampling.Format16BitLESigned)
 				})
 				outputs[index].ReusePremix = reuse
@@ -2219,7 +2959,7 @@ func TestWorkerPremix(t *testing.T) {
 					}
 				}
 
-				if len(pcm16[0]) == 0 || !slices.Equal(pcm16[0], pcm16[1]) || stats.WorkerVoices == 0 {
+				if len(pcm16[0]) == 0 || !slices.Equal(pcm16[0], pcm16[1]) || stats.BackgroundVoices == 0 {
 					t.Fatalf("tick %d channels=%d reuse=%t: premix mismatch or no workers",
 						tick,
 						channels,
@@ -2230,20 +2970,83 @@ func TestWorkerPremix(t *testing.T) {
 	}
 }
 
+func TestITSteadyTickAllocations(t *testing.T) {
+	work := itWorkload{channels: 8, speed: 128, noteRows: 4, envelopes: true}
+	for _, mode := range []struct {
+		queued int64
+		premix bool
+	}{
+		{0, false},
+		{4800, false},
+		{0, true},
+	} {
+		data := work.song()
+		profile := *data.MS
+		profile.MaxMixChannels = 256
+		data.MS = &profile
+		data.SampleMix = &song.SampleMix{PreAmp: 0.375}
+		data.MixProfile = panning.Compatible
+		player, err := machine.NewMachine(data, settings.UserSettings{EnableNewNoteActions: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(48000)
+		if mode.premix {
+			out = sampler.NewSampler(48000, 2, 1, func(*output.PremixData) {})
+			out.ReusePremix = true
+		} else {
+			out.Workers = voiceWorkers(t, 4, 8, 960)
+			out.Workers.SetPlaybackQueue(func() int64 { return mode.queued })
+		}
+
+		tick := func() {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		tick()
+		if allocs := testing.AllocsPerRun(100, tick); allocs != 0 {
+			t.Fatalf("mode=%+v: %g allocations per steady tick",
+				mode,
+				allocs)
+		}
+	}
+}
+
 func BenchmarkITRenderLoads(b *testing.B) {
 	for _, load := range []struct {
 		name string
+		rate int
 		itWorkload
 	}{
-		{"Light4", itWorkload{channels: 4, speed: 4, noteRows: 4}},
-		{"Filtered16", itWorkload{channels: 16, speed: 4, noteRows: 8, envelopes: true}},
-		{"Dense48", itWorkload{channels: 48, speed: 4, noteRows: 4}},
+		{"Short2", 8000, itWorkload{channels: 2, speed: 4, noteRows: 4}},
+		{"Short4", 8000, itWorkload{channels: 4, speed: 4, noteRows: 4}},
+		{"Light2", 48000, itWorkload{channels: 2, speed: 4, noteRows: 4}},
+		{"Light4", 48000, itWorkload{channels: 4, speed: 4, noteRows: 4}},
+		{"Medium8", 48000, itWorkload{channels: 8, speed: 4, noteRows: 4}},
+		{"Short16", 8000, itWorkload{channels: 16, speed: 4, noteRows: 8, envelopes: true}},
+		{"Filtered16", 48000, itWorkload{channels: 16, speed: 4, noteRows: 8, envelopes: true}},
+		{"Dense48", 48000, itWorkload{channels: 48, speed: 4, noteRows: 4}},
 	} {
-		for _, count := range []int{0, 2, 4, 6} {
-			b.Run(fmt.Sprintf("%s/Workers%d", load.name, count), func(b *testing.B) {
-				out := pullOutput(48000)
-				if count > 0 {
-					out.Workers = voiceWorkers(b, count, 2*load.channels, 960)
+		for _, mode := range []struct {
+			name   string
+			count  int
+			queued func() int64
+		}{
+			{"Workers0", 0, nil},
+			{"Workers2", 2, nil},
+			{"Workers4", 4, nil},
+			{"Workers6", 6, nil},
+			{"Buffered4", 4, func() int64 { return int64(3 * load.rate / 50) }},
+			{"Empty4", 4, func() int64 { return 0 }},
+		} {
+			b.Run(load.name+"/"+mode.name, func(b *testing.B) {
+				out := pullOutput(load.rate)
+				if mode.count > 0 {
+					out.Workers = voiceWorkers(b, mode.count, max(mode.count, 2*load.channels), load.rate/50)
+					out.Workers.SetPlaybackQueue(mode.queued)
 				}
 
 				var times mixing.BlockTimes

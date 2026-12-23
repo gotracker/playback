@@ -135,6 +135,38 @@ func TestOPL2Rhythm(t *testing.T) {
 	}
 }
 
+func TestST3OPL3Channels(t *testing.T) {
+	writes := make(oplWrites)
+	slots := &OPL3Slots{Chip: writes, ST3: true}
+	start := func(slot int) *testFM {
+		current := new(testFM)
+		patch := OPL2Registers{RegC0: 5, Car: OPL2Operator{RegE0: 7}}
+		current.Setup(nil, slot, patch, s3mPeriod.TunedConverter, 8363, 64)
+		current.BindOPL3(slots)
+		current.DeferredAttack()
+		current.SetOPLPan(0)
+		current.Advance(1, 1712)
+		return current
+	}
+
+	last := start(8)
+	if writes[0xa8] != 0xac || writes[0xb8] != 0x2e || last.calc40(0, 48.0/64) != 15 {
+		t.Fatalf("expected ST3 C-4 pitch and attenuation: %x",
+			writes)
+	}
+
+	if last.channel != 8 || writes[0xc8] != 0x35 || writes[0xf5] != 3 || start(9).keyOn || start(-1).keyOn {
+		t.Fatalf("expected mono A9 and no second bank: %x",
+			writes)
+	}
+
+	replacement := start(8)
+	last.Cut()
+	if replacement.channel != 8 || writes[0xb8]&32 == 0 {
+		t.Fatal("replacement did not retain A9")
+	}
+}
+
 func TestOPL3Ownership(t *testing.T) {
 	writes := make(oplWrites)
 	slots := &OPL3Slots{Chip: writes}
@@ -193,6 +225,79 @@ func TestOPL3Ownership(t *testing.T) {
 			voices[18].channel,
 			voices[19].channel,
 			writes)
+	}
+
+	voices[3].SetPatch(OPL2Registers{Mod: OPL2Operator{Reg40: 0x85}}, 8363, 64)
+	voices[3].Cut()
+	voices[1].Cut()
+	if writes[0x48] != 0x85 || writes[0x4b] != 63 {
+		t.Fatal("non-additive cut changed the modulator or left the carrier active")
+	}
+
+	voices[3].DeferredAttack()
+	voices[1].DeferredAttack()
+	if voices[3].channel != 3 || voices[1].channel != 1 {
+		t.Fatal("simultaneous patch changes exchanged chip slots")
+	}
+}
+
+func TestDualOPL2Ownership(t *testing.T) {
+	pair := &DualOPL2{Left: opl2.NewChip(48000, false), Right: opl2.NewChip(48000, false)}
+	start := func(pan int) *testFM {
+		voice := new(testFM)
+		voice.Setup(nil, 0, OPL2Registers{}, s3mPeriod.S3MAmigaConverter, 8363, 64)
+		voice.BindDualOPL2(pair)
+		voice.DeferredAttack()
+		voice.SetOPLPan(pan)
+		voice.Advance(1, 856)
+		return voice
+	}
+
+	left, right := start(84), start(171)
+	if !pair.Left.GetChannelByIndex(0).GetKeyOn() || !pair.Right.GetChannelByIndex(0).GetKeyOn() || left.dual[1].channel != -1 || right.dual[0].channel != -1 {
+		t.Fatal("opposite notes must use independent slot zeroes")
+	}
+
+	left.SetOPLPan(85)
+	left.Advance(1, 428)
+	if !pair.Left.GetChannelByIndex(0).GetKeyOn() || !pair.Right.GetChannelByIndex(1).GetKeyOn() {
+		t.Fatal("moving to center did not key both sides")
+	}
+
+	left.SetOPLPan(171)
+	left.Advance(1, 428)
+	if pair.Left.GetChannelByIndex(0).GetKeyOn() || !pair.Right.GetChannelByIndex(1).GetKeyOn() {
+		t.Fatal("moving right did not free the left slot")
+	}
+
+	left.Clone().(*testFM).Cut()
+	if !pair.Right.GetChannelByIndex(1).GetKeyOn() {
+		t.Fatal("clone cut the original voice")
+	}
+
+	left.Cut()
+	right.Cut()
+	center := start(128)
+	center.DeferredRelease()
+	if pair.Left.GetChannelByIndex(0).GetKeyOn() || pair.Right.GetChannelByIndex(0).GetKeyOn() {
+		t.Fatal("center release left a chip keyed")
+	}
+
+	for slot := range 9 {
+		if start(0).dual[0].channel != slot || start(256).dual[1].channel != slot {
+			t.Fatalf("missing independent slot %d",
+				slot)
+		}
+	}
+
+	center.Cut()
+	if !pair.Left.GetChannelByIndex(0).GetKeyOn() || !pair.Right.GetChannelByIndex(0).GetKeyOn() {
+		t.Fatal("stale center voice cut a replacement note")
+	}
+
+	extra := start(128)
+	if extra.dual[0].channel >= 0 || extra.dual[1].channel >= 0 {
+		t.Fatal("overflow stole a held note")
 	}
 }
 

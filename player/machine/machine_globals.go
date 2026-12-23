@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing/volume"
+	"github.com/gotracker/playback/player/machine/settings"
 )
 
 type globals[TGlobalVolume Volume] struct {
@@ -77,14 +78,9 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetG
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SlideGlobalVolume(multiplier, add float32) error {
-	fma, ok := any(m.gv).(VolumeFMA[TGlobalVolume])
-	if !ok {
-		return errors.New("could not determine FMA interface for global volume")
-	}
-	v := fma.FMA(multiplier, add)
-
-	if v.IsInvalid() {
-		return fmt.Errorf("global volume out of range: %v", v)
+	v, err := slideValue(m.gv, multiplier, add, "global volume")
+	if err != nil {
+		return err
 	}
 
 	traceValueChangeWithComment(m, "gv", m.gv, v, "SlideGlobalVolume")
@@ -154,19 +150,36 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetR
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetFilterOnAllChannelsByFilterName(name string, enabled bool, params any) error {
-	if m.paula != nil && name == "amigalpf" && params == nil {
-		m.paula.LED = enabled
+	var handled [settings.MaxCards]bool
+	if m.rack != nil {
+		allHandled := true
+		for card := range m.rack.cards {
+			handled[card] = m.rack.cards[card].audio.SetFilter(nil, name, enabled, params)
+			allHandled = allHandled && handled[card]
+		}
+
+		if allHandled {
+			return nil
+		}
+	} else if m.audio.SetFilter(nil, name, enabled, params) {
 		return nil
 	}
 
 	cr := m.songData.GetSystem().GetCommonRate()
-	return m.songData.ForEachChannel(true, func(ch index.Channel) (bool, error) {
-		output := &m.actualOutputs[ch]
-		if name == "amigalpf" && params == nil {
-			if stage, ok := output.OutputFilter.(interface{ SetLED(bool) }); ok {
-				stage.SetLED(enabled)
+	return m.forEachEnabledChannel(func(ch index.Channel) (bool, error) {
+		audio := &m.audio
+		if m.rack != nil {
+			card := m.rack.assignment[ch]
+			if handled[card] {
 				return true, nil
 			}
+
+			audio = &m.rack.cards[card].audio
+		}
+
+		output := &m.actualOutputs[ch]
+		if audio.SetFilter(output.OutputFilter, name, enabled, params) {
+			return true, nil
 		}
 
 		if enabled {

@@ -25,9 +25,16 @@ func (v xmVoice[TPeriod]) GetPanDelta() types.PanDelta {
 	return v.pan.GetPanDelta()
 }
 
-func (v *xmVoice[TPeriod]) SetSurround(enabled bool) { v.surround = enabled }
+func (v *xmVoice[TPeriod]) SetSurround(enabled bool) {
+	_, fixed := v.pan.FixedPan()
+	v.surround = enabled && !fixed
+}
 
 func (v xmVoice[TPeriod]) GetFinalPan() panning.Position {
+	if pan, fixed := v.pan.FixedPan(); fixed {
+		return pan
+	}
+
 	if v.surround {
 		return panning.SurroundPosition
 	}

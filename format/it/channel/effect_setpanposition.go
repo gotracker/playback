@@ -11,9 +11,13 @@ import (
 )
 
 // SetPanPosition defines a set pan position effect
-type SetPanPosition[TPeriod period.Period] DataEffect // 'Xxx'
+type SetPanPosition[TPeriod period.Period] itPanning.Panning // 'Xxx'
 
 func (e SetPanPosition[TPeriod]) String() string {
+	if e == 256 {
+		return "p64"
+	}
+
 	return fmt.Sprintf("X%0.2x", DataEffect(e))
 }
 

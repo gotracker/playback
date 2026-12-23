@@ -23,6 +23,10 @@ func (v *itVoice[TPeriod]) initializeFilter() {
 
 	if preset {
 		stage.ApplyControls(params)
+		if params.BypassOpenCutoff && stage.IsCutoffOpen() && !v.IsFilterEnvelopeEnabled() {
+			stage.Suspend()
+			return
+		}
 	}
 
 	v.applyFilterEnvelope(true)

@@ -18,7 +18,40 @@ func TestTickRequiresSampler(t *testing.T) {
 	m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{}
 
 	if err := m.Tick(nil); err == nil {
-		t.Fatalf("expected error when sampler is nil")
+		t.Fatal("expected error when sampler is nil")
+	}
+}
+
+func TestPremixSamplerValidation(t *testing.T) {
+	engine := premixFixture(0)
+	for _, config := range [][2]int{{0, 2}, {-1, 1}, {44100, 0}, {44100, 3}, {44100, 5}} {
+		out := sampler.NewSampler(config[0], config[1], 1, func(*output.PremixData) { t.Fatal("invalid premix emitted audio") })
+		before, age := engine.GetPosition(), engine.age
+		if err := engine.Tick(out); err == nil || errors.Is(err, song.ErrStopSong) || engine.GetPosition() != before || engine.age != age {
+			t.Fatalf("tick with %v: %v, position %v, age %d",
+				config,
+				err,
+				engine.GetPosition(),
+				engine.age)
+		}
+
+		if err := engine.Render(out); err == nil {
+			t.Fatalf("render accepted %v",
+				config)
+		}
+
+		if drained, err := engine.DrainPremix(out); err == nil || drained {
+			t.Fatalf("drain accepted %v",
+				config)
+		}
+	}
+
+	for _, channels := range []int{1, 2, 4} {
+		if err := engine.Render(sampler.NewSampler(8000, channels, 1, nil)); err != nil {
+			t.Fatalf("%d channels: %v",
+				channels,
+				err)
+		}
 	}
 }
 
@@ -26,7 +59,29 @@ func TestRenderRequiresSampler(t *testing.T) {
 	m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{}
 
 	if err := m.Render(nil); err == nil {
-		t.Fatalf("expected error when sampler is nil")
+		t.Fatal("expected error when sampler is nil")
+	}
+}
+
+type rowEndFailure struct {
+	doneVoice
+	failure error
+}
+
+func (current *rowEndFailure) RowEnd() error { return current.failure }
+
+func TestVoiceRowEndErrors(t *testing.T) {
+	failure := errors.New("row end failed")
+	for slot := range 2 {
+		engine := premixFixture(1)
+		engine.songData = seqSongData{}
+		engine.voiceChannel(slot).StartVoice(&rowEndFailure{failure: failure}, nil)
+		if err := engine.onRowEnd(); err != failure {
+			t.Fatalf("slot %d: got %v, want %v",
+				slot,
+				err,
+				failure)
+		}
 	}
 }
 
@@ -37,7 +92,8 @@ func TestAdvanceStopsWhenSongStops(t *testing.T) {
 
 	err := m.Advance()
 	if !errors.Is(err, song.ErrStopSong) {
-		t.Fatalf("expected song.ErrStopSong, got %v", err)
+		t.Fatalf("expected song.ErrStopSong, got %v",
+			err)
 	}
 }
 
@@ -45,31 +101,40 @@ func TestExtraTicksAndRepeats(t *testing.T) {
 	m := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{}
 
 	if err := m.AddExtraTicks(2); err != nil {
-		t.Fatalf("AddExtraTicks unexpected error: %v", err)
+		t.Fatalf("AddExtraTicks unexpected error: %v",
+			err)
 	}
+
 	if m.extraTicks != 2 {
-		t.Fatalf("expected extraTicks=2, got %d", m.extraTicks)
+		t.Fatalf("expected extraTicks=2, got %d",
+			m.extraTicks)
 	}
 
 	if err := m.RowRepeat(3); err != nil {
-		t.Fatalf("RowRepeat unexpected error: %v", err)
+		t.Fatalf("RowRepeat unexpected error: %v",
+			err)
 	}
+
 	if m.repeats != 3 {
-		t.Fatalf("expected repeats=3, got %d", m.repeats)
+		t.Fatalf("expected repeats=3, got %d",
+			m.repeats)
 	}
 
 	if !m.consumeRepeat() {
-		t.Fatalf("expected consumeRepeat to report true")
+		t.Fatal("expected consumeRepeat to report true")
 	}
+
 	if m.repeats != 2 {
-		t.Fatalf("expected repeats decremented to 2, got %d", m.repeats)
+		t.Fatalf("expected repeats decremented to 2, got %d",
+			m.repeats)
 	}
 
 	if err := m.AddExtraTicks(-1); err == nil {
-		t.Fatalf("expected error for negative extra ticks")
+		t.Fatal("expected error for negative extra ticks")
 	}
+
 	if err := m.RowRepeat(-1); err == nil {
-		t.Fatalf("expected error for negative repeats")
+		t.Fatal("expected error for negative repeats")
 	}
 }
 
@@ -86,6 +151,61 @@ func (s seqSongData) ForEachChannel(bool, func(index.Channel) (bool, error)) err
 }
 func (s seqSongData) GetRowRenderStringer(song.Row, int, bool) song.RowStringer {
 	return stubRowStringer{s: "row"}
+}
+
+type snapshotSong struct {
+	seqSongData
+	calls int
+	text  song.RowStringer
+}
+
+func (data *snapshotSong) GetRowRenderStringer(song.Row, int, bool) song.RowStringer {
+	data.calls++
+	return data.text
+}
+
+type rowTrace struct {
+	changeRecorder
+	text string
+}
+
+func (recorder *rowTrace) Trace(text string) { recorder.text = text }
+
+func TestRowSnapshotPolicy(t *testing.T) {
+	data := &snapshotSong{seqSongData: seqSongData{pat: song.Pattern{song.Row(0)}}, text: stubRowStringer{s: "row"}}
+	player := machine[stubPeriod, stubGV, stubGV, stubGV, stubPan]{songData: data}
+	if err := player.onRowStart(); err != nil || data.calls != 1 || player.rowStringer != data.text {
+		t.Fatalf("default snapshot: calls %d, text %v, error %v",
+			data.calls,
+			player.rowStringer,
+			err)
+	}
+
+	player.us.SkipRowText = true
+	if err := player.onRowStart(); err != nil || data.calls != 1 || player.rowStringer != nil {
+		t.Fatalf("unused snapshot: calls %d, text %v, error %v",
+			data.calls,
+			player.rowStringer,
+			err)
+	}
+
+	var recorder rowTrace
+	player.us.Tracer = &recorder
+	if err := player.onRowStart(); err != nil || data.calls != 2 || recorder.text != "row" {
+		t.Fatalf("traced snapshot: calls %d, trace %q, error %v",
+			data.calls,
+			recorder.text,
+			err)
+	}
+
+	data.text = nil
+	recorder.text = ""
+	if err := player.onRowStart(); err != nil || data.calls != 3 || recorder.text != "" || player.rowStringer != nil {
+		t.Fatalf("nil snapshot: calls %d, trace %q, error %v",
+			data.calls,
+			recorder.text,
+			err)
+	}
 }
 
 type stopSongData struct {

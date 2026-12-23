@@ -1,6 +1,7 @@
 package component
 
 import (
+	"math"
 	"testing"
 
 	itOscillator "github.com/gotracker/playback/format/it/oscillator"
@@ -16,6 +17,35 @@ func autoFixture(mode autovibrato.Mode, shape uint8, rate, depth, sweep int) Aut
 		Mode:              mode, Factory: itOscillator.OscillatorFactory,
 	})
 	return current
+}
+
+func TestITAutoSlidePrecision(t *testing.T) {
+	for delta := -1025; delta <= 1025; delta++ {
+		coarse := int64(math.Round(65536 * math.Exp2(float64(delta/4)/192)))
+		fine := int64(math.Round(65536 * math.Exp2(float64(delta%4)/768)))
+		for _, base := range []int64{256, 65536, 1712 << 8, 8363 << 8, math.MaxInt32} {
+			want := (base * coarse >> 16) + (base * fine >> 16) - base
+			if got := itAutoSlide(base, delta); got != want {
+				t.Fatalf("base %d delta %d: %d, want %d",
+					base,
+					delta,
+					got,
+					want)
+			}
+		}
+	}
+}
+
+func BenchmarkITAutoSlide(b *testing.B) {
+	b.ReportAllocs()
+	delta := -127
+	for b.Loop() {
+		itAutoSlide(8363<<8, delta)
+		delta++
+		if delta > 127 {
+			delta = -127
+		}
+	}
 }
 
 func TestITAutoVibratoWaves(t *testing.T) {
@@ -65,6 +95,62 @@ func TestITAutoVibratoWaves(t *testing.T) {
 	if distinct < 3 {
 		t.Fatalf("random sample oscillator held values for speed intervals: %d draws",
 			distinct)
+	}
+}
+
+func TestITAmigaVibratoBounds(t *testing.T) {
+	for _, test := range []struct {
+		pc    period.PeriodConverter[period.Amiga]
+		base  period.Amiga
+		limit int64
+	}{
+		{itPeriod.AmigaConverter, math.MaxUint16, math.MaxUint16},
+		{itPeriod.LegacyLinearConverter{}, 80000, math.MaxInt32},
+		{itPeriod.LegacyLinearConverter{}, math.MaxInt32, math.MaxInt32},
+	} {
+		var current AutoVibratoModulator[period.Amiga]
+		current.settings.PC = test.pc
+		current.keyed.wave, current.keyed.depth = -64, 4*256
+		got, ratio, err := amigaVibrato(&current, test.base)
+		fixed := min(itAutoSlide(int64(test.base)<<8, 4), test.limit<<8)
+		if err != nil || got != period.Amiga(fixed>>8) || ratio != float64(fixed&^255)/float64(fixed) {
+			t.Errorf("%T vibrato on %d: got %d, ratio %g, want fixed %d: %v",
+				test.pc,
+				test.base,
+				got,
+				ratio,
+				fixed,
+				err)
+		}
+	}
+}
+
+func TestModPlugAutoVibrato(t *testing.T) {
+	var current AutoVibratoModulator[period.Amiga]
+	current.Setup(autovibrato.AutoVibratoSettings[period.Amiga]{
+		AutoVibratoConfig: autovibrato.AutoVibratoConfig[period.Amiga]{
+			PC:      itPeriod.LegacyLinearConverter{ModPlug: true},
+			Enabled: true,
+			Rate:    64,
+			Depth:   4,
+			Sweep:   128,
+		},
+		Mode: autovibrato.ModPlug, SampleRate: 35000,
+	})
+	for tick, scale := range []int64{65595, 65536, 65359, 65536, 65773, 65536, 65300} {
+		base, ratio, err := current.AdjustITPitch(1712)
+		fixed := 1712 * scale / 256
+		want := float64(35000*1712*16*256/fixed) / (35000 * 16)
+		if err != nil || base != 1712 || ratio != want || current.keyed.depth != min(tick+1, 4)*256 {
+			t.Fatalf("tick %d: pitch %d ratio %g, want %g, err %v",
+				tick,
+				base,
+				ratio,
+				want,
+				err)
+		}
+
+		current.Advance()
 	}
 }
 

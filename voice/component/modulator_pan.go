@@ -3,6 +3,8 @@ package component
 import (
 	"fmt"
 
+	"github.com/heucuva/optional"
+
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/tracing"
@@ -24,6 +26,7 @@ type PanModulator[TPanning types.Panning] struct {
 type PanModulatorSettings[TPanning types.Panning] struct {
 	Enabled    bool
 	InitialPan TPanning
+	FixedPan   optional.Value[panning.Position]
 }
 
 func (p *PanModulator[TPanning]) Setup(settings PanModulatorSettings[TPanning]) {
@@ -72,8 +75,16 @@ func (p PanModulator[TPanning]) GetPanDelta() types.PanDelta {
 	return p.keyed.delta
 }
 
+func (p PanModulator[TPanning]) FixedPan() (panning.Position, bool) {
+	return p.settings.FixedPan.Get()
+}
+
 // GetFinalPan returns the current panning
 func (p PanModulator[TPanning]) GetFinalPan() panning.Position {
+	if pan, fixed := p.FixedPan(); fixed {
+		return pan
+	}
+
 	return p.final
 }
 

@@ -232,6 +232,12 @@ func TestStreamInterpolationUnderrun(t *testing.T) {
 		t.Fatal("stream must use indexed scalar reads")
 	}
 
+	nearest := sampling.Pos{Pos: 3, Frac: .5, NearestAtUnity: true}.WithIncrement(sampling.NewIncrement(1))
+	if got := voice.GetSample(nearest); got != (volume.Matrix{Channels: 2}) {
+		t.Fatalf("nearest underrun: %v",
+			got)
+	}
+
 	for _, cubic := range []bool{false, true} {
 		voice.settings.CubicInterpolation = cubic
 		index := 3
@@ -250,10 +256,32 @@ func TestStreamInterpolationUnderrun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := voice.GetSample(sampling.Pos{Pos: 7, Frac: .5}); got.Get(0) <= 0 || got.Get(1) >= 0 || stream.Underruns() != 2 || voice.Underruns() != 2 {
+	if got := voice.GetSample(sampling.Pos{Pos: 7, Frac: 0.5}); got.Get(0) <= 0 || got.Get(1) >= 0 || stream.Underruns() != 3 || voice.Underruns() != 3 {
 		t.Fatalf("recovery across loop: %v (%d misses)",
 			got,
 			stream.Underruns())
+	}
+}
+
+func TestDeferredKeyReentry(t *testing.T) {
+	var key KeyModulator
+	releases := 0
+	key.Setup(KeyModulatorSettings{
+		DeferredAttack:  key.Release,
+		DeferredRelease: func() { releases++ },
+	})
+
+	for round := range 3 {
+		key.Attack()
+		key.DeferredUpdate()
+		if releases != round {
+			t.Fatal("processed a release in the same batch that queued it")
+		}
+
+		key.DeferredUpdate()
+		if releases != round+1 {
+			t.Fatal("lost a release queued during deferred attack")
+		}
 	}
 }
 
@@ -319,6 +347,88 @@ func TestScalarPreservesSampleCursor(t *testing.T) {
 	}
 }
 
+func TestSamplerIntegerLinear(t *testing.T) {
+	raw := []byte{0, 127, 127, 0, 0, 127, 127, 0}
+	current := makePCMSampler(pcm.NewSample(raw, 4, 2, pcm.SampleDataFormat8BitSigned), &loop.Normal{Settings: loop.Settings{End: 4}}, nil)
+	current.unkeyed.mixVol = 1
+	current.settings.IntegerLinear = true
+	for _, frame := range []int{0, 3} {
+		pos := sampling.Pos{Pos: frame}
+		pos.SetPhase(0x7fffffff)
+		want := [2]volume.Volume{16254.0 / 32768, 16258.0 / 32768}
+		if frame == 3 {
+			want[0], want[1] = want[1], want[0]
+		}
+
+		scalar := current.GetSample(pos)
+		var left, right [1]volume.Volume
+		current.RenderFixed(pos, sampling.NewIncrement(0.25), [4][]volume.Volume{left[:], right[:]})
+		if scalar.Get(0) != want[0] || scalar.Get(1) != want[1] || left[0] != want[0] || right[0] != want[1] {
+			t.Fatalf("frame %d: scalar %v, block %v/%v, want %v",
+				frame,
+				scalar,
+				left,
+				right,
+				want)
+		}
+	}
+}
+
+func TestSamplerIntegerLinearHeadroom(t *testing.T) {
+	frames := []volume.Matrix{
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{-3}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{3}},
+	}
+
+	sample, err := pcm.DecodeNative(pcm.NewSampleNative(frames, len(frames), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	current := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{End: len(frames)}}, nil)
+	current.unkeyed.mixVol = 1
+	current.settings.IntegerLinear = true
+	for frame, want := range []volume.Volume{1.5, -1.5} {
+		pos := sampling.Pos{Pos: frame}
+		pos.SetPhase(0xc0000000)
+		scalar := current.GetSample(pos).Get(0)
+		var block [1]volume.Volume
+		current.RenderFixed(pos, sampling.NewIncrement(0.125), [4][]volume.Volume{block[:]})
+		if scalar != want || block[0] != want {
+			t.Errorf("frame %d: scalar %g, block %g, want %g",
+				frame,
+				scalar,
+				block[0],
+				want)
+		}
+	}
+}
+
+func TestUnityNearestPhase(t *testing.T) {
+	raw := []byte{0, 16, 32, 64}
+	current := makePCMSampler(pcm.NewSample(raw, 4, 1, pcm.SampleDataFormat8BitSigned), &loop.Normal{Settings: loop.Settings{End: 4}}, nil)
+	current.unkeyed.mixVol = 1
+	current.settings.IntegerLinear = true
+	step := sampling.NewIncrement(1)
+	for _, nearest := range []bool{true, false} {
+		pos := sampling.Pos{Pos: 2, Frac: 0.5, NearestAtUnity: nearest}
+		var dst [2]volume.Volume
+		next := current.RenderFixed(pos, step, [4][]volume.Volume{dst[:]})
+		want := [2]volume.Volume{0.375, 0.25}
+		if nearest {
+			want = [2]volume.Volume{0.5, 0}
+		}
+
+		if dst != want || current.GetSample(pos.WithIncrement(step)).Get(0) != want[0] || next.Phase() != 1<<31 {
+			t.Fatalf("nearest %t: %v, cursor %+v, want %v",
+				nearest,
+				dst,
+				next,
+				want)
+		}
+	}
+}
+
 func TestFixedLoopPhase(t *testing.T) {
 	raw := []byte{0, 0, 16, 32, 64, 96, 112, 0}
 	active := &loop.Normal{Settings: loop.Settings{Begin: 2, End: 6}}
@@ -372,6 +482,66 @@ func TestFixedLoopPhase(t *testing.T) {
 		}
 
 		remaining -= size
+	}
+}
+
+func TestLinearBlockPhase(t *testing.T) {
+	const frames = 509
+	step := sampling.NewIncrement(44100.0 / 48000)
+	for _, channels := range []int{1, 2} {
+		raw := make([]byte, channels*frames)
+		for index := range raw {
+			raw[index] = byte(37*index + index/7)
+		}
+
+		sample := pcm.NewSample(raw, frames, channels, pcm.SampleDataFormat8BitSigned)
+		native, err := pcm.DecodeNative(sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, source := range []pcm.Sample{sample, native} {
+			whole := &loop.Normal{Settings: loop.Settings{Begin: 11, End: frames - 1}}
+			current := makePCMSampler(source, whole, nil)
+			pos := sampling.Pos{Pos: 3}
+			pos.SetPhase(0xffffffa7)
+			var data [2][257]volume.Volume
+			for block, size := range []int{128, 257, 1, 256, 129, 127, 257, 4} {
+				switch block {
+				case 5:
+					pos.SetReverse(true)
+				case 7:
+					pos = sampling.Pos{Pos: math.MaxInt - 1, Frac: 0.5}
+				}
+
+				dst := [4][]volume.Volume{data[0][:size], data[1][:size]}
+				next := current.RenderFixed(pos, step, dst)
+				for frame := range size {
+					want := current.GetSample(pos)
+					for channel := range channels {
+						if got := dst[channel][frame]; math.Float32bits(float32(got)) != math.Float32bits(float32(want.Get(channel))) {
+							t.Fatalf("%T block %d frame %d channel %d: got %v, want %v",
+								source,
+								block,
+								frame,
+								channel,
+								got,
+								want.Get(channel))
+						}
+					}
+
+					pos.Advance(step)
+				}
+
+				if next != pos {
+					t.Fatalf("%T block %d: cursor %v, want %v",
+						source,
+						block,
+						next,
+						pos)
+				}
+			}
+		}
 	}
 }
 
@@ -458,6 +628,127 @@ func TestOneFrameLoopLookahead(t *testing.T) {
 				scalar,
 				block[0],
 				want)
+		}
+	}
+}
+
+func TestAlignPortaLoop(t *testing.T) {
+	sample := pcm.NewSample(make([]byte, 37), 37, 1, pcm.SampleDataFormat8BitSigned)
+	current := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{Begin: 4, End: 37}}, nil)
+	current.settings.IntegerLinear = true
+	for _, frame := range []int{4, 36, 37, 38, 69, 70, 71} {
+		pos := current.GetPos().WithIncrement(sampling.NewIncrement(0.5))
+		pos.Pos = frame
+		pos.SetPhase(0x32101234)
+		current.SetPos(pos)
+		current.AlignPortaLoop()
+		want := frame
+		if frame == 37 || frame == 70 {
+			want = 4
+		}
+
+		if got := current.GetPos(); got.Phase() != pos.Phase() || got.Pos != want {
+			t.Fatalf("portamento at %d: got %+v",
+				frame,
+				got)
+		}
+	}
+}
+
+func TestWrappedAttackForward(t *testing.T) {
+	raw := make([]byte, 63)
+	raw[len(raw)-1] = 96
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	current := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{End: len(raw)}}, nil)
+	current.settings.Resampler = sampling.OpenMPTResampler()
+	current.unkeyed.mixVol = 1
+	start := sampling.Pos{Frac: 0.25}
+	wrapped := sampling.Pos{Pos: len(raw), Frac: 0.25}
+	want := current.GetSample(wrapped).Get(0)
+	if want == 0 || current.GetSample(start).Get(0) != 0 {
+		t.Fatal("first-pass history must be distinct from the wrapped tail")
+	}
+
+	current.SetWrappedLoopStart(true)
+	var block [18]volume.Volume
+	end := current.RenderMono(block[:], start, 1)
+	if block[0] != want || current.GetSample(start).Get(0) != want {
+		t.Fatal("reattack lost the wrapped filter history")
+	}
+
+	current.SetPos(end)
+	if current.GetSample(start).Get(0) != 0 {
+		t.Fatal("wrapped attack survived leaving the lookahead window")
+	}
+
+	current.settings.IntegerLinear = true
+	current.SetPos(wrapped)
+	current.Release()
+	current.Attack()
+	current.SetPos(start)
+	if current.GetSample(start).Get(0) != want {
+		t.Fatal("same-instrument retrigger lost the wrapped filter history")
+	}
+}
+
+func TestWrappedAttackPingPong(t *testing.T) {
+	raw := make([]byte, 64)
+	for frame := range raw {
+		raw[frame] = byte(frame)
+	}
+
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	forward := makePCMSampler(sample, &loop.Normal{Settings: loop.Settings{Begin: 4, End: 52}}, nil)
+	for _, frame := range []int{4, 51, 52, 67, 68, 104} {
+		forward.SetPos(sampling.Pos{Pos: frame})
+		if forward.WrappedLoopStart() != (frame == 52 || frame == 67 || frame == 104) {
+			t.Fatalf("unexpected wrap at %d",
+				frame)
+		}
+	}
+
+	empty := makePCMSampler(nil, &loop.Normal{Settings: loop.Settings{End: 52}}, nil)
+	if empty.WrappedLoopStart() {
+		t.Fatal("missing sample carried a loop")
+	}
+
+	for _, frame := range []int{52, 53, 68, 69} {
+		forward.SetPos(sampling.Pos{Pos: frame}.WithIncrement(sampling.NewIncrement(0.5)))
+		if forward.WrappedLoopStart() != (frame == 53 || frame == 68) {
+			t.Fatalf("unexpected last mixed frame at %d",
+				frame)
+		}
+	}
+
+	forward.SetPos(sampling.Pos{Pos: 53})
+
+	for _, it := range []bool{false, true} {
+		bounce := makePCMSampler(sample, &loop.PingPong{Settings: loop.Settings{End: len(raw)}, IT: it}, nil)
+		bounce.unkeyed.mixVol = 1
+		bounce.SetWrappedLoopStart(forward.WrappedLoopStart())
+		var block [18]volume.Volume
+		end := bounce.RenderMono(block[:], bounce.GetPos(), 1)
+		for frame, got := range block {
+			want := frame
+			if frame < 16 {
+				want = 63 - frame
+				if it {
+					want--
+				}
+			}
+
+			if got != volume.Volume(want)/128 || bounce.GetSample(sampling.Pos{Pos: frame}).Get(0) != got {
+				t.Fatalf("IT=%t frame=%d got=%g want=%d/128",
+					it,
+					frame,
+					got,
+					want)
+			}
+		}
+
+		bounce.SetPos(end)
+		if bounce.GetSample(sampling.Pos{}).Get(0) != 0 {
+			t.Fatal("wrapped attack survived leaving the lookahead window")
 		}
 	}
 }
@@ -736,6 +1027,49 @@ func TestITPingPongPlayback(t *testing.T) {
 	}
 }
 
+func BenchmarkCubicBlock(b *testing.B) {
+	benchmarkPCMBlock(b, sampling.Cubic)
+}
+
+func BenchmarkNearestBlock(b *testing.B) {
+	benchmarkPCMBlock(b, sampling.Nearest)
+}
+
+func BenchmarkSincBlock(b *testing.B) {
+	benchmarkPCMBlock(b, sampling.SINC8LP)
+}
+
+func benchmarkPCMBlock(b *testing.B, mode sampling.Mode) {
+	for _, layout := range []struct {
+		name     string
+		channels int
+	}{
+		{"Mono", 1},
+		{"Stereo", 2},
+		{"Quad", 4},
+	} {
+		b.Run(layout.name, func(b *testing.B) {
+			data := make([]byte, 256*layout.channels*2)
+			for index := range data {
+				data[index] = byte(71*index + index/5)
+			}
+
+			raw := pcm.NewSample(data, 256, layout.channels, pcm.SampleDataFormat16BitLESigned)
+			current := makePCMSampler(raw, &loop.Normal{Settings: loop.Settings{Begin: 4, End: 252}}, nil)
+			current.settings.Resampler = sampling.NewResampler(mode)
+			current.settings.CubicInterpolation = mode == sampling.Cubic
+			var samples [4][512]volume.Volume
+			lanes := [4][]volume.Volume{samples[0][:], samples[1][:], samples[2][:], samples[3][:]}
+			pos := sampling.Pos{Pos: 4, Frac: 0.5}
+			step := sampling.NewIncrement(44100.0 / 48000)
+			b.ReportAllocs()
+			for b.Loop() {
+				current.RenderFixed(pos, step, lanes)
+			}
+		})
+	}
+}
+
 func TestPCMBlocksMatchScalar(t *testing.T) {
 	data := make([]byte, 64)
 	for idx := range data {
@@ -757,9 +1091,10 @@ func TestPCMBlocksMatchScalar(t *testing.T) {
 
 			for _, sample := range []pcm.Sample{raw, native} {
 				for _, mode := range []loop.Mode{loop.ModeDisabled, loop.ModeNormal, loop.ModeLegacy, loop.ModePingPong, loop.ModeITPingPong} {
-					for _, step := range []float32{0, 0.185, 1, 1.123, 19.75} {
-						checkBlockCursor(t, sample, mode, step, false)
-						checkBlockCursor(t, sample, mode, step, true)
+					for _, step := range []float32{0, 0.185, 1, 1.123, 1.25, 19.75} {
+						for _, interpolation := range []sampling.Mode{sampling.Nearest, sampling.Linear, sampling.Cubic, sampling.SINC8LP, sampling.SINC8} {
+							checkBlockCursor(t, sample, mode, step, interpolation)
+						}
 					}
 				}
 			}
@@ -767,14 +1102,15 @@ func TestPCMBlocksMatchScalar(t *testing.T) {
 	}
 }
 
-func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step float32, cubic bool) {
+func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step float32, interpolation sampling.Mode) {
 	t.Helper()
 	whole := loop.NewLoop(mode, loop.Settings{Begin: 2, End: 6})
 	sampler := makePCMSampler(sample, whole, &loop.PingPong{Settings: loop.Settings{Begin: 1, End: 4}})
-	sampler.settings.CubicInterpolation = cubic
+	sampler.settings.Resampler = sampling.NewResampler(interpolation)
+	sampler.settings.CubicInterpolation = interpolation == sampling.Cubic
 	pos := sampling.Pos{Pos: 2, Frac: 0.75}
 	var buf [4][257]volume.Volume
-	for phase, size := range []int{7, 0, 129, 257, 128, 1} {
+	for phase, size := range []int{7, 0, 129, 257, 128, 1, 23, 13} {
 		switch phase {
 		case 1:
 			sampler.Release()
@@ -784,6 +1120,19 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 		case 4:
 			sampler.Attack()
 			pos = sampling.Pos{}
+		case 6, 7:
+			if interpolation != sampling.Nearest && interpolation < sampling.SINC8LP {
+				continue
+			}
+
+			if phase == 7 {
+				sampler.Fadeout()
+			}
+
+			pos = sampler.GetPos()
+			pos.Pos = 3
+			pos.SetPhase(0xabcdef01)
+			pos.SetReverse(true)
 		}
 
 		if sampler.BlockChannels() != sample.Channels() || sampler.SupportsMono() != (sample.Channels() == 1) {
@@ -804,13 +1153,23 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 			t.Fatal("shared sample cursor changed")
 		}
 
+		increment := sampling.NewIncrement(float64(step))
 		for idx := range size {
-			frame := sampler.GetSample(pos)
+			frame := sampler.GetSample(pos.WithIncrement(increment))
 			for channel := range sample.Channels() {
 				got, want := buf[channel][idx], frame.Get(channel)
 				if math.Float32bits(float32(got)) != math.Float32bits(float32(want)) {
-					t.Fatalf("format %d mode %d phase %d step %g frame %d channel %d at %v: %v != %v",
-						sample.Format(), mode, phase, step, idx, channel, pos, got, want)
+					t.Fatalf("format %d interpolation %d mode %d phase %d step %g frame %d channel %d at %v: %v != %v",
+						sample.Format(),
+						interpolation,
+						mode,
+						phase,
+						step,
+						idx,
+						channel,
+						pos,
+						got,
+						want)
 				}
 			}
 
@@ -819,6 +1178,87 @@ func checkBlockCursor(t *testing.T, sample pcm.Sample, mode loop.Mode, step floa
 
 		if next != pos {
 			t.Fatalf("cursor %v != %v",
+				next,
+				pos)
+		}
+	}
+}
+
+func TestSincBlockWindows(t *testing.T) {
+	var data [64]byte
+	for index := range data {
+		data[index] = byte(71*index + index/5)
+	}
+
+	sample := pcm.NewSample(data[:], len(data), 1, pcm.SampleDataFormat8BitSigned)
+	for _, mode := range []loop.Mode{loop.ModeDisabled, loop.ModeNormal, loop.ModeLegacy, loop.ModePingPong, loop.ModeITPingPong} {
+		current := makePCMSampler(sample, loop.NewLoop(mode, loop.Settings{Begin: 9, End: 52}), nil)
+		current.settings.Resampler = sampling.NewResampler(sampling.SINC8LP)
+		pos := current.GetPos()
+		pos.Pos = -1
+		pos.SetPhase(0xabcdef01)
+		step := sampling.NewIncrement(44100.0 / 48000)
+		var block [257]volume.Volume
+		next := current.RenderFixed(pos, step, [4][]volume.Volume{block[:]})
+		for index, got := range block {
+			want := current.GetSample(pos.WithIncrement(step)).Get(0)
+			if got != want {
+				t.Fatalf("mode %d frame %d at %v: %g != %g",
+					mode,
+					index,
+					pos,
+					got,
+					want)
+			}
+
+			pos.Advance(step)
+		}
+
+		if next != pos {
+			t.Fatalf("mode %d: cursor %+v, want %+v",
+				mode,
+				next,
+				pos)
+		}
+	}
+}
+
+func TestCubicQuadTurns(t *testing.T) {
+	data := make([]byte, 32)
+	for index := range data {
+		data[index] = byte(13*index + 3)
+	}
+
+	raw := pcm.NewSample(data, 8, 4, pcm.SampleDataFormat8BitSigned)
+	for _, mode := range []loop.Mode{loop.ModePingPong, loop.ModeITPingPong} {
+		current := makePCMSampler(raw, loop.NewLoop(mode, loop.Settings{Begin: 2, End: 7}), nil)
+		current.settings.CubicInterpolation = true
+		pos := current.GetPos()
+		pos.Pos = 6
+		pos.SetPhase(0xabcdef01)
+		step := sampling.NewIncrement(44100.0 / 48000)
+		var block [4][29]volume.Volume
+		lanes := [4][]volume.Volume{block[0][:], block[1][:], block[2][:], block[3][:]}
+		next := current.RenderFixed(pos, step, lanes)
+		for index := range block[0] {
+			want := current.GetSample(pos.WithIncrement(step))
+			for channel, lane := range lanes {
+				if lane[index] != want.Get(channel) {
+					t.Fatalf("mode %d frame %d lane %d: %g != %g",
+						mode,
+						index,
+						channel,
+						lane[index],
+						want.Get(channel))
+				}
+			}
+
+			pos.Advance(step)
+		}
+
+		if next != pos {
+			t.Fatalf("mode %d: cursor %+v, want %+v",
+				mode,
 				next,
 				pos)
 		}
@@ -911,6 +1351,13 @@ func TestInstrumentResampler(t *testing.T) {
 	current.Setup(settings)
 	if current.GetSample(pos).Get(0) != 0.25 || background.GetSample(pos).Get(0) != 0.5 {
 		t.Fatal("new note did not inherit linear or changed the background note")
+	}
+
+	settings.InstrumentResampler = sampling.NewResampler(sampling.Nearest)
+	settings.Resampler = sampling.NewResamplerOverride(sampling.Linear)
+	current.Setup(settings)
+	if current.GetSample(pos).Get(0) != 0.25 || background.GetSample(pos).Get(0) != 0.5 {
+		t.Fatal("explicit linear interpolation did not supersede the instrument for the new note")
 	}
 }
 

@@ -36,6 +36,7 @@ type polyTable [4096]coefficients
 
 type Resampler struct {
 	mode     Mode
+	override bool
 	fixed    *firTable
 	adaptive *[3]polyTable
 }
@@ -49,6 +50,16 @@ func (resampler *Resampler) Mode() Mode {
 }
 
 func OpenMPTResampler() *Resampler { return NewResampler(SINC8LP) }
+
+func NewResamplerOverride(mode Mode) *Resampler {
+	resampler := NewResampler(mode)
+	resampler.override = true
+	return resampler
+}
+
+func (resampler *Resampler) OverridesMetadata() bool {
+	return resampler != nil && resampler.override
+}
 
 func NewResampler(mode Mode) *Resampler {
 	switch mode {
@@ -161,18 +172,12 @@ func (resampler *Resampler) Filter(pos Pos, samples *[8]volume.Matrix) volume.Ma
 	row := resampler.row(pos.Phase(), pos.increment)
 	result := volume.Matrix{Channels: samples[3].Channels}
 	for channel := range result.Channels {
-		var sums [2]int32
-		for index, weight := range row {
-			sample := int32(max(-32768, min(32767, samples[index].Get(channel)*32768)))
-			sums[index/4] += sample * int32(weight)
+		var window SincWindow
+		for index := range samples {
+			window.Set(index, samples[index].Get(channel))
 		}
 
-		value := (sums[0] + sums[1]) / 32768
-		if resampler.fixed != nil {
-			value = (sums[0]/2 + sums[1]/2) / 16384
-		}
-
-		result.Set(channel, volume.Volume(value)/32768)
+		result.Set(channel, window.filter(row, resampler.fixed != nil))
 	}
 
 	return result

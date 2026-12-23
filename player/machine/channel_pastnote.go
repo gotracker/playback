@@ -13,6 +13,38 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 		return
 	}
 
+	c.playPastNote(m, m.selectPastNote(), pn)
+}
+
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rampPastNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) {
+	source, ok := c.cv.(interface {
+		CloneBackground(voice.Voice) voice.Voice
+		CanCutRamp() bool
+	})
+	if !ok || c.volumeGated || !source.CanCutRamp() {
+		return
+	}
+
+	for slot := range m.virtualOutputs {
+		output := &m.virtualOutputs[slot]
+		if current := output.GetVoice(); current != nil && !current.IsDone() || output.TailFrames() > 0 {
+			continue
+		}
+
+		entry := &m.pastNotes[slot]
+		output.StopVoice()
+		entry.reusable = source.CloneBackground(entry.reusable)
+		if cut, ok := entry.reusable.(interface{ BeginCutRamp() bool }); ok && cut.BeginCutRamp() {
+			c.playPastNote(m, entry, entry.reusable)
+		} else {
+			entry.reusable.Stop()
+		}
+
+		return
+	}
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) selectPastNote() *pastNote {
 	var lowest int
 	var quietest volume.Volume
 	draining := -1
@@ -52,15 +84,32 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) addP
 		m.voiceSteals++
 	}
 
-	entry := &m.pastNotes[lowest]
-	m.virtualOutputs[lowest].StartVoice(pn, entry.onStop)
+	return &m.pastNotes[lowest]
+}
+
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) playPastNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], entry *pastNote, past voice.Voice) {
+	switch c.nna {
+	case note.ActionRelease:
+		past.Release()
+	case note.ActionFadeout:
+		past.Fadeout()
+	case note.ActionRetrigger:
+		past.Release()
+		past.Attack()
+	}
+
+	m.virtualOutputs[entry.slot].StartVoice(past, entry.onStop)
+	if m.rack != nil {
+		m.rack.assignment[len(m.actualOutputs)+entry.slot] = c.card
+	}
+
 	entry.playing = c.playing
 	entry.pluginSlot = c.pluginSlot
 	entry.reverb = c.reverb
 	c.pastNotes.append(entry)
 }
 
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareNewVoice(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) {
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareNewVoice(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], slot int, inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]) {
 	var next noteIdentity
 	if m.ticker.mode == LoopIT && inst != nil && inst.Static.ID != nil {
 		id, sample := inst.Static.ID.GetIndexAndSample()
@@ -76,7 +125,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 		}
 	}
 
-	c.startPastNote(m)
+	c.startPastNote(m, slot)
 	c.playing = next
 }
 

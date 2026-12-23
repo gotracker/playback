@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"slices"
+
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/format/common"
 	"github.com/gotracker/playback/format/it/channel"
@@ -10,6 +12,7 @@ import (
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/note"
 	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/song"
 )
@@ -32,8 +35,119 @@ type Song[TPeriod period.Period] struct {
 
 	InstrumentNoteMap map[uint8]SemitoneSamples
 	ChannelSettings   []ChannelSetting
+	SampleMix         *song.SampleMix
 	FilterPlugins     map[int]filter.Info
 	ChannelPlugins    []uint32
+}
+
+func (s *Song[TPeriod]) GetSampleMix() *song.SampleMix {
+	return s.SampleMix
+}
+
+func (s *Song[TPeriod]) ITPlaybackCopy(replay settings.ITReplay) song.Data {
+	player := *s
+	player.ChannelSettings = slices.Clone(s.ChannelSettings)
+	if len(player.ChannelSettings) != 0 && player.ChannelSettings[0].Memory.Shared != nil {
+		shared := *player.ChannelSettings[0].Memory.Shared
+		shared.IgnoreHighOffset = replay.IgnoreHighOffset
+		shared.NoTempoSlides = replay.NoTempoSlides
+		shared.BasicVolumeColumn = replay.BasicVolumeColumn
+		shared.NoFilterMacros = replay.NoFilterMacros
+		shared.RestartPortaSample = replay.RestartPortaSample
+		shared.LegacyMultiSample = replay.LegacyMultiSample
+		shared.LegacyCombinedPorta = replay.LegacyCombinedPorta
+		if replay.ClassicFilters {
+			shared.ExtendedFilterRange = false
+		}
+
+		for idx := range player.ChannelSettings {
+			player.ChannelSettings[idx].Memory.Shared = &shared
+		}
+	}
+
+	if replay.NoVolumeSwing || replay.NoInstrumentFilters {
+		player.Instruments = slices.Clone(s.Instruments)
+		for slot, original := range s.Instruments {
+			if original == nil {
+				continue
+			}
+
+			inst := *original
+			if replay.NoVolumeSwing {
+				inst.Static.VolumeVariation = 0
+			}
+
+			if replay.NoInstrumentFilters && inst.Static.VoiceFilter.Name == "itresonant" {
+				inst.Static.VoiceFilter = filter.Info{}
+			}
+
+			player.Instruments[slot] = &inst
+		}
+	}
+
+	return &player
+}
+
+func (s *Song[TPeriod]) VisitBefore(target index.Order, targetRow index.Row, visit func(index.Order, index.Row) bool) {
+	var played [256]bool
+	limit := min(len(s.OrderList), len(played))
+	for start := 0; start <= int(target) && start < limit; start++ {
+		if played[start] || s.OrderList[start] >= index.NextPattern {
+			continue
+		}
+
+		order, row := start, 0
+		for order < limit && s.OrderList[order] != index.InvalidPattern {
+			if s.OrderList[order] == index.NextPattern {
+				order++
+				continue
+			}
+
+			pattern, err := s.GetPatternByOrder(index.Order(order))
+			if err != nil || len(pattern) == 0 {
+				break
+			}
+
+			if row >= len(pattern) {
+				row = 0
+			}
+
+			if order == int(target) && row == int(targetRow) {
+				return
+			}
+
+			if !visit(index.Order(order), index.Row(row)) {
+				break
+			}
+
+			played[order] = true
+			cells, _ := pattern[row].(Row[TPeriod])
+			jump, nextRow := -1, 0
+			for _, cell := range cells {
+				if !cell.What.HasCommand() {
+					continue
+				}
+
+				switch cell.Effect {
+				case 'B' - '@':
+					jump = int(cell.EffectParameter)
+				case 'C' - '@':
+					if jump < 0 {
+						jump = order + 1
+					}
+
+					nextRow = int(cell.EffectParameter)
+				}
+			}
+
+			row++
+			if jump >= 0 {
+				order, row = jump, nextRow
+			} else if row >= len(pattern) {
+				order, row = order+1, 0
+			}
+		}
+	}
 }
 
 func (s *Song[TPeriod]) GetFilterPlugins() (map[int]filter.Info, []uint32) {
@@ -79,17 +193,7 @@ func (s Song[TPeriod]) GetInstrument(instID int, st note.Semitone) (instrument.I
 }
 
 func (s Song[TPeriod]) GetRowRenderStringer(row song.Row, channels int, longFormat bool) render.RowStringer {
-	vm := render.NewRowViewModel[channel.Data[TPeriod]](channels)
-	rowData := vm.Channels
-	song.ForEachRowChannel(row, func(ch index.Channel, d song.ChannelData[itVolume.Volume]) (bool, error) {
-		if int(ch) >= channels || !s.ChannelSettings[ch].Enabled || s.ChannelSettings[ch].Muted {
-			return true, nil
-		}
-		rowData[ch] = d.(channel.Data[TPeriod])
-		return true, nil
-	})
-	vm.Channels = rowData
-	return render.FormatRowText(vm, longFormat)
+	return render.SnapshotRow[Row[TPeriod], channel.Data[TPeriod], itVolume.Volume](row, channels, longFormat, s.ChannelSettings)
 }
 
 func (s Song[TPeriod]) ForEachChannel(enabledOnly bool, fn func(ch index.Channel) (bool, error)) error {
@@ -99,13 +203,16 @@ func (s Song[TPeriod]) ForEachChannel(enabledOnly bool, fn func(ch index.Channel
 				continue
 			}
 		}
+
 		cont, err := fn(index.Channel(i))
 		if err != nil {
 			return err
 		}
+
 		if !cont {
 			break
 		}
 	}
+
 	return nil
 }

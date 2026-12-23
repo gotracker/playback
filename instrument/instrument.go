@@ -42,28 +42,31 @@ const (
 
 // StaticValues are the static values associated with an instrument
 type StaticValues[TPeriod types.Period, TMixingVolume, TVolume types.Volume, TPanning types.Panning] struct {
-	PC                 period.PeriodConverter[TPeriod]
-	Filename           string
-	Name               string
-	ID                 ID
-	Volume             TVolume
-	MixingVolume       optional.Value[TMixingVolume]
-	Panning            optional.Value[TPanning]
-	RelativeNoteNumber int8
-	AutoVibrato        autovibrato.AutoVibratoConfig[TPeriod]
-	NewNoteAction      note.Action
-	DuplicateCheck     DuplicateCheck
-	DuplicateAction    note.Action
-	VolumeVariation    uint8
-	PanVariation       uint8
-	Finetune           note.Finetune
-	VoiceFilter        filter.Info
-	PluginFilter       filter.Info
-	PluginSlot         uint32
-	MIDIChannel        uint8
-	MIDIProgram        uint8
-	MIDIBank           uint16
-	Resampler          *sampling.Resampler
+	PC                  period.PeriodConverter[TPeriod]
+	Filename            string
+	Name                string
+	ID                  ID
+	Volume              TVolume
+	MixingVolume        optional.Value[TMixingVolume]
+	Panning             optional.Value[TPanning]
+	RelativeNoteNumber  int8
+	AutoVibrato         autovibrato.AutoVibratoConfig[TPeriod]
+	NewNoteAction       note.Action
+	DuplicateCheck      DuplicateCheck
+	DuplicateAction     note.Action
+	VolumeVariation     uint8
+	PanVariation        uint8
+	LegacySwing         bool
+	LegacyPitchPan      bool
+	ResetCarryOnRelease bool
+	Finetune            note.Finetune
+	VoiceFilter         filter.Info
+	PluginFilter        filter.Info
+	PluginSlot          uint32
+	MIDIChannel         uint8
+	MIDIProgram         uint8
+	MIDIBank            uint16
+	Resampler           *sampling.Resampler
 }
 
 type Plugin struct {

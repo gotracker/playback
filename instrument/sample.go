@@ -12,7 +12,12 @@ func NewPlanarSample(data []byte, frames, channels, width int, format pcm.Sample
 		return nil, io.ErrUnexpectedEOF
 	}
 
+	target := sampleFormat(format, features)
 	if channels == 2 {
+		if target == pcm.SampleDataFormatNative {
+			return pcm.DecodePlanarStereo(data, frames, width, format)
+		}
+
 		planeSize := frames * width
 		interleaved := make([]byte, 2*planeSize)
 		for src := 0; src < planeSize; src += width {
@@ -23,34 +28,31 @@ func NewPlanarSample(data []byte, frames, channels, width int, format pcm.Sample
 		data = interleaved
 	}
 
-	return NewSample(data, frames, channels, format, features)
+	return newSample(data, frames, channels, format, target)
 }
 
 func NewSample(data []byte, length int, channels int, format pcm.SampleDataFormat, features []feature.Feature) (pcm.Sample, error) {
-	sf := format
+	return newSample(data, length, channels, format, sampleFormat(format, features))
+}
+
+func sampleFormat(format pcm.SampleDataFormat, features []feature.Feature) pcm.SampleDataFormat {
 	for _, feat := range features {
-		switch f := feat.(type) {
-		case feature.PreConvertSamples:
-			if f.Enabled {
-				sf = f.DesiredFormat
-			}
+		if option, ok := feat.(feature.PreConvertSamples); ok && option.Enabled {
+			format = option.DesiredFormat
 		}
 	}
 
-	if sf == format {
-		// original format
-		return pcm.NewSample(data, length, channels, format), nil
-	}
+	return format
+}
 
-	inSample := pcm.NewSample(data, length, channels, format)
-	if sf != pcm.SampleDataFormatNative {
-		// format conversion
-		outSample, err := pcm.ConvertTo(inSample, sf)
-		if err != nil {
-			return nil, err
-		}
-		return outSample, nil
+func newSample(data []byte, length, channels int, format, target pcm.SampleDataFormat) (pcm.Sample, error) {
+	sample := pcm.NewSample(data, length, channels, format)
+	switch target {
+	case format:
+		return sample, nil
+	case pcm.SampleDataFormatNative:
+		return pcm.DecodeNative(sample)
+	default:
+		return pcm.ConvertTo(sample, target)
 	}
-
-	return pcm.DecodeNative(inSample)
 }

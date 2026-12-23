@@ -8,6 +8,28 @@ import (
 	"github.com/gotracker/playback/voice/loop"
 )
 
+func TestScaledEnvelopeClone(t *testing.T) {
+	data := envelope.Envelope[int8]{
+		Enabled: true,
+		Length:  4,
+		Values:  []envelope.Point[int8]{{Length: 4}, {Pos: 4, Y: 8}},
+	}
+
+	var current ScaledEnvelope[int8]
+	current.Setup(data, 4)
+	current.Attack()
+	past := current.Clone(nil)
+	current.Setup(data, 8)
+	current.Attack()
+	current.Advance()
+	past.Advance()
+	if current.GetCurrentValue() != 16 || past.GetCurrentValue() != 8 {
+		t.Fatalf("current %d, past note %d",
+			current.GetCurrentValue(),
+			past.GetCurrentValue())
+	}
+}
+
 func TestEnvelopeSustainCursor(t *testing.T) {
 	for _, end := range []int{8, 9, 12} {
 		var env VolumeEnvelope[testVolume]
@@ -59,6 +81,28 @@ func TestEnvelopeSustainCursor(t *testing.T) {
 		if !env.IsDone() || env.GetCurrentValue() != 0 {
 			t.Fatal("did not hold last value")
 		}
+	}
+}
+
+func TestReplaceEnvelopeShorterSustain(t *testing.T) {
+	data := envelope.Envelope[testVolume]{
+		Enabled: true, Length: 16,
+		Values: []envelope.Point[testVolume]{{Length: 16}, {Pos: 16, Y: 1}},
+	}
+
+	var env VolumeEnvelope[testVolume]
+	env.Setup(EnvelopeSettings[testVolume, testVolume]{Envelope: data})
+	env.Attack()
+	for range 11 {
+		env.Advance()
+	}
+
+	data.Sustain = &loop.Normal{Settings: loop.Settings{Begin: 4, End: 8}}
+	env.ReplaceEnvelope(data)
+	if env.GetEnvelopePosition() != 4 || env.GetCurrentValue() != 0.25 || !env.IsKeyOn() {
+		t.Fatalf("carried cursor %d, value %v",
+			env.GetEnvelopePosition(),
+			env.GetCurrentValue())
 	}
 }
 

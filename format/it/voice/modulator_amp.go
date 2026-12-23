@@ -37,6 +37,7 @@ func (v *itVoice[TPeriod]) SetVolume(vol itVolume.Volume) error {
 	if vol.IsUseInstrumentVol() {
 		vol = v.voicer.GetDefaultVolume()
 	}
+
 	return v.amp.SetVolume(vol)
 }
 

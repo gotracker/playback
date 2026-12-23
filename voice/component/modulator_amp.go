@@ -126,9 +126,13 @@ func (a AmpModulator[TMixingVolume, TVolume]) GetFinalVolume() volume.Volume {
 }
 
 func (a *AmpModulator[TMixingVolume, TVolume]) updateFinal() error {
+	a.final = a.GetVolumeWithOffset(0)
+	return nil
+}
+
+func (a *AmpModulator[TMixingVolume, TVolume]) GetVolumeWithOffset(offset volume.Volume) volume.Volume {
 	if !a.unkeyed.active {
-		a.final = 0
-		return nil
+		return 0
 	}
 
 	delta := a.keyed.delta
@@ -149,8 +153,11 @@ func (a *AmpModulator[TMixingVolume, TVolume]) updateFinal() error {
 		mv = mvo
 	}
 
-	a.final = mv.ToVolume() * level
-	return nil
+	if offset != 0 {
+		level = min(max(level+offset, 0), 1)
+	}
+
+	return mv.ToVolume() * level
 }
 
 func (a AmpModulator[TMixingVolume, TVolume]) DumpState(ch index.Channel, t tracing.Tracer, comment string) {

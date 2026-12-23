@@ -23,12 +23,19 @@ func resolveQuirks(base settings.MachineQuirks, us settings.UserSettings) settin
 		q.PreviousPeriodUsesModifiedPeriod = value
 		customized = true
 	}
+
 	if value, ok := us.Quirks.PortaToNoteUsesModifiedPeriodOverride.Get(); ok {
 		q.PortaToNoteUsesModifiedPeriod = value
 		customized = true
 	}
+
 	if value, ok := us.Quirks.DoNotProcessEffectsOnMutedChannelsOverride.Get(); ok {
 		q.DoNotProcessEffectsOnMutedChannels = value
+		customized = true
+	}
+
+	if value, ok := us.Quirks.FT2ExtendedZeroSpeedOverride.Get(); ok {
+		q.FT2ExtendedZeroSpeed = value
 		customized = true
 	}
 

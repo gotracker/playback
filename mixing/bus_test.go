@@ -79,6 +79,69 @@ func TestBusFanOut(t *testing.T) {
 	}
 }
 
+func TestBusMasterRamp(t *testing.T) {
+	effect := &busTestEffect{add: 1, gain: 1}
+	graph, err := NewBusGraph([]Bus{{Kind: MasterBus, Channels: 2, Effects: []BusEffect{effect.prepare}}}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bus := StereoMixer{Graph: graph}
+	bus.Begin(3, 0.5)
+	bus.ApplyMasterRamp(0, []volume.Volume{1, 0.5})
+	want := []StereoFrame{{0.75, 0.25}, {0.375, 0.125}, {}}
+	if effect.calls != 1 || !slices.Equal(bus.Frames, want) {
+		t.Fatalf("post-effect master fade: got %v, want %v",
+			bus.Frames,
+			want)
+	}
+}
+
+func TestBusMonoDACGain(t *testing.T) {
+	graph, err := NewBusGraph([]Bus{{Kind: MasterBus, Channels: 2}}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bus := StereoMixer{Graph: graph}
+	bus.Begin(2, 1)
+	dac := NewCardDAC(22050, 1, 8, true)
+	dac.SetPlaybackRate(22050)
+	if !bus.ApplyMonoDAC(dac) {
+		t.Fatal("missing graph DAC")
+	}
+
+	bus.Frames[0], bus.Frames[1] = StereoFrame{1.0 / 64, 0}, StereoFrame{0, 1.0 / 64}
+	bus.ApplyMasterRamp(0.25, []volume.Volume{0.5})
+	want := []StereoFrame{{1.0 / 256, 1.0 / 256}, {1.0 / 512, 1.0 / 512}}
+	if !slices.Equal(bus.Frames, want) {
+		t.Fatalf("master gain must follow quantization: got %v, want %v",
+			bus.Frames,
+			want)
+	}
+
+	bus.Begin(1, 1)
+	bus.Frames[0] = StereoFrame{1, 0}
+	bus.ApplyMaster(1)
+	if bus.Frames[0] != (StereoFrame{1, 0}) {
+		t.Fatal("mono DAC leaked into the next block")
+	}
+
+	bus.Graph, err = NewBusGraph([]Bus{{Kind: MasterBus, Channels: 1}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bus.Begin(1, 1)
+	bus.ApplyMonoDAC(dac)
+	bus.Frames[0] = StereoFrame{0.5, 0.5}
+	bus.ApplyMaster(1)
+	master, _ := bus.Graph.MasterFrames()
+	if master[0][0] != 0.5 || bus.Frames[0] != (StereoFrame{0.5 * volume.StereoCoeff, 0.5 * volume.StereoCoeff}) {
+		t.Fatal("mono master converted to stereo twice")
+	}
+}
+
 func TestBusTail(t *testing.T) {
 	left := BusMatrix{{1}}
 	graph, err := NewBusGraph([]Bus{

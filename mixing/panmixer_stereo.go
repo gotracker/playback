@@ -56,24 +56,6 @@ func stereoLevels(pan panning.Position, profile panning.MixProfile) StereoFrame 
 	return StereoFrame{d * volume.Volume(s), d * volume.Volume(c)}
 }
 
-type stereoWidth struct {
-	side volume.Volume
-}
-
-func newStereoWidth(separation float32) stereoWidth {
-	return stereoWidth{volume.Volume(max(0, separation) * 0.5)}
-}
-
-func (w stereoWidth) apply(l, r volume.Volume) (volume.Volume, volume.Volume) {
-	if w.side == 0.5 {
-		return l, r
-	}
-
-	mid := (l + r) * 0.5
-	side := (r - l) * w.side
-	return mid - side, mid + side
-}
-
 func (p panMixerStereo) GetMixingMatrix(pan panning.Position, stereoSeparation float32) panning.PanMixer {
 	matrix, width := p.stereoPan(pan, stereoSeparation)
 	return panning.MixerStereo{Matrix: matrix, StereoSeparationFunc: width.applyMatrix}
@@ -83,18 +65,6 @@ func (p panMixerStereo) stereoPan(pan panning.Position, stereoSeparation float32
 	g := stereoLevels(pan, p.profile)
 
 	return volume.Matrix{StaticMatrix: volume.StaticMatrix{g[0], g[1]}, Channels: 2}, newStereoWidth(stereoSeparation)
-}
-
-func (w stereoWidth) applyMatrix(in volume.Matrix) volume.Matrix {
-	if in.Channels == 4 {
-		in.StaticMatrix[0], in.StaticMatrix[1] = w.apply(in.StaticMatrix[0], in.StaticMatrix[1])
-		in.StaticMatrix[2], in.StaticMatrix[3] = w.apply(in.StaticMatrix[2], in.StaticMatrix[3])
-		return in
-	}
-
-	dry := in.AsStereo()
-	dry.StaticMatrix[0], dry.StaticMatrix[1] = w.apply(dry.StaticMatrix[0], dry.StaticMatrix[1])
-	return dry
 }
 
 func (p panMixerStereo) NumChannels() int {

@@ -248,6 +248,13 @@ then the quietest live note with the lowest slot breaking ties. Reassignment
 ends the old lifetime. A new attack on the same foreground object also
 changes its generation.
 
+Each used IT past-note slot can retain one stopped background voice until
+reuse or machine disposal. The slot stops the old note before copying the
+new one. The sampler cursor, filter history, envelope state and deferred key
+events remain independent of the foreground voice. No live voice is reused
+as scratch. The first use of a slot, a new filter or a private sample reader
+can still require storage.
+
 Use the optional `machine.VoiceController` on the render owner. Capture the
 handle when scheduling an action, not when delivering it:
 
@@ -292,10 +299,10 @@ row metadata or hardware work, and a possibly shorter final block.
 
 Playback is serial unless you attach a `mixing.VoiceWorkers` pool to the
 sampler. Configure it before the first tick or before giving the sampler to
-a pull renderer. The count includes the caller: four workers means the caller
-and three background goroutines. The caller renders the last active partition
-while the others run. A count of one starts no goroutines. For example, to
-use four workers with space for 96 voices per batch and 2,048 frames per tick:
+a pull renderer. The count is a ceiling including the caller: four workers
+means the caller and up to three active helpers. A count of one starts no
+goroutines. For example, to use four workers with space for 96 voices per
+batch and 2,048 frames per tick:
 
 ```go
 workers, err := mixing.NewVoiceWorkers(4, 96, 2048)
@@ -313,18 +320,49 @@ a callback. Detach it with `s.Workers = nil` between ticks to switch back to
 serial playback. The pool does not change the physical voice budget.
 
 All three capacities must be positive and worker count must not exceed batch
-capacity. The pool reserves jobs, private mixer scratch, timing storage and
-eight bytes per batch slot per frame for stereo contributions. An oversized
-tick uses the normal serial renderer. More voices than slots are processed
-in successive batches, without stealing notes or growing the job buffers.
+capacity. An oversized tick uses the normal serial renderer. More voices than
+slots are processed in successive batches, without stealing notes or growing
+the job buffers. By default the pool favors throughput. Each batch is sized
+by estimated work, capped by the number of eligible voices and the configured
+count. A linear mono voice counts as one unit. Stereo shares cursor work;
+cubic, eight-tap interpolation, Paula and private inserts increase the cost.
+`VoiceJob.Weight` uses half-units, with zero defaulting to linear mono. Batches
+below four units or 1,024 weighted frames stay inline. Otherwise the pool
+allows one worker per 512 weighted frames. Eight linear mono voices at 160
+frames use two workers; at 960 frames they can use all four.
+
+For device playback, call `workers.SetPlaybackQueue(queuedFrames)` before
+rendering. Supply a nonblocking `func() int64` returning the number of audio
+frames waiting to play, not bytes or buffer count. The machine reads it once
+per non-draining tick. The owner times the mix through master processing or
+premix normalization, before output callbacks. It tracks the fraction of
+each tick's duration used, giving the latest observation one quarter of the
+weight in the running average. No per-voice telemetry is required.
+
+An empty queue or a missed deadline permits the full pool on the next mix.
+Less than a tick queued, a last tick at 75% of its deadline, or a running
+average at 60% raises the limit by one. With at least a tick queued and both
+measurements below 25% for four consecutive decisions, the limit drops by
+one. At one worker the machine skips batching altogether. These limits never
+force a small batch onto helpers. A new machine, a beat seek, a sample-rate
+change or another `SetPlaybackQueue` call resets timing. Pass `nil` to restore
+throughput scheduling. Change the callback only between renders.
+
+The pool divides consecutive voices by estimated work, leaving enough of
+the leading range on the caller to fit the preallocated scratch space.
+The caller mixes that range directly into the destination. Only
+helper voices need private stereo contributions (eight bytes per frame per
+voice). With the example settings that reserves 72 slots instead of 96.
 Premix still uses its usual owned or reusable stems.
 
 Workers process independent block-capable resident PCM, including mono,
 stereo and quad sampling and private Amiga or IT resonant inserts. They do
 not advance the tracker. The owner prepares sample steps, commits cursors
 and ticks notes in slot order. It adds each stereo contribution separately
-in that same order, including all graph sends, before hardware and shared
-bus effects. No partial mixes are summed by worker number.
+in that same order, including graph sends. Independent voices feeding a
+stereo effect can share a batch with dry voices. Only the owner writes the
+send buses and runs shared effects. Premix effect sends stay on the owner.
+No partial mixes are summed by worker number.
 
 Streaming, unknown readers, OPL2, channel plug-ins and output filters,
 promotion fades, virtual notes and effect tails stay on the owner. Tracing,
@@ -334,10 +372,10 @@ serial path for the whole tick. A custom voice must not opt in through
 history is private and its sample processing needs no owner callbacks.
 Cursor-only virtualization support alone does not opt a voice in.
 
-Measure the music and output rate on the intended machine. Larger pools can
-increase scheduling latency, especially with short ticks or few eligible
-voices. For device output, keep rendering on the producer side of the pull
-buffer; workers do not make a callback deadline a guarantee.
+Measure the music and output rate on the intended machine. Faster offline
+export can still cost more total CPU time. For device playback with plenty
+of time to fill the buffer, compare against serial rendering. Keep rendering
+on the producer side of the pull buffer; workers do not guarantee deadlines.
 
 ## Pull rendering
 
@@ -665,6 +703,10 @@ their matrices; custom panners and callbacks control their own allocations.
   `(render.RowRender, *mixing.StereoMixer)` and leave `s.OnGenerate` nil.
   It runs once after hardware and master gain. Row text is present on tick
   zero only. Hardware bypasses `Route` and uses separate reusable scratch.
+- Built-in rows expose `PlaybackChannel` for synchronous, read-only decoding.
+  Do not retain or modify the borrowed cell. `song.ForEachRowChannel` still
+  yields values for these rows. A display snapshot owns copies of the visible
+  cells and remains valid after the pattern or mute settings change.
 - The GoTracker CLI swaps the mastered stereo frames into an output slot.
   Mono and quad borrow stems and flatten once into the slot. `--num-buffers`
   bounds outstanding slots (minimum one). Each device keeps its slot until
@@ -696,8 +738,8 @@ fmt.Println(stats.VoiceBlocks.Count(), voices.Median, voices.P99, voices.Max)
 Each `Count()` is cumulative. `Summary()` sorts a copy of the latest 1024
 durations, returning the median, nearest-rank p99 and maximum of that window.
 An empty window returns zeros. Read summaries outside the audio callback.
-Recording uses fixed arrays and no per-block allocations. Timing calls add
-overhead only when telemetry is attached.
+Recording uses fixed arrays and no per-block allocations. Per-voice timing
+requires telemetry. Live worker feedback independently times one mix per tick.
 
 - `OutputBlocks` times a successful machine render from frame preparation
   through software voices, hardware and final mix preparation. One output
@@ -706,7 +748,9 @@ overhead only when telemetry is attached.
 - `VoiceBlocks` times individual mono, stereo or quad chunks of up to 128
   frames, including gain, effects and routing. A multichannel chunk counts
   once. Scalar work contributes only to the output timing.
-- `WorkerVoices` counts voice jobs completed by the pool across all ticks.
+- `WorkerVoices` counts all voice jobs completed by the pool, including
+  caller-only batches. `BackgroundVoices` counts the subset run by helpers.
+  Ticks that bypass the pool entirely increment neither counter.
   Worker block timings merge in slot order. Their durations can overlap;
   use `OutputBlocks` for render latency including dispatch and reduction.
 - `Voices` counts one render state per software slot: `Physical`, `Virtual`,
@@ -754,6 +798,19 @@ when this option is set.
 stereo IT song and requires no external samples. `BenchmarkITStress` measures
 sequencing and direct stereo rendering with telemetry at 48 kHz, excluding
 song construction, PCM conversion and device I/O. One pattern is 256 ticks.
+`BenchmarkITRenderLoads` compares inline (`Workers0`) and throughput pools
+(`Workers2`, `Workers4`, `Workers6`) at 48 kHz, with `Short` cases at 8 kHz.
+`Buffered4` and `Empty4` use a four-worker ceiling with three ticks queued or
+an empty queue, respectively. The channel count in a workload name does not
+include overlapping past notes.
+
+`TestITSteadyTickAllocations` checks warmed ticks between row changes with
+filtered IT voices, both inline and with helper capacity available.
+`TestITBackgroundReuse` checks repeated replacement of a stopped IT voice
+with resident PCM and a private resonant filter. Both operations should take
+zero heap allocations after warm-up. This does not apply to whole songs:
+row snapshots, instructions, new instruments and buffer growth can allocate.
+Use `-benchmem` on the render loads to include row and note transitions.
 
 ```sh
 export CGO_ENABLED=0
@@ -765,7 +822,7 @@ GOTRACKER_TEST_FULL_MOD=1 go test ./internal/examples/fileload -run '^TestMODSte
 GOTRACKER_TEST_FULL_CORPUS=1 go test ./internal/examples/fileload -run '^Test(StereoCorpus|ITStereoStress)$' -count=1 -v
 go test ./internal/examples/fileload -run '^$' -bench '^BenchmarkITStress$' -benchtime=256x -benchmem -count=1
 go test ./internal/examples/fileload -run '^TestITVoiceBudget$' -bench '^BenchmarkITVoiceBudget$' -benchtime=3x -benchmem -count=3
-go test ./internal/examples/fileload -run '^Test(ITWorkers|WorkerBusReduction|WorkerPremix)$' -bench '^BenchmarkITRenderLoads$' -benchtime=1024x -benchmem -count=3
+go test ./internal/examples/fileload -run '^Test(ITWorkers|ITWorkerCost|ITLiveWorkers|ITWorkerSends|WorkerBusReduction|WorkerPremix)$' -bench '^BenchmarkITRenderLoads$' -benchtime=1024x -benchmem -count=3
 go test ./internal/examples/fileload -run '^$' -bench BenchmarkMODStereo -cpu=1 -benchtime=4077x -benchmem -count=3
 go test ./player/machine -run '^TestPremixReuse$' -bench BenchmarkPremixBuffers -cpu=1 -benchtime=100x -benchmem -v
 go test ./format/s3m/voice -run '^$' -bench BenchmarkPolyphony -cpu=1 -benchmem

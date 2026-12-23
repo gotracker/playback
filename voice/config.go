@@ -2,8 +2,10 @@ package voice
 
 import (
 	"github.com/gotracker/opl2"
+	"github.com/heucuva/optional"
 
 	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice/types"
@@ -24,8 +26,11 @@ type VoiceConfig[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, T
 	InitialMixing      TMixingVolume
 	PanEnabled         bool
 	InitialPan         TPanning
+	FixedPan           optional.Value[panning.Position]
 	Vol0Optimization   vol0optimization.Vol0OptimizationSettings
 	CubicInterpolation bool
+	IntegerMixer       bool
+	OriginalMix        bool
 	Resampler          *sampling.Resampler
 	Paula              *sampling.PaulaSettings
 }

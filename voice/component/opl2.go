@@ -96,11 +96,30 @@ func (rhythm *OPL2Rhythm) claim(key *oplKey, bit uint8) bool {
 
 type OPL3Slots struct {
 	Chip   OPLRegisters
+	ST3    bool
 	owners [18]*oplKey
 }
 
-func (slots *OPL3Slots) claim(key *oplKey) bool {
+func (slots *OPL3Slots) claim(key *oplKey, preferred int) bool {
 	if key.channel >= 0 && slots.owners[key.channel] == key {
+		return true
+	}
+
+	if slots.ST3 {
+		if preferred < 0 || preferred >= 9 {
+			return false
+		}
+
+		if old := slots.owners[preferred]; old != nil {
+			old.channel = -1
+		}
+
+		slots.owners[preferred], key.channel = key, preferred
+		return true
+	}
+
+	if preferred >= 0 && preferred < len(slots.owners) && slots.owners[preferred] == nil {
+		slots.owners[preferred], key.channel = key, preferred
 		return true
 	}
 
@@ -175,6 +194,7 @@ func (slots *OPL2Slots) claim(key *oplKey, preferred, limit int) bool {
 type OPL2[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 	chip      OPLRegisters
 	slots     *OPL2Slots
+	dual      *[2]OPL2[TPeriod, TMixingVolume, TVolume]
 	rhythm    *OPL2Rhythm
 	regA0     uint8
 	opl3      *OPL3Slots
@@ -189,7 +209,7 @@ type OPL2[TPeriod types.Period, TMixingVolume, TVolume types.Volume] struct {
 
 // Setup sets up the OPL2 component
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Setup(chip *opl2.Chip, channel int, reg OPL2Registers, pc period.PeriodConverter[TPeriod], baseFreq frequency.Frequency, defaultVolume TVolume) {
-	o.chip, o.opl3, o.rhythm, o.stereo = nil, nil, nil, 0x30
+	o.chip, o.slots, o.dual, o.opl3, o.rhythm, o.stereo = nil, nil, nil, nil, nil, 0x30
 	if chip != nil {
 		o.chip = chip
 	}
@@ -209,11 +229,11 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Bind(chip *opl2.Chip, slots *OPL
 		device = chip
 	}
 
-	if device == o.chip && slots == o.slots && o.opl3 == nil {
+	if device == o.chip && slots == o.slots && o.opl3 == nil && o.dual == nil {
 		return
 	}
 
-	o.chip, o.slots, o.opl3, o.rhythm = device, slots, nil, nil
+	o.chip, o.slots, o.opl3, o.rhythm, o.dual = device, slots, nil, nil, nil
 	o.channel = -1
 	if o.keyOn {
 		o.DeferredAttack()
@@ -225,7 +245,7 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) BindRhythm(rhythm *OPL2Rhythm) {
 		return
 	}
 
-	o.chip, o.slots, o.opl3, o.rhythm = rhythm.Chip, &rhythm.melody, nil, rhythm
+	o.chip, o.slots, o.opl3, o.rhythm, o.dual = rhythm.Chip, &rhythm.melody, nil, rhythm, nil
 	o.channel = -1
 	if o.keyOn {
 		o.DeferredAttack()
@@ -237,8 +257,12 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) BindOPL3(slots *OPL3Slots) {
 		return
 	}
 
-	o.chip, o.slots, o.opl3, o.rhythm = slots.Chip, nil, slots, nil
+	o.chip, o.slots, o.opl3, o.rhythm, o.dual = slots.Chip, nil, slots, nil, nil
 	o.channel = -1
+	if !slots.ST3 {
+		o.preferred = -1
+	}
+
 	if o.keyOn {
 		o.DeferredAttack()
 	}
@@ -268,7 +292,11 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) DeferredAttack() {
 	case o.reg.RhythmBit != 0:
 		claimed = o.rhythm.claim(&o.oplKey, o.reg.RhythmBit)
 	case o.opl3 != nil:
-		claimed = o.opl3.claim(&o.oplKey)
+		claimed = o.opl3.claim(&o.oplKey, o.preferred)
+		if !o.opl3.ST3 {
+			o.preferred = -1
+		}
+
 	case o.rhythm != nil:
 		claimed = o.slots.claim(&o.oplKey, o.preferred, 6)
 	default:
@@ -289,13 +317,19 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) SetPatch(reg OPL2Registers, rate
 	}
 
 	o.reg, o.baseFreq, o.defaultVolume = reg, rate, level
+	if o.dual != nil {
+		for side := range o.dual {
+			o.dual[side].SetPatch(reg, rate, level)
+		}
+	}
+
 	if o.chip != nil && o.channel >= 0 {
 		o.writePatch()
 	}
 }
 
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) SetOPLPan(pan int) {
-	if o.opl3 == nil {
+	if o.opl3 == nil && o.dual == nil || o.opl3 != nil && o.opl3.ST3 {
 		return
 	}
 
@@ -345,6 +379,11 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) operators() (bool, bool) {
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) writePatch() {
 	offset := o.getChannelIndex(o.channel)
 	mod, car := o.operators()
+	if o.opl3 != nil && o.opl3.ST3 {
+		o.reg.Mod.RegE0 &= 3
+		o.reg.Car.RegE0 &= 3
+	}
+
 	if mod {
 		o.reg.Mod.write(o.chip, offset)
 	}
@@ -373,6 +412,14 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) writeLevels(modLevel, carLevel u
 // DeferredRelease deactivates the key-on bit
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) DeferredRelease() {
 	o.keyOn = false
+	if o.dual != nil {
+		for side := range o.dual {
+			o.dual[side].DeferredRelease()
+		}
+
+		return
+	}
+
 	if o.chip != nil && o.channel >= 0 {
 		if bit := o.reg.RhythmBit; bit != 0 {
 			o.rhythm.set(bit, false)
@@ -384,18 +431,31 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) DeferredRelease() {
 }
 
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Cut() {
+	if o.dual != nil {
+		o.keyOn = false
+		for side := range o.dual {
+			o.dual[side].Cut()
+		}
+
+		return
+	}
+
 	o.DeferredRelease()
 	if o.chip == nil || o.channel < 0 {
 		return
 	}
 
-	o.writeLevels(o.reg.Mod.Reg40|63, o.reg.Car.Reg40|63)
-	if bit := o.reg.RhythmBit; bit != 0 {
-		o.rhythm.owners[bit] = nil
-	} else if o.opl3 != nil {
+	if o.opl3 != nil {
+		o.writeLevels(o.levels(0))
+		o.preferred = o.channel
 		o.opl3.owners[o.channel] = nil
-	} else if o.slots != nil {
-		o.slots[o.channel] = nil
+	} else {
+		o.writeLevels(o.reg.Mod.Reg40|63, o.reg.Car.Reg40|63)
+		if bit := o.reg.RhythmBit; bit != 0 {
+			o.rhythm.owners[bit] = nil
+		} else if o.slots != nil {
+			o.slots[o.channel] = nil
+		}
 	}
 
 	o.channel = -1
@@ -403,6 +463,11 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Cut() {
 
 // Advance advances the playback
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Advance(carVol volume.Volume, period TPeriod) {
+	if o.dual != nil {
+		o.advanceDual(carVol, period)
+		return
+	}
+
 	if o.chip == nil || o.channel < 0 {
 		return
 	}
@@ -439,6 +504,15 @@ func (o OPL2[TPeriod, TMixingVolume, TVolume]) Clone() Voicer[TPeriod, TMixingVo
 	m := o
 	m.channel = -1
 	m.keyOn = false
+	if o.dual != nil {
+		voices := *o.dual
+		for side := range voices {
+			voices[side].oplKey = oplKey{channel: -1}
+		}
+
+		m.dual = &voices
+	}
+
 	return &m
 }
 
@@ -474,6 +548,10 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) levels(gain volume.Volume) (uint
 
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) calc40(reg40 uint8, vol volume.Volume) uint8 {
 	level := int(math.Round(float64(min(max(vol, 0), 1)) * 63))
+	if o.opl3 != nil && o.opl3.ST3 {
+		level = min(63, max(0, int(vol*64)))
+	}
+
 	if level == 63 {
 		return reg40
 	}
@@ -486,6 +564,17 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) calc40(reg40 uint8, vol volume.V
 }
 
 func (o *OPL2[TPeriod, TMixingVolume, TVolume]) periodToFreqBlock(p TPeriod, baseFreq frequency.Frequency) (uint16, uint8) {
+	if pitch, ok := any(p).(period.Amiga); ok && o.opl3 != nil && o.opl3.ST3 {
+		hz := pitch.ST3Frequency() * 2
+		var block uint8
+		for hz >= 3125 {
+			hz >>= 1
+			block++
+		}
+
+		return uint16(hz * 1024 / 3125), block
+	}
+
 	rate := o.periodConverter.GetSamplerAdd(p, baseFreq, 1)
 	return o.freqToFnumBlock(rate * 261.625 / 8363)
 }

@@ -13,6 +13,12 @@ import (
 	"github.com/gotracker/playback/voice/types"
 )
 
+type SampleMix struct {
+	PreAmp                volume.Volume
+	GlobalVolumeOnSamples bool
+	LegacyGlobalRamp      bool
+}
+
 // Data is an interface to the song data
 type Data interface {
 	GetPeriodType() reflect.Type

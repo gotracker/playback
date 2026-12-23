@@ -31,7 +31,7 @@ func vibratoTick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolume.Vol
 	if speed, apply := mem.oscillatorTick(tick, rate); apply {
 		return withOscillatorDo(ch, m, speed, 127, machine.OscillatorVibrato, func(value float32) error {
 			delta := -int(value) * depth / 64
-			if mem.FT2Waveforms() {
+			if mem.FT2Waveforms() && !mem.quarterPeriods {
 				delta /= 2
 			}
 

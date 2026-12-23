@@ -29,14 +29,6 @@ type (
 	Panning = settings.Panning
 )
 
-type VolumeFMA[TVolume Volume] interface {
-	FMA(multiplier, add float32) TVolume
-}
-
-type PanningFMA[TPanning Panning] interface {
-	FMA(multiplier, add float32) TPanning
-}
-
 type MachineInfo interface {
 	GetNumOrders() int
 	CanOrderLoop() bool
@@ -139,18 +131,24 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	ticker ticker
 	age    int
 
+	noteAction   func(index.Channel) (bool, error)
+	channelTick  func(index.Channel) (bool, error)
+	channelStart func(index.Channel) (bool, error)
+	channelEnd   func(index.Channel) (bool, error)
+	channelOrder []index.Channel
+
 	songData       song.Data
+	sampleMix      *song.SampleMix
+	arpeggios      arpeggios[TPeriod]
 	ms             *settings.MachineSettings[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 	us             settings.UserSettings
 	opl2           *opl2.Chip
 	opl2Rate       int
-	opl2Enabled    bool
-	opl2Rhythm     bool
 	hardwareSynths []hardwareSynth
 	buffers        renderBuffers
 	echoes         echoSlots
-	paula          *sampling.PaulaSettings
-	soundBlaster   *soundBlasterMix
+	audio          settings.Playback
+	rack           *cardRack
 	voiceSteals    uint64
 	pool           voicePool
 
@@ -166,22 +164,22 @@ func NewMachine(songData song.Data, us settings.UserSettings) (MachineTicker, er
 		return nil, errors.New("songData is nil")
 	}
 
-	tl := typeLookup{
-		p:   songData.GetPeriodType(),
-		gv:  songData.GetGlobalVolumeType(),
-		cmv: songData.GetChannelMixingVolumeType(),
-		cv:  songData.GetChannelVolumeType(),
-		cp:  songData.GetChannelPanningType(),
+	if len(us.Cards) > 0 {
+		us.Platform = us.Cards[0]
 	}
 
-	factory, found := factoryRegistry[tl]
-	str := tl.String()
-	_ = str
-	if !found {
+	if source, ok := songData.(interface{ PlaybackCopy() song.Data }); ok {
+		songData = source.PlaybackCopy()
+	}
+
+	songData, playback := us.PreparePlayback(songData)
+	config := songData.GetMachineSettings()
+	entry := factoryFor(config)
+	if entry == nil {
 		return nil, errors.New("could not identify machine type from song parameters")
 	}
 
-	return factory(songData, us)
+	return entry.create(songData, us, config, playback)
 }
 
 func (m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetPosition() Position {
@@ -248,37 +246,53 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) upda
 
 	numRowChannels := song.GetRowNumChannels(rowData)
 	rowChannels := min(m.songData.GetNumChannels(), numRowChannels)
+	if row, ok := rowData.(interface {
+		PlaybackChannel(int) song.ChannelData[TVolume]
+	}); ok {
+		for slot := range rowChannels {
+			if err := m.updateChannelInstructions(index.Channel(slot), row.PlaybackChannel(slot)); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
 	return song.ForEachRowChannel(rowData, func(ch index.Channel, d song.ChannelData[TVolume]) (bool, error) {
 		if int(ch) >= rowChannels {
 			return true, nil
 		}
 
-		c := &m.channels[ch]
-		if !c.enabled || d == nil || (m.ms.Quirks.DoNotProcessEffectsOnMutedChannels && c.cv.IsMuted()) {
-			return true, nil
-		}
-
-		process, err := c.decodeNote(m, d)
-		if err != nil {
-			return false, fmt.Errorf("channel[%d] decode error: %w",
-				ch,
-				err)
-		}
-
-		if !process {
-			return true, nil
-		}
-
-		if gen, ok := d.(dataInstructionGenerator[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]); ok {
-			insts, err := gen.ToInstructions(m, ch, m.songData)
-			if err != nil {
-				return false, fmt.Errorf("channel[%d] instruction error: %w", ch, err)
-			}
-
-			c.instructions = insts
-		}
-		return true, nil
+		err := m.updateChannelInstructions(ch, d)
+		return err == nil, err
 	})
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) updateChannelInstructions(ch index.Channel, data song.ChannelData[TVolume]) error {
+	current := &m.channels[ch]
+	if !current.enabled || data == nil || (m.ms.Quirks.DoNotProcessEffectsOnMutedChannels && current.cv.IsMuted()) {
+		return nil
+	}
+
+	process, err := current.decodeNote(m, data)
+	if err != nil {
+		return fmt.Errorf("channel[%d] decode error: %w", ch, err)
+	}
+
+	if !process {
+		return nil
+	}
+
+	if gen, ok := data.(dataInstructionGenerator[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]); ok {
+		insts, err := gen.ToInstructions(m, ch, m.songData)
+		if err != nil {
+			return fmt.Errorf("channel[%d] instruction error: %w", ch, err)
+		}
+
+		current.instructions = insts
+	}
+
+	return nil
 }
 
 func GetPeriodCalculator[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m Machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) song.PeriodCalculator[TPeriod] {

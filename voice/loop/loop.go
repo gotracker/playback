@@ -13,10 +13,10 @@ type Settings struct {
 	End   int
 }
 
-const lookaheadFrames = 16
+const LookaheadFrames = 16
 
 func (settings Settings) needsPadding(center, delta int) bool {
-	return center+delta >= settings.End || center >= max(settings.Begin, settings.End-lookaheadFrames)
+	return center+delta >= settings.End || center >= max(settings.Begin, settings.End-LookaheadFrames)
 }
 
 func Tap(active Loop, frame, delta, length int) int {

@@ -123,7 +123,7 @@ func TestPaulaClock(t *testing.T) {
 				}
 			}
 
-			if state.count < 2 || state.clock != uint32(math.Floor(1001.0*paulaHz/float64(rate))) {
+			if state.count < 2 || state.clock != uint32(math.Floor(1001.0*PaulaClockHz/float64(rate))) {
 				t.Fatal(rate, state.count, state.clock)
 			}
 

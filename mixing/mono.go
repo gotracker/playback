@@ -59,6 +59,12 @@ func (stage MonoStage) process(buf []volume.Volume) {
 
 type monoBuffer [128]volume.Volume
 
+func cleanOutput(buf []volume.Volume) {
+	for index, sample := range buf {
+		buf[index] = sample.ApplySingle(1)
+	}
+}
+
 func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, pos sampling.Pos, step sampling.Increment,
 	frames int, stats *Telemetry, write func(int, []volume.Volume)) (sampling.Pos, FallbackReason) {
 	voice, ok := src.(MonoVoice)
@@ -90,6 +96,7 @@ func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, p
 		recordBlockLayout(out, 1)
 	}
 
+	skipChannel := voiceStage.After == nil && channelStage == (MonoStage{Gain: 1})
 	for offset := 0; offset < frames; {
 		start := stats.startBlock()
 		size := min(frames-offset, len(scratch))
@@ -101,7 +108,13 @@ func (scratch *monoBuffer) render(src sampling.SampleStream, out SampleFilter, p
 		}
 
 		voiceStage.process(buf)
-		channelStage.process(buf)
+		if !skipChannel {
+			channelStage.process(buf)
+			if channelStage.After != nil {
+				cleanOutput(buf)
+			}
+		}
+
 		write(offset, buf)
 		stats.finishBlock(start)
 		offset += size
@@ -128,15 +141,20 @@ func (m *Mixer) mixMono(dst MixBuffer, pan panning.PanMixer, src sampling.Sample
 
 	return m.blockScratch().mono.render(src, out, pos, step, len(dst), m.Telemetry, func(offset int, buf []volume.Volume) {
 		for idx, sample := range buf {
-			dry := volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{sample.ApplySingle(1)}}
+			dry := volume.Matrix{Channels: 1, StaticMatrix: volume.StaticMatrix{sample}}
 			dst[offset+idx].Accumulate(pan.ApplyToMatrix(dry))
 		}
 	})
 }
 
-func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route StereoMatrix,
+func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route StereoMatrix, ramp *StereoRamp,
 	pos sampling.Pos, step sampling.Increment) (sampling.Pos, FallbackReason) {
 	return m.mono.render(src, out, pos, step, len(m.Frames), m.Telemetry, func(offset int, buf []volume.Volume) {
+		if ramp != nil {
+			m.mixRampBlock(ramp, offset, buf, buf)
+			return
+		}
+
 		m.addMono(m.Frames[offset:offset+len(buf)], buf, route)
 	})
 }
@@ -144,8 +162,16 @@ func (m *StereoMixer) mixMono(src sampling.SampleStream, out SampleFilter, route
 func (m *StereoMixer) addMono(dst []StereoFrame, buf []volume.Volume, route StereoMatrix) {
 	center := m.center
 	if route[0][1] == 0 && route[1][0] == 0 {
+		if center == (StereoFrame{1, 1}) {
+			for idx, sample := range buf {
+				dst[idx][0] += sample.ApplySingle(route[0][0])
+				dst[idx][1] += sample.ApplySingle(route[1][1])
+			}
+
+			return
+		}
+
 		for idx, sample := range buf {
-			sample = sample.ApplySingle(1)
 			left, right := sample.ApplySingle(center[0]), sample.ApplySingle(center[1])
 			dst[idx][0] += left.ApplySingle(route[0][0])
 			dst[idx][1] += right.ApplySingle(route[1][1])
@@ -155,7 +181,6 @@ func (m *StereoMixer) addMono(dst []StereoFrame, buf []volume.Volume, route Ster
 	}
 
 	for idx, sample := range buf {
-		sample = sample.ApplySingle(1)
 		left, right := sample.ApplySingle(center[0]), sample.ApplySingle(center[1])
 		dst[idx][0] += left.ApplySingle(route[0][0]) + right.ApplySingle(route[0][1])
 		dst[idx][1] += left.ApplySingle(route[1][0]) + right.ApplySingle(route[1][1])

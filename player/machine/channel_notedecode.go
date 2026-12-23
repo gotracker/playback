@@ -16,6 +16,16 @@ type finetuneConverter[Pitch Period] interface {
 	GetPeriodWithFinetune(int, note.Finetune) Pitch
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) instrumentSource(card int) song.Data {
+	if m.rack != nil {
+		if source := m.rack.cards[card].audio.InstrumentSource; source != nil {
+			return source
+		}
+	}
+
+	return m.songData
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) periodAtRate(n note.Note, rate frequency.Frequency) TPeriod {
 	if tuned, ok := m.ms.PeriodConverter.(interface {
 		GetPeriodAtRate(note.Note, frequency.Frequency) TPeriod
@@ -26,7 +36,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) peri
 	return m.ConvertToPeriod(n)
 }
 
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) decodeNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], d song.ChannelDataIntf) (bool, error) {
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) decodeNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], d song.ChannelData[TVolume]) (bool, error) {
 	var changeNote NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]
 	changeNote.priorInstrument = c.prev.InstrumentNumber
 
@@ -96,18 +106,19 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 	var inst *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
 	if hasInstrument || normal && c.prev.InstrumentNumber != 0 {
 		number := c.prev.InstrumentNumber
-		if keyboard, ok := m.songData.(instrumentKeyboard); ok && (normal || n == nil) && keyboard.IsUnmappedKey(number, c.prev.Semitone) {
+		source := m.instrumentSource(c.card)
+		if keyboard, ok := source.(instrumentKeyboard); ok && (normal || n == nil) && keyboard.IsUnmappedKey(number, c.prev.Semitone) {
 			return false, nil
 		}
 
 		var ii instrument.InstrumentIntf
-		ii, st = m.songData.GetInstrument(number, c.prev.Semitone)
+		ii, st = source.GetInstrument(number, c.prev.Semitone)
 		inst, _ = ii.(*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning])
-		if hasInstrument {
+		pendingMODSample := m.ticker.mode == LoopMOD && n == nil
+		if hasInstrument && !pendingMODSample {
 			changeNote.Period.Set(c.prev.Period)
 		}
 
-		pendingMODSample := m.ticker.mode == LoopMOD && n == nil
 		if pendingMODSample && inst != nil {
 			profile, ok := c.memory.(interface{ IsProTracker() bool })
 			if swapper, supported := c.cv.(interface {
@@ -117,11 +128,12 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 			}
 		}
 
-		if !pendingMODSample && (hasInstrument || inst != nil && inst != c.target.Inst) {
+		pendingXMInstrument := m.ticker.mode == LoopFT2 && n == nil && inst != nil && c.target.Inst == nil
+		if !pendingMODSample && !pendingXMInstrument && (hasInstrument || inst != nil && inst != c.target.Inst) {
 			changeNote.Inst.Set(inst)
 		}
 
-		wantInstrumentDefaults = hasInstrument && inst != nil
+		wantInstrumentDefaults = inst != nil && (hasInstrument || m.ticker.mode == LoopFT2 && c.target.Inst == nil)
 		wantTriggerNNA = true
 		if n == nil && wantInstrumentDefaults && c.target.Inst != nil && m.ticker.mode == LoopIT {
 			if profile, ok := c.memory.(interface{ ITPortaSettings() (bool, bool, bool) }); ok {
@@ -199,15 +211,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 		}
 	}
 
-	if d.HasVolume() {
-		if dd, ok := d.(song.ChannelData[TVolume]); ok {
-			if v := dd.GetVolume(); !v.IsInvalid() {
-				if !v.IsUseInstrumentVol() {
-					changeNote.Vol.Set(v)
-					changeNote.explicitVolume = true
-				}
-			}
-		}
+	if level, ok := song.ExplicitChannelVolume(d); ok {
+		changeNote.Vol.Set(level)
+		changeNote.explicitVolume = true
 	}
 
 	c.newNote = changeNote
@@ -227,6 +233,8 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 	case *instrument.PCM[TMixingVolume, TVolume, TPanning]:
 		if pan, set := d.Panning.Get(); set {
 			changeNote.Pan.Set(pan)
+		} else if m.ticker.mode == LoopIT {
+			changeNote.Pan = inst.Static.Panning
 		}
 
 	case *instrument.OPL2:

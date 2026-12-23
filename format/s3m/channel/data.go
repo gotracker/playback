@@ -95,9 +95,13 @@ func (d Data) ContinuesArpeggio(memory song.ChannelMemory) bool {
 	return ok && !mem.Shared.ModCompatibility && d.HasCommand() && (d.Command == 'E'-'@' || d.Command == 'F'-'@')
 }
 
+func (d Data) useColumnPan(mem *Memory) bool {
+	return d.hasPan() && (mem == nil || mem.Shared == nil || !mem.Shared.ST321Effects)
+}
+
 func (d Data) GetEffects(mem *Memory) []playback.Effect {
 	var effects []playback.Effect
-	if d.hasPan() {
+	if d.useColumnPan(mem) {
 		effects = append(effects, columnPan(d.Volume))
 	}
 
@@ -156,7 +160,7 @@ func (d Data) ToInstructions(m machine.Machine[period.Amiga, s3mVolume.Volume, s
 		return nil, err
 	}
 
-	if d.hasPan() {
+	if d.useColumnPan(mem) {
 		instructions = append(instructions, columnPan(d.Volume))
 	}
 

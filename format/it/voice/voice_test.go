@@ -60,6 +60,55 @@ func makeVoice() testVoice {
 	return New[period.Linear](cfg).(testVoice)
 }
 
+func TestITSilentEnvelopeEnd(t *testing.T) {
+	inst := makeTestInstrument()
+	data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+	data.VolEnv = envelope.Envelope[itVolume.Volume]{Enabled: true, Length: 1, Values: []envelope.Point[itVolume.Volume]{{Y: 64, Length: 1}, {Pos: 1, Y: 0}}}
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.PrepareVolumeRamp(44100, 512, 1, panning.Compatible)
+	if err := current.Tick(); err != nil {
+		t.Fatal(err)
+	}
+
+	current.PrepareVolumeRamp(44100, 512, 1, panning.Compatible)
+	if !current.volEnv.AtFinalTick() || current.GetFinalVolume() != 0 || current.gain.stereo.Length() != 42 || current.cutRamp {
+		t.Fatal("a natural envelope end should ramp to zero without a sample cut")
+	}
+}
+
+func TestITShortCutRamp(t *testing.T) {
+	inst := makeTestInstrument()
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.PrepareVolumeRamp(44100, 32, 1, panning.Compatible)
+	if !current.BeginCutRamp() {
+		t.Fatal("expected audible note")
+	}
+
+	for tick := range 3 {
+		current.PrepareVolumeRamp(44100, 16, 1, panning.Compatible)
+		if current.GetSample(sampling.Pos{}).Get(0) == 0 || current.gain.stereo.Length() != 42-16*tick {
+			t.Fatalf("tick %d: release truncated or restarted",
+				tick)
+		}
+
+		if err := current.Tick(); err != nil || current.IsDone() != (tick == 2) {
+			t.Fatalf("tick %d: unexpected voice retirement: %v",
+				tick,
+				err)
+		}
+	}
+}
+
 func TestITSampleLifetime(t *testing.T) {
 	newVoice := func(whole, sustain loop.Loop) *itVoice[period.Linear] {
 		inst := makeTestInstrument()
@@ -219,7 +268,19 @@ func TestITFadeActivation(t *testing.T) {
 
 		current.Attack()
 		past := current.Clone(true).(*itVoice[period.Linear])
+		past.integerMixer = true
 		past.Fadeout()
+		if err := past.RefreshFinal(); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, want := past.GetFinalVolume(), current.GetFinalVolume()*0.875; got != want || past.GetFadeoutVolume() != 1 {
+			t.Fatalf("%s: first fade gain %g, want %g before cursor advance",
+				test.name,
+				got,
+				want)
+		}
+
 		if err := past.Tick(); err != nil {
 			t.Fatal(err)
 		}
@@ -338,14 +399,54 @@ func TestITEnvelopePause(t *testing.T) {
 	}
 }
 
+func TestITLowPitchEnvelope(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.SampleRate = 13488
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	base := itPeriod.LinearConverter.GetPeriod(note.Normal(12))
+	current.pitchEnv.Setup(envelope.Envelope[int8]{Enabled: true, Values: []envelope.Point[int8]{{Y: -32}}}, 8)
+	shifted, ratio := current.applyPitchEnvelope(base)
+	got := itPeriod.LinearConverter.GetSamplerAdd(shifted, inst.SampleRate, 1) * ratio
+	if shifted.IsInvalid() || math.Abs(got-335) > 1e-6 {
+		t.Fatalf("low envelope: period %v, frequency %v, want 335 Hz",
+			shifted,
+			got)
+	}
+}
+
+func TestITAmigaEnvelopeBounds(t *testing.T) {
+	for _, test := range []struct {
+		pc         period.PeriodConverter[period.Amiga]
+		base, want period.Amiga
+	}{
+		{itPeriod.AmigaConverter, 60000, math.MaxUint16},
+		{itPeriod.LegacyLinearConverter{}, 80000, 160000},
+		{itPeriod.LegacyLinearConverter{ModPlug: true}, math.MaxInt32, math.MaxInt32},
+	} {
+		current := New[period.Amiga](voiceCore.VoiceConfig[period.Amiga, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{PC: test.pc}).(*itVoice[period.Amiga])
+		current.pitchEnv.Setup(envelope.Envelope[int8]{Enabled: true, Values: []envelope.Point[int8]{{Y: -24}}}, 8)
+		if got, _ := current.applyPitchEnvelope(test.base); got != test.want {
+			t.Errorf("%T envelope on %d: got %d, want %d",
+				test.pc,
+				test.base,
+				got,
+				test.want)
+		}
+	}
+}
+
 func TestITPitchEnvelope(t *testing.T) {
 	for _, key := range []note.Normal{36, 60} {
 		for _, level := range []int8{-32, -24, -3, 0, 3, 24, 32} {
 			for _, filterMode := range []bool{false, true} {
 				env := envelope.Envelope[int8]{Enabled: true, Values: []envelope.Point[int8]{{Y: level}}}
-				linear := itVoice[period.Linear]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode}
-				amiga := itVoice[period.Amiga]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode}
-				hertz := itVoice[period.Hertz]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode}
+				linear := itVoice[period.Linear]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Linear](itPeriod.LinearConverter)}
+				amiga := itVoice[period.Amiga]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor(itPeriod.AmigaConverter)}
+				hertz := itVoice[period.Hertz]{pitchAndFilterEnvShared: true, filterEnvActive: filterMode, shiftPitch: pitchEnvelopeFor[period.Hertz](itPeriod.HertzConverter{})}
 				linear.pitchEnv.Setup(env, 8)
 				amiga.pitchEnv.Setup(env, 8)
 				hertz.pitchEnv.Setup(env, 8)
@@ -356,7 +457,7 @@ func TestITPitchEnvelope(t *testing.T) {
 
 				want := math.Exp2(float64(steps) / 192)
 				hz := itPeriod.HertzConverter{}.GetPeriodAtRate(key, 22050)
-				if shifted := hertz.applyPitchEnvelope(hz); shifted != period.Hertz(int64(hz)*int64(math.Round(want*65536))>>16) {
+				if shifted, _ := hertz.applyPitchEnvelope(hz); shifted != period.Hertz(int64(hz)*int64(math.Round(want*65536))>>16) {
 					t.Fatalf("%d Hz pitch envelope %d: got %d Hz",
 						hz,
 						steps,
@@ -364,9 +465,10 @@ func TestITPitchEnvelope(t *testing.T) {
 				}
 
 				root := itPeriod.LinearConverter.GetPeriod(key)
-				got := float64(itPeriod.LinearConverter.GetFrequency(linear.applyPitchEnvelope(root))) / float64(itPeriod.LinearConverter.GetFrequency(root))
+				adjusted, ratio := linear.applyPitchEnvelope(root)
+				got := ratio * float64(itPeriod.LinearConverter.GetFrequency(adjusted)) / float64(itPeriod.LinearConverter.GetFrequency(root))
 				base := itPeriod.AmigaConverter.GetPeriod(key)
-				shifted := amiga.applyPitchEnvelope(base)
+				shifted, _ := amiga.applyPitchEnvelope(base)
 				if math.Abs(got-want) > 1e-5 || math.Abs(float64(shifted)-float64(base)/want) > 1 || steps == 0 && shifted != base {
 					t.Fatalf("key=%v value=%d filter=%t ratio=%f period=%d from %d want %f",
 						key,
@@ -379,6 +481,55 @@ func TestITPitchEnvelope(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestITBackgroundReuse(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.Static.VoiceFilter = filter.Info{Name: "itresonant", Params: filter.ITResonantFilterParams{Cutoff: 0xc0, Resonance: 0xa0}}
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.SetPeriod(itPeriod.LinearConverter.GetPeriod(note.Normal(60)))
+	current.Attack()
+	current.SetPlaybackRate(48000)
+	current.GetSample(sampling.Pos{})
+	past := current.CloneBackground(nil).(*itVoice[period.Linear])
+	if current.CloneBackground(past) == past || current.CloneBackground(current) == current {
+		t.Fatal("reused an active voice")
+	}
+
+	previousSampler, previousFilter := past.voicer, past.voiceFilter
+	if previousSampler == current.voicer || previousFilter == nil || previousFilter == current.voiceFilter {
+		t.Fatal("shared sample or filter state")
+	}
+
+	replace := func() {
+		past.Stop()
+		if current.CloneBackground(past) != past || past.voicer != previousSampler || past.voiceFilter != previousFilter {
+			t.Fatal("stopped voice storage was not reused")
+		}
+
+		past.Release()
+		past.SetPos(sampling.Pos{Pos: 1})
+		past.GetSample(sampling.Pos{})
+	}
+
+	if allocs := testing.AllocsPerRun(100, replace); allocs != 0 {
+		t.Fatalf("%g allocations per warmed replacement",
+			allocs)
+	}
+
+	if pos, err := current.GetPos(); err != nil || pos.Pos != 0 || current.IsKeyFadeout() {
+		t.Fatal("replacement modified the foreground voice", pos, err)
+	}
+
+	past.Stop()
+	current.CloneBackground(past)
+	if past.IsDone() || past.GetSample(sampling.Pos{}) != current.GetSample(sampling.Pos{}) {
+		t.Fatal("replacement failed to restore the current sample and filter history")
 	}
 }
 
@@ -505,6 +656,37 @@ func TestITAutoVibratoIncrement(t *testing.T) {
 		if err := current.Tick(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestITPanEnvelopeSteps(t *testing.T) {
+	inst := makeTestInstrument()
+	data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+	data.PanEnv = envelope.Envelope[itPanning.Panning]{
+		Enabled: true,
+		Length:  8,
+		Values: []envelope.Point[itPanning.Panning]{
+			{Y: 128, Length: 4},
+			{Pos: 4, Y: 124, Length: 4},
+			{Pos: 8, Y: 128},
+		},
+	}
+
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	for tick, want := range []itPanning.Panning{128, 128, 128, 124, 124, 124, 128, 128, 128} {
+		if got := current.GetCurrentPanEnvelope(); got != want {
+			t.Fatalf("tick %d: got %d, want %d",
+				tick,
+				got,
+				want)
+		}
+
+		current.panEnv.Advance()
 	}
 }
 
@@ -646,6 +828,65 @@ func TestITIndependentCarry(t *testing.T) {
 	}
 }
 
+func TestITModPlugNoteVariation(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.Static.LegacySwing, inst.Static.VolumeVariation = true, 50
+	current := makeVoice().(*itVoice[period.Linear])
+	current.integerMixer = true
+	current.random = *rand.NewPCG(11, 12)
+	control := rand.NewPCG(11, 12)
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	audibleAtZero := false
+	for trigger := range 16 {
+		base := 32
+		if trigger%2 == 0 {
+			base = 64
+			current.PrepareVolumeSwing(itVolume.Volume(base))
+		}
+
+		current.Attack()
+		draw := int(int8(control.Uint64() >> 56))
+		delta := (draw*50/64 + 1) * (base * 2) / 199
+		for _, level := range []itVolume.Volume{32, 64, 1, 0} {
+			if err := current.SetVolume(level); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := current.updateFinal(); err != nil {
+				t.Fatal(err)
+			}
+
+			want := volume.Volume(min(max(int(level)*4+delta, 0), 256)) / 256 * current.instrumentGain * current.GetMixingVolume().ToVolume()
+			if current.SilentPastNote() != (level == 0) {
+				t.Fatalf("trigger %d level %d: background eligibility followed swing %d",
+					trigger,
+					level,
+					delta)
+			}
+
+			audibleAtZero = audibleAtZero || level == 0 && current.finalVol > 0
+			if current.finalVol != want {
+				t.Fatalf("trigger %d level %d: %g, want %g",
+					trigger,
+					level,
+					current.finalVol,
+					want)
+			}
+		}
+
+		if err := current.SetVolume(32); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !audibleAtZero {
+		t.Fatal("no positive swing at zero base volume")
+	}
+}
+
 func TestITNoteVariation(t *testing.T) {
 	for _, amounts := range [][2]uint8{{}, {100, 0}, {0, 64}, {100, 64}, {40, 12}} {
 		inst := makeTestInstrument()
@@ -668,7 +909,7 @@ func TestITNoteVariation(t *testing.T) {
 
 			if amounts[1] != 0 {
 				draw := int(int8(control.Uint64() >> 56))
-				pan = min(max(128+draw*int(amounts[1])/32, 0), 255)
+				pan = min(max(128+draw*int(amounts[1])/32, 0), 256)
 			}
 
 			current.Attack()
@@ -809,6 +1050,52 @@ func TestITInsertTailGain(t *testing.T) {
 	}
 }
 
+func TestITFilterRampToSilence(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.Static.VoiceFilter = filter.Info{Name: "itresonant", Params: filter.ITResonantFilterParams{Cutoff: 0x98, Resonance: 0xa0}}
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	if err := current.SetPlaybackRate(44100); err != nil {
+		t.Fatal(err)
+	}
+
+	level := current.finalVol
+	current.PrepareVolumeRamp(44100, 128, 1, panning.Compatible)
+	current.finalVol = 0
+	current.PrepareVolumeRamp(44100, 128, 1, panning.Compatible)
+	if current.CutFrame() != 0 || current.CanRenderParallel() {
+		t.Fatal("temporary silence must not retire the voice or bypass the filter cutoff frame")
+	}
+
+	ref := current.voiceFilter.Clone()
+	dry := current.voicer.(sampling.SampleStream).GetSample(sampling.Pos{})
+	for frame := range 128 {
+		want := volume.Matrix{Channels: dry.Channels}
+		if frame < 42 {
+			want = ref.Filter(dry)
+		}
+
+		if got := current.GetSample(sampling.Pos{}); got != want {
+			t.Fatalf("frame %d: got %v, want %v",
+				frame,
+				got,
+				want)
+		}
+	}
+
+	current.finalVol = level
+	current.PrepareVolumeRamp(44100, 128, 1, panning.Compatible)
+	if got, want := current.GetSample(sampling.Pos{}), ref.Filter(dry); got != want {
+		t.Fatalf("first audible sample: got %v, want %v",
+			got,
+			want)
+	}
+}
+
 func TestITFilterAttack(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		inst := makeTestInstrument()
@@ -834,7 +1121,7 @@ func TestITFilterAttack(t *testing.T) {
 					ref.UpdateEnv(value)
 				}
 
-				dry := current.voicer.(voicerSampler).GetSample(sampling.Pos{})
+				dry := current.voicer.(sampling.SampleStream).GetSample(sampling.Pos{})
 				want := ref.Filter(dry).Apply(current.GetFinalVolume())
 				if got := current.GetSample(sampling.Pos{}); got != want || got.StaticMatrix[0] == 0 {
 					t.Fatalf("enabled=%t attack=%d tick=%d got %v want %v",

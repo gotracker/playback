@@ -13,6 +13,8 @@ import (
 )
 
 type voiceTail struct {
+	offsets       *mixing.SampleOffsets
+	endFrame      int
 	remaining     int
 	offsetFrames  int
 	offset        volume.Matrix
@@ -25,6 +27,8 @@ type voiceTail struct {
 	plugin        filter.Filter
 	gain          volume.Volume
 	output        filter.Filter
+	gainRamp      mixing.StereoRamp
+	stereoGain    bool
 }
 
 const offsetFloor = 1.0 / (1 << 20)
@@ -42,9 +46,43 @@ func offsetDuration(last volume.Matrix) int {
 	return int(math.Ceil(math.Log(offsetFloor/peak) / math.Log(255.0/256)))
 }
 
+func (tail *voiceTail) offsetDuration() int {
+	if tail.stereoGain {
+		return offsetDuration(tail.stereoOffset())
+	}
+
+	return offsetDuration(tail.offset)
+}
+
+func (c *Channel[TPeriod]) SetSampleOffsets(offsets *mixing.SampleOffsets) {
+	c.tail.offsets = offsets
+}
+
+func (tail *voiceTail) stereoOffset() volume.Matrix {
+	levels := tail.gainRamp.Target()
+	pan := volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{levels[0], levels[1]}}
+	return pan.ApplyToMatrix(tail.offset)
+}
+
+func (c *Channel[TPeriod]) TakeStereoOffset() mixing.StereoFrame {
+	if !c.tail.stereoGain || c.tail.offsetFrames == 0 {
+		return mixing.StereoFrame{}
+	}
+
+	last := c.tail.stereoOffset()
+	c.CancelSampleEnd()
+	return mixing.StereoFrame{last.Get(0), last.Get(1)}
+}
+
 func (tail *voiceTail) startOffset(last volume.Matrix) {
 	tail.offset, tail.channels = last, last.Channels
-	tail.offsetFrames = offsetDuration(last)
+	if tail.gainRamp.IntegerMixer && tail.offsets != nil && tail.remaining == 0 {
+		pair := tail.stereoOffset()
+		tail.offsets.Add(tail.endFrame, mixing.StereoFrame{pair.Get(0), pair.Get(1)})
+		return
+	}
+
+	tail.offsetFrames = tail.offsetDuration()
 	tail.offsetPending = tail.offsetFrames > 0
 }
 
@@ -55,7 +93,7 @@ func (tail *voiceTail) addOffset(wet *volume.Matrix) {
 			tail.offset.Set(lane, tail.offset.Get(lane)-wet.Get(lane))
 		}
 
-		tail.offsetFrames = offsetDuration(tail.offset)
+		tail.offsetFrames = tail.offsetDuration()
 		if tail.offsetFrames == 0 {
 			return
 		}
@@ -144,6 +182,14 @@ func (c *Channel[TPeriod]) TailFrames() int {
 
 func (tail *voiceTail) InstrumentNumber() int { return tail.instrument }
 
+func (tail *voiceTail) StereoGainRamp() *mixing.StereoRamp {
+	if tail.stereoGain {
+		return &tail.gainRamp
+	}
+
+	return nil
+}
+
 func (c *Channel[TPeriod]) SourceRoute(graph *mixing.BusGraph, slot int, draining bool) mixing.SourceRoute {
 	if draining {
 		return graph.SourceRoute(slot, &c.tail)
@@ -190,6 +236,11 @@ func (c *Channel[TPeriod]) DrainPremix(center panning.PanMixer, details mixer.De
 	}
 
 	data.Volume = 1
+	if c.tail.stereoGain {
+		c.tail.gainRamp.ApplyStem(data, center)
+		return data
+	}
+
 	if details.Buffer != nil {
 		data.PanMatrix = details.Buffer.Pan.Set(details.Panmixer, c.tail.pan, details.StereoSeparation)
 	} else {

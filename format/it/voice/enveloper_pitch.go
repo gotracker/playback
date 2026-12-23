@@ -1,8 +1,7 @@
 package voice
 
 import (
-	"math"
-
+	"github.com/gotracker/playback/frequency"
 	"github.com/gotracker/playback/period"
 )
 
@@ -36,28 +35,18 @@ func (v itVoice[TPeriod]) GetCurrentPitchEnvelope() period.Delta {
 	return -period.Delta(v.pitchEnv.AppliedValue(0) / 8)
 }
 
-func (v *itVoice[TPeriod]) applyPitchEnvelope(base TPeriod) TPeriod {
+func (v *itVoice[TPeriod]) applyPitchEnvelope(base TPeriod) (TPeriod, float64) {
 	modifier := min(max(v.pitchEnv.AppliedValue(0), -255), 255)
 	if modifier == 0 || v.pitchAndFilterEnvShared && v.filterEnvActive {
-		return base
+		return base, 1
 	}
 
-	switch pitch := any(base).(type) {
-	case period.Linear:
-		return any(pitch.Add(period.Delta(modifier * 4))).(TPeriod)
-	case period.Hertz:
-		ratio := int64(math.Round(65536 * math.Exp2(float64(modifier)/192)))
-		return any(period.Hertz(min(int64(pitch)*ratio>>16, math.MaxInt32))).(TPeriod)
-	case period.Amiga:
-		if pitch != 0 {
-			ratio := int64(math.Round(65536 * math.Exp2(-float64(modifier)/192)))
-			pitch = period.Amiga(min(max(int64(pitch)*ratio>>16, 1), math.MaxUint16))
-		}
-
-		return any(pitch).(TPeriod)
+	var rate frequency.Frequency
+	if v.inst != nil {
+		rate = v.inst.SampleRate
 	}
 
-	return base
+	return v.shiftPitch(base, modifier, rate)
 }
 
 func (v *itVoice[TPeriod]) SetPitchEnvelopePosition(pos int) error {

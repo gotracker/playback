@@ -14,6 +14,7 @@ type ticker struct {
 	mode         PatternLoopMode
 	patternStart index.Row
 	current      Position
+	resetSubsong func() error
 	initial      bool
 	next         struct {
 		loop  optional.Value[index.Row]
@@ -117,6 +118,16 @@ func initTick[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPan
 		t.current.Order = order
 	}
 
+	if settings.SongLoopCount == 0 && t.current.Order != 0 {
+		if sequence, ok := m.songData.(interface {
+			VisitBefore(index.Order, index.Row, func(index.Order, index.Row) bool)
+		}); ok {
+			sequence.VisitBefore(t.current.Order, t.current.Row, func(order index.Order, row index.Row) bool {
+				return t.visit(order, row, nil, false) == nil
+			})
+		}
+	}
+
 	m.us.SetTracingTick(t.current.Order, t.current.Row, t.current.Tick)
 
 	if err := m.onOrderStart(); err != nil {
@@ -132,6 +143,30 @@ func (t *ticker) atPlayUntilPosition() bool {
 	return (hasOrder || hasRow) &&
 		(!hasOrder || order == t.current.Order) &&
 		(!hasRow || row == t.current.Row)
+}
+
+func (t *ticker) nextSubsong(data song.Data) (index.Order, error) {
+	for candidate := range min(256, len(t.songLoop.visited)) {
+		if t.songLoop.visited[candidate] != [4]uint64{} {
+			continue
+		}
+
+		order := index.Order(candidate)
+		pattern, err := data.GetPatternByOrder(order)
+		if errors.Is(err, index.ErrNextPattern) || errors.Is(err, song.ErrStopSong) {
+			continue
+		}
+
+		if err != nil {
+			return 0, err
+		}
+
+		if pattern.NumRows() > 0 {
+			return order, t.visit(order, 0, nil, false)
+		}
+	}
+
+	return 0, song.ErrStopSong
 }
 
 func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](t *ticker, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
@@ -162,7 +197,18 @@ func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			return err
 		}
 
+		newSubsong := false
 		nextRow, nextOrder, err := advanceRowOrder(t, m)
+		if t.resetSubsong != nil && errors.Is(err, song.ErrStopSong) {
+			var candidate index.Order
+			candidate, err = t.nextSubsong(m.songData)
+			if err == nil {
+				nextOrder.Set(candidate)
+				nextRow.Set(0)
+				newSubsong = true
+			}
+		}
+
 		if err != nil {
 			if !errors.Is(err, song.ErrStopSong) {
 				return err
@@ -181,6 +227,12 @@ func advancePosition[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 
 			if err := m.onOrderEnd(); err != nil {
 				return err
+			}
+
+			if newSubsong {
+				if err := t.resetSubsong(); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -249,14 +301,19 @@ func advanceRowOrder[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 	var outOrder optional.Value[index.Order]
 	orders := m.songData.GetOrderList()
 	restart := false
+	breakAtEnd := t.mode == LoopST3 && rowSet && desiredRow.breakOrder && !orderSet && row != 0
 	for {
 		if order >= len(orders) || order > 255 || orders[order] == index.InvalidPattern {
-			if restart || t.initial || t.settings.SongLoopCount == 0 {
+			if restart || t.initial || t.settings.SongLoopCount == 0 && !breakAtEnd {
 				return outRow, outOrder, song.ErrStopSong
 			}
 
 			restart, orderUpdated = true, true
-			order, row = int(t.settings.SongLoopStartingOrder), 0
+			order = int(t.settings.SongLoopStartingOrder)
+			if !breakAtEnd {
+				row = 0
+			}
+
 			if order == 0 {
 				for prev := int(t.current.Order) - 1; prev >= 0; prev-- {
 					if orders[prev] == index.InvalidPattern {
@@ -293,6 +350,10 @@ func advanceRowOrder[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		orderUpdated = true
 	}
 
+	if restart && breakAtEnd && order == int(t.current.Order) {
+		orderUpdated = false
+	}
+
 	if t.settings.SongLoopCount >= 0 {
 		var loops []byte
 		if !orderUpdated && m.sharedLoop.remaining != 0 {
@@ -305,7 +366,7 @@ func advanceRowOrder[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			}
 		}
 
-		if err := t.visit(index.Order(order), index.Row(row), loops, restart); err != nil {
+		if err := t.visit(index.Order(order), index.Row(row), loops, restart && !breakAtEnd); err != nil {
 			return outRow, outOrder, err
 		}
 	}

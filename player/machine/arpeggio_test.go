@@ -56,13 +56,14 @@ func TestGlissandoPeriod(t *testing.T) {
 
 func TestMODArpeggioWrap(t *testing.T) {
 	pc := modPeriod.MODAmigaConverter
+	ops := arpeggiosFor[period.Amiga]()
 	for _, test := range []struct {
 		shift int8
 		want  int
 	}{{10, 71}, {11, 72}, {12, 36}} {
 		base := pc.GetPeriod(note.Normal(60)) - 1
-		got, ratio := modArpeggioPitch(pc, base, test.shift, true)
-		plain, normalRatio := modArpeggioPitch(pc, base, test.shift, false)
+		got, ratio := ops.mod(pc, base, test.shift, true)
+		plain, normalRatio := ops.mod(pc, base, test.shift, false)
 		if plain != pc.GetPeriod(note.Normal(61+test.shift)) || normalRatio != 1 {
 			t.Fatalf("non-PT %d: %d",
 				test.shift,
@@ -84,11 +85,13 @@ func TestMODArpeggioWrap(t *testing.T) {
 }
 
 func TestXMArpeggioPitch(t *testing.T) {
+	linearOps := arpeggiosFor[period.Linear]()
+	amigaOps := arpeggiosFor[period.Amiga]()
 	for _, fine := range []int{-32, 32} {
 		rate := frequency.Frequency(math.Floor(8363 * math.Exp2(float64(fine)/1536)))
 		for _, slide := range []int{31, 32, 33} {
 			base := period.Linear{Finetune: note.Finetune(48*64 + slide)}
-			got, ratio := xmArpeggioPitch[period.Linear](xmPeriod.LinearConverter, base, 3, 0, rate)
+			got, ratio := xmArpeggioPitch(linearOps, xmPeriod.LinearConverter, base, 3, 0, rate)
 			key := 51
 			if slide > 32 {
 				key++
@@ -101,13 +104,13 @@ func TestXMArpeggioPitch(t *testing.T) {
 					got)
 			}
 
-			if root, scale := xmArpeggioPitch[period.Linear](xmPeriod.LinearConverter, base, 0, 0, rate); root != base || scale != 1 {
+			if root, scale := xmArpeggioPitch(linearOps, xmPeriod.LinearConverter, base, 0, 0, rate); root != base || scale != 1 {
 				t.Fatal("changed linear root")
 			}
 		}
 
 		for _, test := range []struct{ base, want period.Amiga }{{1712, 1460}, {1640, 1378}} {
-			got, ratio := xmArpeggioPitch[period.Amiga](xmPeriod.AmigaConverter, test.base, 3, 0, rate)
+			got, ratio := xmArpeggioPitch(amigaOps, xmPeriod.AmigaConverter, test.base, 3, 0, rate)
 			want := test.want
 			if fine > 0 {
 				if test.base == 1712 {
@@ -126,8 +129,8 @@ func TestXMArpeggioPitch(t *testing.T) {
 			}
 		}
 
-		linear, ratio := xmArpeggioPitch[period.Linear](xmPeriod.LinearConverter, period.Linear{Finetune: 95 * 64}, 7, 0, rate)
-		amiga, scale := xmArpeggioPitch[period.Amiga](xmPeriod.AmigaConverter, 113, 7, 0, rate)
+		linear, ratio := xmArpeggioPitch(linearOps, xmPeriod.LinearConverter, period.Linear{Finetune: 95 * 64}, 7, 0, rate)
+		amiga, scale := xmArpeggioPitch(amigaOps, xmPeriod.AmigaConverter, 113, 7, 0, rate)
 		if linear.Finetune != 96*64 || amiga != 107 || ratio != scale || math.Abs(float64(rate)*scale-8363) > 1e-8 {
 			t.Fatalf("ceiling %v %d (%g, %g)",
 				linear,
@@ -139,6 +142,9 @@ func TestXMArpeggioPitch(t *testing.T) {
 }
 
 func TestITArpeggioPitch(t *testing.T) {
+	hertzOps := arpeggiosFor[period.Hertz]()
+	amigaOps := arpeggiosFor[period.Amiga]()
+	linearOps := arpeggiosFor[period.Linear]()
 	for _, test := range []struct {
 		shift int8
 		ratio int64
@@ -146,7 +152,7 @@ func TestITArpeggioPitch(t *testing.T) {
 		{3, 77936},
 		{7, 98193},
 	} {
-		hz, scale := itArpeggioPitch[period.Hertz](itPeriod.HertzConverter{}, 74167, test.shift, 22050)
+		hz, scale := hertzOps.it(itPeriod.HertzConverter{}, 74167, test.shift, 22050)
 		if int64(hz) != (74167*test.ratio+32768)>>16 || scale != 1 {
 			t.Fatalf("74167 Hz shifted by %d: %d Hz, scale %g",
 				test.shift,
@@ -155,7 +161,7 @@ func TestITArpeggioPitch(t *testing.T) {
 		}
 
 		for _, input := range []period.Amiga{425, 428, 431} {
-			got, scale := itArpeggioPitch[period.Amiga](itPeriod.AmigaConverter, input, test.shift, 8363)
+			got, scale := amigaOps.it(itPeriod.AmigaConverter, input, test.shift, 8363)
 			want := (int64(input)*65536 + test.ratio/2) / test.ratio
 			if int64(got) != want || scale != 1 {
 				t.Fatalf("%d shifted by %d: %d want %d",
@@ -168,7 +174,7 @@ func TestITArpeggioPitch(t *testing.T) {
 
 		input := period.Linear{Finetune: 60*64 + 19}
 		pc := itPeriod.LinearConverter
-		got, scale := itArpeggioPitch[period.Linear](pc, input, test.shift, 8363)
+		got, scale := linearOps.it(pc, input, test.shift, 8363)
 		base := int64(math.Round(8363 * math.Exp2(19.0/768)))
 		want := (base*test.ratio + 32768) >> 16
 		if got.Finetune%64 != 19 || math.Abs(float64(pc.GetFrequency(got)*8363)*scale-float64(want)) > 1e-8 {

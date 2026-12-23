@@ -3,6 +3,7 @@ package machine
 import (
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/note"
+	"github.com/gotracker/playback/voice"
 )
 
 type noteIdentity struct {
@@ -33,6 +34,7 @@ type pastNoteList struct {
 
 type pastNote struct {
 	playing    noteIdentity
+	reusable   voice.Voice
 	slot       int
 	pluginSlot uint32
 	reverb     bool

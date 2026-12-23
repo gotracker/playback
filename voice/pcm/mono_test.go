@@ -1,10 +1,99 @@
 package pcm
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/gotracker/playback/mixing/volume"
 )
+
+func BenchmarkConvertTo(b *testing.B) {
+	frames := make([]volume.Matrix, 4096)
+	for index := range frames {
+		frames[index] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{0.375, -0.25}}
+	}
+
+	source := NewSampleNative(frames, len(frames), 2)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ConvertTo(source, SampleDataFormat16BitLESigned); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkNativeBase64(b *testing.B) {
+	frames := make([]volume.Matrix, 4096)
+	for index := range frames {
+		frames[index] = volume.Matrix{
+			Channels:     2,
+			StaticMatrix: volume.StaticMatrix{0.375, -0.25},
+		}
+	}
+
+	matrix := NewSampleNative(frames, len(frames), 2)
+	packed, err := DecodeNative(matrix)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	for name, sample := range map[string]Sample{"Matrix": matrix, "Packed": packed} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				sample.Base64()
+			}
+		})
+	}
+}
+
+func TestNegativeSampleSeek(t *testing.T) {
+	data := []byte{32, 64}
+	raw := NewSample(data, 2, 1, SampleDataFormat8BitSigned)
+	packed, err := DecodeNative(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stream, err := NewPCMStream(bytes.NewReader(data), 2, 1, raw.Format(), StreamConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.Close()
+	if err := stream.Prime(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sample := range []Sample{raw, packed, stream} {
+		sample.Seek(-2)
+		if _, err := NewFrameReader(sample).ReadFrame(-1); err != ErrIndexOutOfRange || sample.Tell() != 0 {
+			t.Fatalf("%T negative index: %v, cursor %d",
+				sample,
+				err,
+				sample.Tell())
+		}
+
+		for index, want := range []volume.Volume{0.25, 0.5} {
+			got, err := sample.Read()
+			if err != nil || got.Get(0) != want || sample.Tell() != index+1 {
+				t.Fatalf("%T frame %d: %v, %v, cursor %d",
+					sample,
+					index,
+					got,
+					err,
+					sample.Tell())
+			}
+		}
+
+		if _, err := sample.Read(); err != ErrIndexOutOfRange || sample.Tell() != 2 {
+			t.Fatalf("%T read past end: %v, cursor %d",
+				sample,
+				err,
+				sample.Tell())
+		}
+	}
+}
 
 func TestLegacyReaderBounds(t *testing.T) {
 	sample := NewSample([]byte{32, 64}, 2, 1, SampleDataFormat8BitSigned)
@@ -24,8 +113,8 @@ func TestLegacyReaderBounds(t *testing.T) {
 
 func TestIndexedReadsDuringLegacySeek(t *testing.T) {
 	frames := []volume.Matrix{
-		{Channels: 1, StaticMatrix: volume.StaticMatrix{.25}},
-		{Channels: 1, StaticMatrix: volume.StaticMatrix{-.5}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{0.25}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{-0.5}},
 	}
 
 	matrix := NewSampleNative(frames, len(frames), 1)
@@ -86,6 +175,58 @@ func TestIndexedReadsDuringLegacySeek(t *testing.T) {
 					err)
 			}
 		}
+	}
+}
+
+func TestNativeFrameBounds(t *testing.T) {
+	frames := []volume.Matrix{
+		{Channels: 4, StaticMatrix: volume.StaticMatrix{1.25, -0.25, 0.75, -1.5}},
+		{Channels: 1, StaticMatrix: volume.StaticMatrix{0.5, 1, 1, 1}},
+		{Channels: 0, StaticMatrix: volume.StaticMatrix{1, 1, 1, 1}},
+		{Channels: 4, StaticMatrix: volume.StaticMatrix{1, 1, 1, 1}},
+	}
+
+	source := NewSampleNative(frames, 3, 4)
+	source.Seek(2)
+	packed, err := DecodeNative(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := ConvertTo(source, SampleDataFormat64BitLEFloat)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sample := range []Sample{source, packed} {
+		if sample.Base64() != want.Base64() {
+			t.Fatalf("%T encoded inactive lanes or frames outside the sample",
+				sample)
+		}
+	}
+
+	if source.Tell() != 2 {
+		t.Fatal("native conversion moved source cursor")
+	}
+
+	for index, values := range []volume.StaticMatrix{frames[0].StaticMatrix, {0.5}, {}} {
+		got, err := packed.Read()
+		if err != nil || got.Channels != 4 || got.StaticMatrix != values {
+			t.Fatalf("frame %d: got %v, %v, want %v",
+				index,
+				got,
+				err,
+				values)
+		}
+	}
+
+	if NewSampleNative(frames, 0, 4).Base64() != "" {
+		t.Fatal("zero-length sample encoded backing frames")
+	}
+
+	if _, err := DecodeNative(nil); err != ErrIndexOutOfRange {
+		t.Fatalf("nil source: %v",
+			err)
 	}
 }
 

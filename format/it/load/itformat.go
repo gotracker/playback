@@ -16,17 +16,19 @@ import (
 	"github.com/gotracker/playback/format/it/channel"
 	"github.com/gotracker/playback/format/it/layout"
 	itPanning "github.com/gotracker/playback/format/it/panning"
+	itPeriod "github.com/gotracker/playback/format/it/period"
 	"github.com/gotracker/playback/format/it/settings"
 	itSystem "github.com/gotracker/playback/format/it/system"
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
-	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/note"
+	waves "github.com/gotracker/playback/oscillator"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
+	"github.com/gotracker/playback/voice/oscillator"
 )
 
 func moduleHeaderToHeader(fh *itfile.ModuleHeader, linearSlides bool) (*layout.Header, error) {
@@ -38,16 +40,11 @@ func moduleHeaderToHeader(fh *itfile.ModuleHeader, linearSlides bool) (*layout.H
 		InitialSpeed:     int(fh.InitialSpeed),
 		InitialTempo:     int(fh.InitialTempo),
 		GlobalVolume:     itVolume.FineVolume(fh.GlobalVolume),
-		MixingVolume:     itVolume.FineVolume(fh.MixingVolume),
+		MixingVolume:     min(itVolume.FineVolume(fh.MixingVolume), itVolume.MaxItFineVolume),
 		LinearFreqSlides: linearSlides,
 		InitialOrder:     0,
 	}
-	switch {
-	case fh.TrackerCompatVersion < 0x200:
-		head.MixingVolume = max(itVolume.FineVolume(fh.MixingVolume*2), itVolume.MaxItFineVolume)
-	case fh.TrackerCompatVersion >= 0x200:
-		head.MixingVolume = itVolume.FineVolume(fh.MixingVolume)
-	}
+
 	return &head, nil
 }
 
@@ -94,11 +91,20 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 
 func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *channel.MacroTable, extensions ...common.OpenMPTProperties) (song.Data, error) {
 	linearSlides := common.ResolveLinearSlides(f.Head.Flags.IsLinearSlides(), features)
+	version := savedVersion(f)
 	if linearSlides {
-		return convertItFileToTypedSong[period.Linear](f, features, linearSlides, macros, extensions...)
+		legacy := version != 0 && version < 0x01240000
+		if f.Head.TrackerVersion>>12 == 1 {
+			legacy = common.SchismDate(f.Head.TrackerVersion, binary.LittleEndian.Uint32(f.Head.Reserved3C[:])) < 20150129
+		}
+
+		if legacy {
+			return convertItFileToTypedSong[period.Amiga](f, features, true, macros, extensions...)
+		}
+
+		return convertItFileToTypedSong[period.Hertz](f, features, true, macros, extensions...)
 	}
 
-	version := savedVersion(f)
 	legacy := version != 0 && version < 0x01300036 && version != 0x01300000
 	if f.Head.TrackerVersion>>12 == 1 {
 		legacy = common.SchismDate(f.Head.TrackerVersion, binary.LittleEndian.Uint32(f.Head.Reserved3C[:])) < 20210502
@@ -122,12 +128,40 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	stereoMode := f.Head.Flags.IsStereo()
 	vol0Enabled := f.Head.Flags.IsVol0Optimizations()
 
+	version := savedVersion(f)
+	legacyVibrato := version != 0 && version < 0x01170302
+	mptInstruments := version != 0 && f.Head.Flags.IsUseInstruments()
 	ms := settings.GetMachineSettings[TPeriod]()
+	if legacyVibrato || mptInstruments || linearFrequencySlides {
+		local := *ms
+		ms = &local
+	}
+
+	if mptInstruments {
+		ms.MaxMixChannels = 256
+	}
+
+	if legacyVibrato {
+		ms.GetVibratoFactory = func() (oscillator.Oscillator, error) {
+			return waves.NewModPlugVibrato(oldEffectMode), nil
+		}
+	}
+
+	if linearFrequencySlides {
+		var pitch TPeriod
+		var converter any = itPeriod.LinearHertzConverter{}
+		if _, legacy := any(pitch).(period.Amiga); legacy {
+			converter = itPeriod.LegacyLinearConverter{ModPlug: legacyVibrato}
+		}
+
+		if typed, ok := converter.(period.PeriodConverter[TPeriod]); ok {
+			ms.PeriodConverter = typed
+		}
+	}
 
 	songData := &layout.Song[TPeriod]{
 		BaseSong: common.BaseSong[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]{
 			System:       itSystem.ITSystem,
-			MixProfile:   panning.Compatible,
 			MS:           ms,
 			Name:         h.Name,
 			InitialBPM:   h.InitialTempo,
@@ -142,8 +176,6 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		InstrumentNoteMap: make(map[uint8]layout.SemitoneSamples),
 		FilterPlugins:     make(map[int]filter.Info),
 	}
-
-	version := savedVersion(f)
 
 	for _, block := range f.Blocks {
 		switch t := block.(type) {
@@ -190,6 +222,10 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		linearFrequencySlides: linearFrequencySlides,
 		extendedFilterRange:   (f.Head.Flags & openMPTFlagExtendedFilterRange) != 0,
 		useHighPassFilter:     false,
+		bypassOpenCutoff:      version != 0 && version < 0x01200035,
+		legacyPingPong:        version != 0 && version < 0x01190021,
+		imprecisePingPong:     version != 0 && version < 0x01300054,
+		version:               version,
 	}
 
 	var props common.OpenMPTProperties
@@ -222,6 +258,10 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 				instMap, err := convertITInstrumentToInstrument(ii, ms.PeriodConverter, f.Samples, convSettings, songData.FilterPlugins, features)
 				if err != nil {
 					return nil, err
+				}
+
+				if version != 0 && version < 0x01170250 && (ii.RandomVolumeVariation != 0 || ii.RandomPanVariation != 0) {
+					convSettings.foundSwing = true
 				}
 
 				for slot, ci := range instMap {
@@ -285,7 +325,8 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		sharedMem.LegacyCombinedPorta = date < 20241013
 	}
 
-	channels := make([]layout.ChannelSetting, lastEnabledChannel+1)
+	declaredChannels := max(int(props.Channels), len(songData.ChannelPlugins))
+	channels := make([]layout.ChannelSetting, max(lastEnabledChannel+1, min(declaredChannels, len(f.Head.ChannelPan))))
 	for chNum := range channels {
 		panByte := f.Head.ChannelPan[chNum]
 		disabled := (panByte & 0x80) != 0
@@ -313,6 +354,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	songData.ChannelSettings = channels
+	songData.MixProfile, songData.SampleMix = itMixLevels(&f.Head, props, len(channels), h.MixingVolume)
 	return songData, nil
 }
 
@@ -337,6 +379,16 @@ func savedVersion(f *itfile.File) uint32 {
 }
 
 func openMPTVersion(head itfile.ModuleHeader) uint32 {
+	if head.TrackerVersion == 0x0217 && head.TrackerCompatVersion == 0x0200 && head.Reserved3C == [4]byte{} {
+		for _, pan := range head.ChannelPan {
+			if pan == 0xff {
+				return 0x01160000
+			}
+		}
+
+		return 0x01170000
+	}
+
 	if head.TrackerVersion&0xf000 != 0x5000 {
 		return 0
 	}

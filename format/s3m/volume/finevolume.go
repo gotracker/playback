@@ -45,7 +45,7 @@ func (v FineVolume) FMA(multiplier, add float32) FineVolume {
 		return v
 	}
 
-	return min(FineVolume(max(math.FMA(float64(v), float64(multiplier), float64(add)), 0)), MaxFineVolume)
+	return FineVolume(min(max(math.FMA(float64(v), float64(multiplier), float64(add)), 0), float64(MaxFineVolume)))
 }
 
 func (v FineVolume) AddDelta(d types.VolumeDelta) FineVolume {

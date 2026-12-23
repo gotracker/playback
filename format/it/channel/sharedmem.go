@@ -1,6 +1,12 @@
 package channel
 
 type SharedMemory struct {
+	// NoTempoSlides determines whether tempo slides should be ignored.
+	NoTempoSlides bool
+	// BasicVolumeColumn determines whether the tracker should use the basic volume column for note volume adjustments.
+	BasicVolumeColumn bool
+	// NoFilterMacros determines whether filter macros should be ignored.
+	NoFilterMacros bool
 	// Macros holds the macro table used by the tracker.
 	Macros *MacroTable
 	// ExtendedFilterRange determines whether the tracker should use the extended filter range for IT filters.

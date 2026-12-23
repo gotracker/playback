@@ -65,9 +65,20 @@ func TestITZeroSpeedPorta(t *testing.T) {
 			got, err := slidePorta[period.Linear](itPeriod.LinearConverter, LoopIT, linear, &target, &flag, 0, combined)
 			dest := period.Amiga(test.target)
 			amiga, err2 := slidePorta[period.Amiga](itPeriod.AmigaConverter, LoopIT, period.Amiga(test.current), &dest, &flag, 0, combined)
+			hertzTarget := period.Hertz(test.target)
+			hertz, hertzErr := slidePorta[period.Hertz](itPeriod.HertzConverter{}, LoopIT, period.Hertz(test.current), &hertzTarget, &flag, 0, combined)
 			wantLinear, wantAmiga := test.current, test.current
 			if combined {
 				wantLinear, wantAmiga = test.linear, test.amiga
+			}
+
+			if hertzErr != nil || int(hertz) != wantAmiga {
+				t.Fatalf("%+v combined %t got %d Hz, want %d: %v",
+					test,
+					combined,
+					hertz,
+					wantAmiga,
+					hertzErr)
 			}
 
 			if err != nil || err2 != nil || int(got.Finetune) != wantLinear || int(amiga) != wantAmiga {

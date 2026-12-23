@@ -53,32 +53,68 @@ type EnvelopeSettings[TIn, TOut any] struct {
 
 type ScaledEnvelope[T ~uint8 | ~int8] struct {
 	baseEnvelope[T, int]
+	scale int
 }
 
 func (e *ScaledEnvelope[T]) Setup(data envelope.Envelope[T], scale int) {
-	e.baseEnvelope.Setup(EnvelopeSettings[T, int]{Envelope: data}, func(start, end T, fraction float64) int {
-		fixed := int(start)*1024 + int(fraction*float64((int(end)-int(start))*1024))
-		return (fixed*scale + 512) >> 10
-	})
+	e.SetupWithSettings(EnvelopeSettings[T, int]{Envelope: data}, scale)
+}
+
+func (e *ScaledEnvelope[T]) SetupWithSettings(settings EnvelopeSettings[T, int], scale int) {
+	if e.updater == nil || e.scale != scale {
+		e.scale = scale
+		e.updater = func(start, end T, fraction float64) int {
+			fixed := int(start)*1024 + int(fraction*float64((int(end)-int(start))*1024))
+			return (fixed*scale + 512) >> 10
+		}
+	}
+
+	e.baseEnvelope.Setup(settings)
+}
+
+func (e *ScaledEnvelope[T]) SetupLinear(settings EnvelopeSettings[T, int], scale int) {
+	e.scale = 0
+	e.updater = func(start, end T, fraction float64) int {
+		return (int(start) + int(fraction*float64(int(end)-int(start)))) * scale
+	}
+
+	e.baseEnvelope.Setup(settings)
 }
 
 func (e ScaledEnvelope[T]) Clone(onFinished voice.Callback) ScaledEnvelope[T] {
-	return ScaledEnvelope[T]{e.baseEnvelope.Clone(e.updater, onFinished)}
+	e.baseEnvelope = e.baseEnvelope.Clone(onFinished)
+	return e
 }
 
-func (e *baseEnvelope[TIn, TOut]) Setup(settings EnvelopeSettings[TIn, TOut], update func(TIn, TIn, float64) TOut) {
+func (e *baseEnvelope[TIn, TOut]) Setup(settings EnvelopeSettings[TIn, TOut]) {
 	e.settings = settings
-	e.ensureDefaults()
-	e.updater = update
 	e.Reset()
 }
 
-func (e baseEnvelope[TIn, TOut]) Clone(update func(TIn, TIn, float64) TOut, onFinished voice.Callback) baseEnvelope[TIn, TOut] {
-	m := e
-	m.settings.OnFinished = onFinished
-	m.ensureDefaults()
-	m.updater = update
-	return m
+func (e *baseEnvelope[TIn, TOut]) ReplaceEnvelope(data envelope.Envelope[TIn]) {
+	e.settings.Envelope = data
+	e.ensureDefaults()
+	e.keyed.active = data.Enabled
+	e.keyed.hasApplied = false
+	e.keyed.done = len(data.Values) == 0
+	active := e.settings.Loop
+	if e.keyOn && e.settings.Sustain.Enabled() {
+		active = e.settings.Sustain
+	}
+
+	if normal, ok := active.(*loop.Normal); ok && e.keyed.pos >= normal.End {
+		e.keyed.pos = normal.Begin
+	} else {
+		e.keyed.pos = min(e.keyed.pos, e.settings.Length)
+	}
+
+	e.updateValue()
+}
+
+func (e baseEnvelope[TIn, TOut]) Clone(onFinished voice.Callback) baseEnvelope[TIn, TOut] {
+	e.settings.OnFinished = onFinished
+	e.ensureDefaults()
+	return e
 }
 
 // Reset resets the state to defaults based on the envelope provided
@@ -111,6 +147,10 @@ func (e baseEnvelope[TIn, TOut]) loopPos(pos int, keyOn bool) (int, bool) {
 
 func (e baseEnvelope[TIn, TOut]) CanLoop() bool {
 	return e.settings.Loop != nil && e.settings.Loop.Enabled()
+}
+
+func (e *baseEnvelope[TIn, TOut]) AtFinalTick() bool {
+	return e.keyed.active && !e.keyed.done && e.keyed.pos == e.settings.Length && !e.CanLoop() && !(e.keyOn && e.HasSustain())
 }
 
 func (e baseEnvelope[TIn, TOut]) HasSustain() bool {

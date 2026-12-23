@@ -74,3 +74,33 @@ func (v *InterleavedView) At(idx int) volume.Volume {
 	bits := binary.LittleEndian.Uint16(v.raw[idx*2:])
 	return volume.Volume(int16(bits^v.mask)) * cSample16BitVolumeCoeff
 }
+
+func (v *InterleavedView) LinearStereo(frame int, fraction volume.Volume) (volume.Volume, volume.Volume) {
+	base := frame * 2
+	var left, right, nextLeft, nextRight volume.Volume
+	switch {
+	case v.native != nil:
+		pair := v.native[base : base+4]
+		left, right, nextLeft, nextRight = pair[0], pair[1], pair[2], pair[3]
+	case !v.wide:
+		pair := v.raw[base : base+4]
+		mask := byte(v.mask)
+		left = volume.Volume(int8(pair[0]^mask)) * cSample8BitVolumeCoeff
+		right = volume.Volume(int8(pair[1]^mask)) * cSample8BitVolumeCoeff
+		nextLeft = volume.Volume(int8(pair[2]^mask)) * cSample8BitVolumeCoeff
+		nextRight = volume.Volume(int8(pair[3]^mask)) * cSample8BitVolumeCoeff
+	default:
+		pair := v.raw[base*2 : base*2+8]
+		left = volume.Volume(int16(binary.LittleEndian.Uint16(pair)^v.mask)) * cSample16BitVolumeCoeff
+		right = volume.Volume(int16(binary.LittleEndian.Uint16(pair[2:])^v.mask)) * cSample16BitVolumeCoeff
+		nextLeft = volume.Volume(int16(binary.LittleEndian.Uint16(pair[4:])^v.mask)) * cSample16BitVolumeCoeff
+		nextRight = volume.Volume(int16(binary.LittleEndian.Uint16(pair[6:])^v.mask)) * cSample16BitVolumeCoeff
+	}
+
+	if fraction > 0 {
+		left += fraction * (nextLeft - left)
+		right += fraction * (nextRight - right)
+	}
+
+	return left, right
+}

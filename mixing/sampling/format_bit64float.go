@@ -23,33 +23,37 @@ func (Sample64BitFloat) Size() int {
 	return cSample64BitFloatBytes
 }
 
+func (Sample64BitFloat) fromVolume(value volume.Volume) uint64 {
+	return math.Float64bits(value.WithOverflowProtection())
+}
+
+func (s Sample64BitFloat) EncodeSample(value volume.Volume) [8]byte {
+	return packSample(s.byteOrder, s.fromVolume(value), s.Size())
+}
+
 // ReadAt reads a value from the reader provided in the byte order provided
 func (s Sample64BitFloat) ReadAt(data []byte, ofs int64) (volume.Volume, error) {
-	if len(data) <= int(ofs)+(cSample64BitFloatBytes-1) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return 0, io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	f := math.Float64frombits(s.byteOrder.Uint64(data[ofs:]))
+	f := math.Float64frombits(s.byteOrder.Uint64(sample))
 	return volume.Volume(f), nil
 }
 
 // WriteAt writes a value to the slice provided in the byte order provided
 func (s Sample64BitFloat) WriteAt(data []byte, ofs int64, v volume.Volume) error {
-	if len(data) <= int(ofs) {
+	sample := sampleAt(data, ofs, s.Size())
+	if sample == nil {
 		return io.EOF
 	}
-	if ofs < 0 {
-		ofs = 0
-	}
 
-	s.byteOrder.PutUint64(data[ofs:], math.Float64bits(v.WithOverflowProtection()))
+	s.byteOrder.PutUint64(sample, s.fromVolume(v))
 	return nil
 }
 
 // Write writes a value to the Writer provided in the byte order provided
 func (s Sample64BitFloat) Write(out io.Writer, v volume.Volume) error {
-	return binary.Write(out, s.byteOrder, math.Float64bits(v.WithOverflowProtection()))
+	return binary.Write(out, s.byteOrder, s.fromVolume(v))
 }

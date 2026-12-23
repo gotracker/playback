@@ -24,15 +24,17 @@ import (
 type fmVoice = component.OPL2[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
 
 type s3mVoice struct {
-	inst        *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
-	opl2Chip    *opl2.Chip
-	opl2Slots   *component.OPL2Slots
-	opl2Rhythm  *component.OPL2Rhythm
-	opl3Slots   *component.OPL3Slots
-	opl2Channel index.OPLChannel
-	pc          period.PeriodConverter[period.Amiga]
-	sampleRate  frequency.Frequency
-	swap        *modSampleSwap
+	inst          *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
+	opl2Chip      *opl2.Chip
+	opl2Slots     *component.OPL2Slots
+	dualOPL2      *component.DualOPL2
+	opl2Rhythm    *component.OPL2Rhythm
+	opl3Slots     *component.OPL3Slots
+	opl2Channel   index.OPLChannel
+	pc            period.PeriodConverter[period.Amiga]
+	sampleRate    frequency.Frequency
+	swap          *modSampleSwap
+	retiredMisses uint64
 
 	component.KeyModulator
 
@@ -49,6 +51,7 @@ type s3mVoice struct {
 	cubicInterpolation bool
 	resampler          *sampling.Resampler
 	paula              *sampling.PaulaSettings
+	component.SampleRamp
 }
 
 var (
@@ -60,6 +63,7 @@ var (
 
 func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) voice.RenderVoice[period.Amiga, s3mVolume.Volume, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning] {
 	v := &s3mVoice{
+		SampleRamp:         component.NewSampleRamp(config.IntegerMixer),
 		channelGain:        64,
 		cubicInterpolation: config.CubicInterpolation,
 		resampler:          config.Resampler,
@@ -69,13 +73,7 @@ func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.Fine
 		opl2Channel:        config.OPLChannel,
 	}
 
-	v.KeyModulator.Setup(component.KeyModulatorSettings{
-		Attack:          v.doAttack,
-		Release:         v.doRelease,
-		Fadeout:         v.doFadeout,
-		DeferredAttack:  v.doDeferredAttack,
-		DeferredRelease: v.doDeferredRelease,
-	})
+	v.bindCallbacks()
 
 	v.AmpModulator.Setup(component.AmpModulatorSettings[s3mVolume.FineVolume, s3mVolume.Volume]{
 		Active:              true,
@@ -90,6 +88,7 @@ func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.Fine
 	v.PanModulator.Setup(component.PanModulatorSettings[s3mPanning.Panning]{
 		Enabled:    config.PanEnabled,
 		InitialPan: config.InitialPan,
+		FixedPan:   config.FixedPan,
 	})
 
 	v.vol0Opt.Setup(config.Vol0Optimization)
@@ -97,26 +96,43 @@ func New(config voice.VoiceConfig[period.Amiga, s3mVolume.Volume, s3mVolume.Fine
 	return v
 }
 
+func (v *s3mVoice) bindCallbacks() {
+	v.KeyModulator.Setup(component.KeyModulatorSettings{
+		Attack:          v.doAttack,
+		Release:         v.doRelease,
+		Fadeout:         v.doFadeout,
+		DeferredAttack:  v.doDeferredAttack,
+		DeferredRelease: v.doDeferredRelease,
+	})
+}
+
 func (v *s3mVoice) SetOPL2Chip(chip *opl2.Chip) {
 	v.BindOPL2(chip, nil)
 }
 
+func (v *s3mVoice) BindDualOPL2(pair *component.DualOPL2) {
+	v.dualOPL2, v.opl2Rhythm, v.opl3Slots = pair, nil, nil
+	if current, ok := v.voicer.(*fmVoice); ok {
+		current.BindDualOPL2(pair)
+	}
+}
+
 func (v *s3mVoice) BindOPL2Rhythm(rhythm *component.OPL2Rhythm) {
-	v.opl2Rhythm, v.opl3Slots = rhythm, nil
+	v.opl2Rhythm, v.opl3Slots, v.dualOPL2 = rhythm, nil, nil
 	if current, ok := v.voicer.(*fmVoice); ok {
 		current.BindRhythm(rhythm)
 	}
 }
 
 func (v *s3mVoice) BindOPL3(slots *component.OPL3Slots) {
-	v.opl3Slots, v.opl2Rhythm = slots, nil
+	v.opl3Slots, v.opl2Rhythm, v.dualOPL2 = slots, nil, nil
 	if current, ok := v.voicer.(*fmVoice); ok {
 		current.BindOPL3(slots)
 	}
 }
 
 func (v *s3mVoice) BindOPL2(chip *opl2.Chip, slots *component.OPL2Slots) {
-	v.opl3Slots, v.opl2Rhythm = nil, nil
+	v.opl3Slots, v.opl2Rhythm, v.dualOPL2 = nil, nil, nil
 	v.opl2Chip = chip
 	v.opl2Slots = slots
 	if fm, ok := v.voicer.(*fmVoice); ok {
@@ -133,10 +149,15 @@ func (v *s3mVoice) ApplyChannelGain(amount int, absolute bool) {
 }
 
 func (v *s3mVoice) GetFinalVolume() volume.Volume {
+	if v.Cutting() {
+		return 0
+	}
+
 	return v.AmpModulator.GetFinalVolume() * v.channelGain.ToVolume()
 }
 
 func (v *s3mVoice) doAttack() {
+	v.RestartSampleRamp()
 	v.vol0Opt.Reset()
 
 	if v.voicer != nil {
@@ -216,6 +237,7 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 	}
 
 	v.inst = inst
+	v.retiredMisses = 0
 
 	switch d := inst.GetData().(type) {
 	case *instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]:
@@ -225,8 +247,11 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 		}
 
 		var s component.Sampler[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
+		_, fixed := v.FixedPan()
 		s.Setup(component.SamplerSettings[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]{
 			Sample:              d.Sample,
+			DownmixToMono:       fixed,
+			IntegerLinear:       v.IntegerMix(),
 			CubicInterpolation:  v.cubicInterpolation,
 			Resampler:           v.resampler,
 			InstrumentResampler: inst.Static.Resampler,
@@ -251,10 +276,17 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 
 		v.opl2 = fmRegisters(d)
 
+		if current, ok := v.voicer.(*fmVoice); ok && (v.opl3Slots != nil || v.dualOPL2 != nil) {
+			current.SetPatch(v.opl2, inst.SampleRate, inst.GetDefaultVolume())
+			break
+		}
+
 		var o fmVoice
 		o.Setup(v.opl2Chip, int(v.opl2Channel), v.opl2, v.pc, inst.SampleRate, inst.GetDefaultVolume())
 		if v.opl2Rhythm != nil {
 			o.BindRhythm(v.opl2Rhythm)
+		} else if v.dualOPL2 != nil {
+			o.BindDualOPL2(v.dualOPL2)
 		} else if v.opl3Slots != nil {
 			o.BindOPL3(v.opl3Slots)
 		} else {
@@ -375,8 +407,21 @@ func (v *s3mVoice) SetOPL2VolumeGated(gated bool) {
 	v.opl2VolumeGated = gated
 }
 
+func (v *s3mVoice) GetFinalPeriod() (period.Amiga, error) {
+	pitch, err := v.FreqModulator.GetFinalPeriod()
+	if _, tuned := v.pc.(period.TunedAmigaConverter); tuned && !pitch.IsInvalid() {
+		pitch = max(64, pitch)
+	}
+
+	return pitch, err
+}
+
 func (v *s3mVoice) GetFinalPan() panning.Position {
-	if delta := v.GetPanDelta(); delta != 0 {
+	if pan, fixed := v.FixedPan(); fixed {
+		return pan
+	}
+
+	if delta := v.GetPanDelta(); delta != 0 || v.IntegerMix() {
 		return v.GetPan().Fine().AddDelta(delta).ToPosition()
 	}
 
@@ -384,6 +429,14 @@ func (v *s3mVoice) GetFinalPan() panning.Position {
 }
 
 func (v *s3mVoice) Tick() error {
+	if v.Cutting() {
+		if v.CutCompletes() {
+			v.Stop()
+		}
+
+		return nil
+	}
+
 	// has to be after the mod/env updates
 	v.KeyModulator.DeferredUpdate()
 
@@ -398,13 +451,16 @@ func (v *s3mVoice) Tick() error {
 			gain = 0
 		}
 
-		if v.opl3Slots != nil {
+		if v.opl3Slots != nil || v.dualOPL2 != nil {
 			pan := v.GetPan()
 			if delta := v.GetPanDelta(); delta != 0 {
 				pan = pan.Fine().AddDelta(delta)
 			}
 
+			position, fixed := v.FixedPan()
 			switch {
+			case fixed:
+				o.SetOPLPan(int(panning.FromStereoPosition(position, 0, 256) + 0.5))
 			case pan == s3mPanning.Surround:
 				o.SetOPLPan(128)
 			case pan >= 256:
@@ -427,8 +483,22 @@ func (v *s3mVoice) RowEnd() error {
 }
 
 func (v *s3mVoice) Clone(bool) voice.Voice {
-	vv := s3mVoice{
+	return v.CloneBackground(nil)
+}
+
+func (v *s3mVoice) CloneBackground(previous voice.Voice) voice.Voice {
+	vv, _ := previous.(*s3mVoice)
+	if vv == nil || vv == v || !vv.stopped {
+		vv = new(s3mVoice)
+		vv.bindCallbacks()
+	}
+
+	reader, _ := vv.voicer.(*component.Sampler[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume])
+	*vv = s3mVoice{
+		KeyModulator:       vv.KeyModulator,
+		SampleRamp:         v.SampleRamp,
 		pc:                 v.pc,
+		swap:               v.swap.clone(),
 		sampleRate:         v.sampleRate,
 		cubicInterpolation: v.cubicInterpolation,
 		resampler:          v.resampler,
@@ -436,6 +506,7 @@ func (v *s3mVoice) Clone(bool) voice.Voice {
 		inst:               v.inst,
 		opl2Chip:           v.opl2Chip,
 		opl2Slots:          v.opl2Slots,
+		dualOPL2:           v.dualOPL2,
 		opl2Rhythm:         v.opl2Rhythm,
 		opl3Slots:          v.opl3Slots,
 		opl2Channel:        v.opl2Channel,
@@ -449,15 +520,10 @@ func (v *s3mVoice) Clone(bool) voice.Voice {
 		vol0Opt:            v.vol0Opt.Clone(),
 	}
 
-	vv.KeyModulator = v.KeyModulator.Clone(component.KeyModulatorSettings{
-		Attack:          vv.doAttack,
-		Release:         vv.doRelease,
-		Fadeout:         vv.doFadeout,
-		DeferredAttack:  vv.doDeferredAttack,
-		DeferredRelease: vv.doDeferredRelease,
-	})
-
-	if v.voicer != nil {
+	vv.KeyModulator.CopyStateFrom(&v.KeyModulator)
+	if source, ok := v.voicer.(*component.Sampler[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]); ok {
+		vv.voicer = source.CloneInto(reader)
+	} else if v.voicer != nil {
 		vv.voicer = v.voicer.Clone()
 	}
 
@@ -465,5 +531,5 @@ func (v *s3mVoice) Clone(bool) voice.Voice {
 		vv.voiceFilter = v.voiceFilter.Clone()
 	}
 
-	return &vv
+	return vv
 }

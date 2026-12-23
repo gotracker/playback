@@ -3,6 +3,7 @@ package machine
 import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
@@ -131,16 +132,13 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	}
 
 	switch na.Action {
-	case note.ActionCut, note.ActionRelease, note.ActionFadeout, note.ActionRetrigger:
+	case note.ActionCut:
+		return m.ChannelStop(ch)
+	case note.ActionRelease, note.ActionFadeout, note.ActionRetrigger:
 		c.releasePlugin(&m.echoes)
 	}
 
 	switch na.Action {
-	case note.ActionCut:
-		m.actualOutputs[ch].CancelSampleEnd()
-		c.cv.Stop()
-		return nil
-
 	case note.ActionRelease:
 		c.cv.Release()
 
@@ -148,6 +146,10 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 		c.cv.Fadeout()
 
 	case note.ActionRetrigger:
+		if m.ticker.mode == LoopIT {
+			m.transferOffset(int(ch), m.actualOutputs[ch].TakeStereoOffset())
+		}
+
 		c.cv.Release()
 		if inst := c.target.Inst; inst != nil {
 			override := m.us.InstrumentRoutes[c.prev.InstrumentNumber]
@@ -168,7 +170,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 
 					velocity := byte(min(max(level.ToVolume()*128+0.5, 0), 127))
 					midi := m.MIDIMacroValue(ch, 'c')
-					_, mapped := m.songData.GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
+					_, mapped := m.instrumentSource(c.card).GetInstrument(c.prev.InstrumentNumber, c.prev.Semitone)
 					key := min(byte(mapped), 127)
 					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, velocity})
 					if velocity != 0 {
@@ -192,7 +194,9 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 			}
 		}
 
-		c.cv.Reset()
+		if err := c.cv.Reset(); err != nil {
+			return err
+		}
 
 		m.actualOutputs[ch].BeginNote()
 		if source, ok := c.cv.(interface{ PrepareFilterAttack(bool) }); ok {
@@ -209,14 +213,18 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	}
 
 	if pitchPanMod, ok := c.cv.(voice.PitchPanModulator[TPanning]); ok {
-		pitchPanMod.SetPitchPanNote(c.prev.Semitone)
+		if err := pitchPanMod.SetPitchPanNote(c.prev.Semitone); err != nil {
+			return err
+		}
 	}
 
 	if pos, set := c.target.Pos.Get(); set {
 		if samp, ok := c.cv.(voice.Sampler); ok {
 			prevPos, _ := samp.GetPos()
 			traceChannelValueChangeWithComment(m, ch, "pos", prevPos, pos, "DoNoteAction")
-			samp.SetPos(pos)
+			if err := samp.SetPos(pos); err != nil {
+				return err
+			}
 		}
 		traceChannelOptionalValueResetWithComment(m, ch, "target.Pos", c.target.Pos, "DoNoteAction")
 		c.target.Pos.Reset()
@@ -225,28 +233,38 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 	return nil
 }
 
-func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) startPastNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) {
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) startPastNote(m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning], slot int) {
 	if !m.canPastNote() || c.cv.IsDone() {
 		return
 	}
 
-	if c.nna == note.ActionCut {
+	if source, ok := c.cv.(interface{ SilentPastNote() bool }); ok && source.SilentPastNote() {
+		if ramp := mixing.VoiceRamp(c.cv); ramp != nil && m.actualOutputs[slot].TailFrames() == 0 {
+			m.transferOffset(slot, ramp.LastFrame())
+		}
+
 		c.cv.Stop()
 		return
 	}
 
-	past := c.cv.Clone(true)
-	switch c.nna {
-	case note.ActionRelease:
-		past.Release()
-	case note.ActionFadeout:
-		past.Fadeout()
-	case note.ActionRetrigger:
-		past.Release()
-		past.Attack()
+	if c.nna == note.ActionCut {
+		if m.sampleMix != nil {
+			c.rampPastNote(m)
+		}
+
+		c.cv.Stop()
+		return
 	}
 
-	c.addPastNote(m, past)
+	if source, ok := c.cv.(interface{ CloneBackground(voice.Voice) voice.Voice }); ok {
+		entry := m.selectPastNote()
+		m.virtualOutputs[entry.slot].StopVoice()
+		entry.reusable = source.CloneBackground(entry.reusable)
+		c.playPastNote(m, entry, entry.reusable)
+		return
+	}
+
+	c.addPastNote(m, c.cv.Clone(true))
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) doSetupInstrument(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {

@@ -20,7 +20,7 @@ const (
 	PaulaDesktop = PaulaA1200
 )
 
-const paulaHz = 3546895
+const PaulaClockHz = 3546895
 const blepSize = 2048
 
 type PaulaSettings struct {
@@ -33,7 +33,7 @@ type blepTable [blepSize]int32
 
 func minimumPhase(beta float64) []float64 {
 	const padding = blepSize * 8
-	const cutoff = 42000.0 / paulaHz
+	const cutoff = 42000.0 / PaulaClockHz
 	fft := fourier.NewCmplxFFT(padding)
 	data := make([]complex128, padding)
 	norm := besselZero(beta)
@@ -78,10 +78,10 @@ func minimumPhase(beta float64) []float64 {
 }
 
 func paulaFilter(input []float64, frequency float64, led bool) []float64 {
-	gain := 1 / (1 + paulaHz/(2*math.Pi*frequency))
+	gain := 1 / (1 + PaulaClockHz/(2*math.Pi*frequency))
 	feed1, feed2, feedback1, feedback2 := 0.0, 0.0, gain-1, 0.0
 	if led {
-		warp := 1 / math.Tan(math.Pi*frequency/paulaHz)
+		warp := 1 / math.Tan(math.Pi*frequency/PaulaClockHz)
 		damping := math.Sqrt2 * math.Pow(10, 0.7/20) * warp
 		gain = 1 / (warp*warp + damping + 1)
 		feed1, feed2 = 2*gain, gain
@@ -176,7 +176,7 @@ func (state *Paula) Sample(settings PaulaSettings, pos Pos, length int, read fun
 	}
 
 	if state.rate != settings.Rate {
-		clocks := float64(paulaHz) / float64(settings.Rate)
+		clocks := float64(PaulaClockHz) / float64(settings.Rate)
 		steps := int(clocks / 4)
 		*state = Paula{rate: settings.Rate, steps: steps, fraction: NewIncrement(clocks - float64(steps*4))}
 	}

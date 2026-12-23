@@ -14,6 +14,10 @@ func (r Row[TPeriod]) Len() int {
 	return len(r)
 }
 
+func (r Row[TPeriod]) PlaybackChannel(slot int) song.ChannelData[itVolume.Volume] {
+	return &r[slot]
+}
+
 func (r Row[TPeriod]) ForEach(fn func(ch index.Channel, cd song.ChannelData[itVolume.Volume]) (bool, error)) error {
 	for i, c := range r {
 		cont, err := fn(index.Channel(i), c)

@@ -23,26 +23,24 @@ var (
 	VolumeUseInstVol = Volume(math.Inf(-1))
 )
 
-// Int24 is an approximation of a 24-bit integer
-type Int24 struct {
-	Hi int8
-	Lo uint16
+func signed16(value float64) int32 {
+	return min(int32(math.Floor(value*32768+0.5)), math.MaxInt16)
 }
 
 // ToSample returns a volume as a typed value supporting the bits per sample provided
 func (v Volume) ToSample(bitsPerSample int) interface{} {
-	val := v.WithOverflowProtection()
+	sample := v.ToIntSample(bitsPerSample)
 	switch bitsPerSample {
 	case 8:
-		return int8(val * 128.0)
+		return int8(sample)
 	case 16:
-		return int16(val * 32678.0)
+		return int16(sample)
 	case 24:
-		s := int32(val * 8388608.0)
-		return Int24{Hi: int8(s >> 16), Lo: uint16(s & 65535)}
+		return Int24{Hi: int8(sample >> 16), Lo: uint16(sample)}
 	case 32:
-		return int32(val * 2147483648.0)
+		return sample
 	}
+
 	return 0
 }
 
@@ -51,30 +49,32 @@ func (v Volume) ToIntSample(bitsPerSample int) int32 {
 	val := v.WithOverflowProtection()
 	switch bitsPerSample {
 	case 8:
-		return int32(val * 128.0)
+		return int32(min(val*128, math.MaxInt8))
 	case 16:
-		return int32(val * 32678.0)
+		return signed16(val)
 	case 24:
-		return int32(val * 8388608.0)
+		return int32(min(val*8388608, 8388607))
 	case 32:
-		return int32(val * 2147483648.0)
+		return int32(min(val*2147483648, math.MaxInt32))
 	}
 	return 0
 }
 
 // ToUintSample returns a volume as a uint32 value ranged to the bits per sample provided
 func (v Volume) ToUintSample(bitsPerSample int) uint32 {
-	val := v.WithOverflowProtection()
 	switch bitsPerSample {
-	case 8:
-		return uint32(val*float64(math.MaxInt8)) ^ 0x80
-	case 16:
-		return uint32(val*float64(math.MaxInt16)) ^ 0x8000
+	case 8, 16, 32:
+		value := v.WithOverflowProtection()
+		if value <= -1 {
+			return 0
+		}
+
+		midpoint := int64(1) << (bitsPerSample - 1)
+		return uint32(midpoint + int64(value*float64(midpoint-1)))
 	case 24:
-		return uint32(val*8388608.0) ^ 0x800000
-	case 32:
-		return uint32(val*float64(math.MaxInt32)) ^ 0x80000000
+		return uint32(v.ToIntSample(24) + 0x800000)
 	}
+
 	return 0
 }
 

@@ -9,27 +9,28 @@ import (
 
 // Memory is the storage object for custom effect/command values
 type Memory struct {
-	porta        memory.Value[DataEffect]
-	vibratoSpeed memory.Value[DataEffect]
-	vibratoDepth memory.Value[DataEffect]
-	vibratoFine  bool
-	tremoloSpeed memory.Value[DataEffect]
-	tremoloDepth memory.Value[DataEffect]
-	sampleOffset memory.Value[DataEffect]
-	noteOffset   int
-	offsetNote   bool
-	tempo        memory.Value[DataEffect]
-	lastNonZero  memory.Value[DataEffect]
-	channelSlide memory.Value[DataEffect]
-	panSlide     memory.Value[DataEffect]
-	panbrello    memory.Value[DataEffect]
-	activeMacro  byte
-	globalSlide  memory.Value[DataEffect]
-	retrigCount  uint8
-	invertSpeed  uint8
-	invertDelay  int
-	invertOffset int
-	invertStart  bool
+	quarterPeriods bool
+	porta          memory.Value[DataEffect]
+	vibratoSpeed   memory.Value[DataEffect]
+	vibratoDepth   memory.Value[DataEffect]
+	vibratoFine    bool
+	tremoloSpeed   memory.Value[DataEffect]
+	tremoloDepth   memory.Value[DataEffect]
+	sampleOffset   memory.Value[DataEffect]
+	noteOffset     int
+	offsetNote     bool
+	tempo          memory.Value[DataEffect]
+	lastNonZero    memory.Value[DataEffect]
+	channelSlide   memory.Value[DataEffect]
+	panSlide       memory.Value[DataEffect]
+	panbrello      memory.Value[DataEffect]
+	activeMacro    byte
+	globalSlide    memory.Value[DataEffect]
+	retrigCount    uint8
+	invertSpeed    uint8
+	invertDelay    int
+	invertOffset   int
+	invertStart    bool
 
 	tremorMem tremor.Tremor
 
@@ -80,14 +81,13 @@ func (m *Memory) Tremolo(input DataEffect) (DataEffect, DataEffect) {
 	return vx, vy
 }
 
-// SampleOffset gets or sets the most recent non-zero value (or input) for Sample Offset
 func (m *Memory) NoteStartOffset(instrument, note bool) int {
 	if instrument {
 		m.invertOffset = 0
 	}
 
 	m.offsetNote = note
-	if m.Shared == nil || !m.Shared.ProTracker && !m.Shared.ST3 {
+	if m.Shared == nil || !m.Shared.ProTracker && !m.Shared.ST3 && !m.Shared.OffsetWithoutInstrument {
 		return 0
 	}
 
@@ -109,7 +109,7 @@ func (m *Memory) applyOffset(offset int) int {
 		return start
 	}
 
-	if m.Shared != nil && m.Shared.ST3 {
+	if m.Shared != nil && (m.Shared.ST3 || m.Shared.OffsetWithoutInstrument) {
 		m.noteOffset = offset
 	}
 
@@ -152,11 +152,21 @@ func (m *Memory) TremorMem() *tremor.Tremor {
 
 func (m *Memory) DeferOPLPortamento() bool { return m.Shared != nil && m.Shared.DeferOPLPorta }
 
+func (m *Memory) UseOPL3Portamento() {
+	if m.Shared != nil && m.Shared.ST300Portas {
+		profile := *m.Shared
+		profile.ST300Portas = false
+		m.Shared = &profile
+	}
+}
+
 func (m *Memory) SwapOPLPatch() bool { return m.Shared != nil && m.Shared.OPLPatchSwap }
 
 func (m *Memory) SuppressEndedRetrigger() bool {
 	return m.Shared != nil && m.Shared.SoundBlaster
 }
+
+func (m *Memory) UseQuarterPeriods() { m.quarterPeriods = true }
 
 func (m *Memory) FT2Waveforms() bool { return m.Shared != nil && m.Shared.ModCompatibility }
 

@@ -1,129 +1,38 @@
 package voice
 
 import (
+	"errors"
+
 	"github.com/gotracker/playback/filter"
 	s3mPanning "github.com/gotracker/playback/format/s3m/panning"
-	s3mVolume "github.com/gotracker/playback/format/s3m/volume"
+	s3mPeriod "github.com/gotracker/playback/format/s3m/period"
 	"github.com/gotracker/playback/frequency"
-	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
-	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice/component"
-	"github.com/gotracker/playback/voice/loop"
 )
 
-type modInstrument = instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
-type modPCM = instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]
-
-type modSampleSwap struct {
-	inst     *modInstrument
-	sampler  component.Sampler[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]
-	boundary int
-	start    int
-	crossing sampling.Pos
-}
-
-func (v *s3mVoice) PrepareSampleSwap(pos sampling.Pos, step sampling.Increment, frames int) {
-	swap := v.swap
-	if swap == nil {
-		return
+func (v *s3mVoice) MixST3(mix *mixing.ST3Mixer, global volume.Volume) error {
+	source, ok := v.voicer.(sampling.SampleStream)
+	if !ok || !v.IsActive() || v.opl2Channel.IsValid() {
+		return nil
 	}
 
-	for range frames {
-		pos.Advance(step)
-		if pos.Pos >= swap.boundary {
-			swap.crossing = pos
-			return
-		}
-	}
-}
-
-func (swap *modSampleSwap) position(pos sampling.Pos) sampling.Pos {
-	pos.Pos += swap.start - swap.crossing.Pos
-	pos.Advance(-sampling.Increment(swap.crossing.Phase()))
-	return pos
-}
-
-func modLoop(sample *modPCM) *loop.Normal {
-	active := sample.SustainLoop
-	if active == nil || !active.Enabled() {
-		active = sample.Loop
+	pitch, err := v.GetFinalPeriod()
+	if err != nil || pitch.IsInvalid() {
+		return err
 	}
 
-	if legacy, ok := active.(*loop.Legacy); ok {
-		return &loop.Normal{Settings: legacy.Settings}
+	pos, err := v.GetPos()
+	if err != nil {
+		return err
 	}
 
-	normal, _ := active.(*loop.Normal)
-	return normal
-}
-
-func (v *s3mVoice) QueueMODSample(inst *modInstrument) {
-	v.swap = nil
-	if v.inst == nil || inst == v.inst || v.stopped {
-		return
-	}
-
-	old, ok := v.inst.GetData().(*modPCM)
-	next, valid := inst.GetData().(*modPCM)
-	if !ok || !valid || old.Sample == nil || next.Sample == nil {
-		return
-	}
-
-	pos, _ := v.GetPos()
-	change := &modSampleSwap{inst: inst, boundary: old.Sample.Length()}
-	if active := modLoop(old); active != nil && active.Length() > 0 {
-		if legacy, ok := old.SustainLoop.(*loop.Legacy); ok {
-			if physical, wrapped := legacy.CalcPos(pos.Pos, change.boundary); wrapped {
-				change.boundary = pos.Pos + active.End - physical
-			}
-		} else {
-			physical, _ := active.CalcPos(pos.Pos, change.boundary)
-			change.boundary = pos.Pos + active.End - physical
-		}
-	}
-
-	incoming := modLoop(next)
-	if incoming != nil && incoming.Length() > 0 {
-		change.start = incoming.Begin
-	} else {
-		change.start = next.Sample.Length()
-	}
-
-	change.sampler.Setup(component.SamplerSettings[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume]{
-		Sample:              next.Sample,
-		DefaultVolume:       inst.GetDefaultVolume(),
-		MixVolume:           s3mVolume.MaxFineVolume,
-		WholeLoop:           next.Loop,
-		SustainLoop:         next.SustainLoop,
-		CubicInterpolation:  v.cubicInterpolation,
-		Resampler:           v.resampler,
-		InstrumentResampler: inst.Static.Resampler,
-		Paula:               v.paula,
-	})
-	change.sampler.Attack()
-	change.crossing.Pos = change.boundary
-	if component.SampleEnded(v.voicer) {
-		if incoming != nil {
-			v.voicer, v.inst = &change.sampler, inst
-			v.vol0Opt.Reset()
-		}
-
-		return
-	}
-
-	v.swap = change
-}
-
-type voicerPos interface {
-	GetPos() sampling.Pos
-	SetPos(pos sampling.Pos)
-}
-
-type voicerSampler interface {
-	GetSample(pos sampling.Pos) volume.Matrix
+	level := min(63, int(v.GetFinalVolume()*64)) * int(global*64) >> 6
+	next := mix.Add(source, pos, pitch.ST3Frequency(), level, int(v.GetPan()), v.resampler.Mode() == sampling.Nearest)
+	return v.SetPos(next)
 }
 
 func (v *s3mVoice) InstrumentNumber() int {
@@ -142,52 +51,102 @@ func (v *s3mVoice) SampleEnd() int {
 	return component.SampleEnd(v.voicer)
 }
 
-func (v *s3mVoice) VirtualSample() (int, filter.Filter) {
-	if _, ok := v.voicer.(voicerPos); !ok {
-		return 0, nil
+func (v *s3mVoice) InterpolationCost() int { return component.InterpolationCost(v.voicer) }
+
+func (v *s3mVoice) CanCutRamp() bool {
+	return v.Audible() && !v.IsMuted() && v.IsActive()
+}
+
+func (v *s3mVoice) BeginCutRamp() bool {
+	if !v.CanCutRamp() {
+		return false
 	}
 
-	return v.voicer.GetNumChannels(), v.voiceFilter
+	v.StartCut()
+	return true
+}
+
+func (v *s3mVoice) PrepareVolumeRamp(rate frequency.Frequency, frames int, preamp volume.Volume, profile panning.MixProfile) bool {
+	_, fixed := v.FixedPan()
+	if v.IsMuted() || !v.IsActive() || !fixed && v.GetPan() == s3mPanning.Surround {
+		profile = panning.Default
+	}
+
+	pan := v.GetFinalPan()
+	if _, mod := v.pc.(s3mPeriod.MODConverter); mod {
+		v.FastVolumeRamp()
+		if !fixed {
+			switch v.GetPan() {
+			case s3mPanning.DefaultPanningLeft:
+				pan = s3mPanning.FromMOD(64).ToPosition()
+			case s3mPanning.DefaultPanningRight:
+				pan = s3mPanning.FromMOD(192).ToPosition()
+			}
+		}
+	}
+
+	return v.PrepareRamp(rate, frames, v.GetFinalVolume(), preamp, pan, profile)
+}
+
+func (v *s3mVoice) sampleGain() volume.Volume {
+	if v.StereoGainRamp() != nil {
+		return 1
+	}
+
+	return v.GetFinalVolume()
+}
+
+func (v *s3mVoice) VirtualSample() (int, filter.Filter) {
+	return component.VirtualSample(v.voicer, v.voiceFilter)
 }
 
 func (v *s3mVoice) CanRenderParallel() bool {
-	source, ok := v.voicer.(mixing.BlockSource)
-	return v.swap == nil && ok && source.BlockChannels() > 0
+	return !v.Cutting() && v.swap == nil && component.CanRenderParallel(v.voicer)
 }
 
 func (v *s3mVoice) CanSkipSamples() bool {
-	source, ok := v.voicer.(interface{ CanSkipSamples() bool })
-	return ok && source.CanSkipSamples()
+	return component.CanSkipSamples(v.voicer) && (v.swap == nil || v.swap.sampler.CanSkipSamples())
 }
 
 func (v *s3mVoice) Underruns() uint64 {
-	if source, ok := v.voicer.(interface{ Underruns() uint64 }); ok {
-		return source.Underruns()
+	misses := v.retiredMisses + component.Underruns(v.voicer)
+	if v.swap != nil {
+		misses += v.swap.sampler.Underruns()
 	}
 
-	return 0
+	return misses
 }
 
 func (v *s3mVoice) GetPos() (sampling.Pos, error) {
-	if vp, ok := v.voicer.(voicerPos); ok {
-		return vp.GetPos(), nil
-	}
-	return sampling.Pos{}, nil
+	pos, _ := component.SamplePosition(v.voicer)
+	return pos, nil
 }
 
 func (v *s3mVoice) SetPos(pos sampling.Pos) error {
 	if swap := v.swap; swap != nil && pos.Pos >= swap.boundary {
+		outgoing := component.TakeSampleError(v.voicer)
 		pos = swap.position(pos)
-		v.voicer, v.inst, v.swap = &swap.sampler, swap.inst, nil
+		v.commitMODSample(swap)
+		incoming := component.SetSamplePosition(v.voicer, pos)
+		if outgoing == nil {
+			return incoming
+		}
+
+		if incoming != nil {
+			return errors.Join(outgoing, incoming)
+		}
+
+		return outgoing
 	}
 
-	if vp, ok := v.voicer.(voicerPos); ok {
-		vp.SetPos(pos)
-	}
-	return nil
+	return component.SetSamplePosition(v.voicer, pos)
 }
 
 func (v *s3mVoice) GetSample(pos sampling.Pos) volume.Matrix {
+	if v.PastCut() {
+		return volume.Matrix{Channels: v.voicer.GetNumChannels()}
+	}
+
 	if _, fm := v.voicer.(*fmVoice); fm {
 		return volume.Matrix{Channels: 1}
 	}
@@ -195,14 +154,14 @@ func (v *s3mVoice) GetSample(pos sampling.Pos) volume.Matrix {
 	var dry volume.Matrix
 	if swap := v.swap; swap != nil && pos.Pos >= swap.boundary {
 		dry = swap.sampler.GetSample(swap.position(pos))
-	} else if sampler, ok := v.voicer.(voicerSampler); ok {
+	} else if sampler, ok := v.voicer.(sampling.SampleStream); ok {
 		dry = sampler.GetSample(pos)
 		if dry.Channels == 0 {
 			dry.Channels = v.voicer.GetNumChannels()
 		}
 	}
 
-	vol := v.GetFinalVolume()
+	vol := v.sampleGain()
 	wet := dry.Apply(vol)
 	if v.voiceFilter != nil {
 		wet = v.voiceFilter.Filter(wet)
@@ -223,20 +182,20 @@ func (v s3mVoice) GetSampleRate() frequency.Frequency {
 
 func (v *s3mVoice) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoStage, bool) {
 	source, ok := v.voicer.(mixing.MonoSource)
-	if !ok || v.swap != nil {
+	if !ok || v.swap != nil || v.Cutting() {
 		return nil, mixing.MonoStage{}, false
 	}
 
-	stage, ok := mixing.NewMonoStage(nil, v.GetFinalVolume(), v.voiceFilter)
+	stage, ok := mixing.NewMonoStage(nil, v.sampleGain(), v.voiceFilter)
 	return source, stage, ok
 }
 
 func (v *s3mVoice) PrepareBlockVoice() (mixing.BlockSource, mixing.BlockStage, bool) {
 	source, ok := v.voicer.(mixing.BlockSource)
-	if !ok || v.swap != nil {
+	if !ok || v.swap != nil || v.Cutting() {
 		return nil, mixing.BlockStage{}, false
 	}
 
-	stage, ok := mixing.NewBlockStage(nil, v.GetFinalVolume(), v.voiceFilter)
+	stage, ok := mixing.NewBlockStage(nil, v.sampleGain(), v.voiceFilter)
 	return source, stage, ok
 }

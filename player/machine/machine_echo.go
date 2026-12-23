@@ -23,6 +23,7 @@ type echoSlot struct {
 }
 
 type echoPath struct {
+	swapOffset                        mixing.SampleOffsets
 	inputDelay, outputDelay, dryDelay frameDelay
 	processor                         plugin.Processor
 	processed                         []mixing.StereoFrame
@@ -33,19 +34,22 @@ type echoPath struct {
 	route                             mixing.SourceRoute
 	effect                            filter.EchoFilter
 	bus                               mixing.StereoMixer
+	st3                               *mixing.ST3Mixer
 	active                            bool
 	separation                        float32
 }
 
 type echoSlots struct {
-	masterDelay frameDelay
-	stemDelays  []stemDelay
-	timeline    timeline
-	tickFrames  int
-	bpm         int
-	channels    []uint32
-	slots       []*echoSlot
-	rate        frequency.Frequency
+	masterDelay  frameDelay
+	stemDelays   []stemDelay
+	timeline     timeline
+	tickFrames   int
+	periodFrames int
+	periodPhase  int
+	bpm          int
+	channels     []uint32
+	slots        []*echoSlot
+	rate         frequency.Frequency
 }
 
 func (rack *echoSlots) setup(data any, missing func(filter.PluginID), host plugin.VST2Host, overrides plugin.SlotHost) error {
@@ -118,8 +122,19 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Clos
 
 	m.NotifyTransport(plugin.Stop)
 	m.echoes.timeline.closed = true
+	result := m.echoes.close()
+	if m.rack != nil {
+		for number := 1; number < len(m.rack.cards); number++ {
+			result = errors.Join(result, m.rack.cards[number].effects.close())
+		}
+	}
+
+	return result
+}
+
+func (rack *echoSlots) close() error {
 	var result error
-	for _, slot := range m.echoes.slots {
+	for _, slot := range rack.slots {
 		if slot == nil {
 			continue
 		}
@@ -157,7 +172,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 	}
 
 	processor := m.echoes.slots[slot]
-	return processor != nil && processor.SetParameter(parameter, value)
+	if processor == nil || !processor.SetParameter(parameter, value) {
+		return false
+	}
+
+	if m.rack != nil {
+		for number := 1; number < len(m.rack.cards); number++ {
+			slots := m.rack.cards[number].effects.slots
+			if int(slot) < len(slots) && slots[slot] != nil {
+				slots[slot].SetParameter(parameter, value)
+			}
+		}
+	}
+
+	return true
 }
 
 func (processor *echoSlot) SendMIDI(message [3]byte) {
@@ -194,6 +222,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) macr
 
 	if number == 0 || number >= uint32(len(m.echoes.slots)) {
 		return nil
+	}
+
+	if m.rack != nil && m.rack.assignment[ch] != 0 {
+		slots := m.rack.cards[m.rack.assignment[ch]].effects.slots
+		if int(number) < len(slots) && slots[number] != nil {
+			return slots[number]
+		}
 	}
 
 	return m.echoes.slots[number]
@@ -276,6 +311,10 @@ func (rack *echoSlots) enablePlate(depth uint8) {
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelReverb(ch index.Channel, enabled bool) error {
 	return withChannel(m, ch, func(channel *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if m.us.SongReverbOverride.IsSet() {
+			return nil
+		}
+
 		if enabled {
 			m.echoes.enablePlate(m.us.SongReverbDepth)
 		}
@@ -303,6 +342,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) echo
 	}
 
 	send := m.echoes.slots[plugin]
+	if m.rack != nil {
+		if number := m.rack.assignment[slot]; number != 0 {
+			effects := &m.rack.cards[number].effects
+			if plugin == 0 {
+				effects.enablePlate(m.us.SongReverbDepth)
+			}
+
+			if int(plugin) >= len(effects.slots) || effects.slots[plugin] == nil {
+				return nil
+			}
+
+			send = effects.slots[plugin]
+		}
+	}
 
 	var route mixing.SourceRoute
 	if output != nil && output.Graph != nil {
@@ -326,7 +379,7 @@ func (slot *echoSlot) path(route mixing.SourceRoute) *echoPath {
 			return path
 		}
 
-		if !path.active && path.pending() == 0 {
+		if !path.active && path.pending() == 0 && !path.swapOffset.Active() {
 			idle = path
 		}
 	}
@@ -376,7 +429,7 @@ func (slot *echoPath) begin(samples int, rate frequency.Frequency, separation fl
 }
 
 func (path *echoPath) pending() int {
-	return max(path.inputDelay.pending, path.outputDelay.pending, path.processorPending())
+	return max(path.inputDelay.pending, path.outputDelay.pending, path.processorPending(), path.swapOffset.Pending())
 }
 
 func (path *echoPath) processorPending() int {
@@ -447,6 +500,31 @@ func (path *echoPath) takeMaster(output *mixing.StereoMixer, stems mixing.Channe
 
 func (rack *echoSlots) mix(output *mixing.StereoMixer, samples int, rate frequency.Frequency, stems mixing.ChannelData) mixing.ChannelData {
 	rack.rate = rate
+	for _, slot := range rack.slots {
+		if slot == nil {
+			continue
+		}
+
+		for _, path := range slot.paths {
+			if path.swapOffset.Active() {
+				path.begin(samples, rate, path.separation, output)
+			}
+
+			if path.active {
+				if path.st3 != nil {
+					path.st3.Render(path.bus.Frames)
+				}
+
+				path.swapOffset.SetRenderPeriod(rack.periodFrames, rack.periodPhase)
+				path.bus.FinishIntegerMix(&path.swapOffset)
+			}
+		}
+	}
+
+	if rack.periodFrames > 0 {
+		rack.periodPhase = (rack.periodPhase + samples) % rack.periodFrames
+	}
+
 	if len(rack.slots) > 0 {
 		latency := rack.alignInputs(output, samples, int(rate))
 		if output != nil {
@@ -567,15 +645,15 @@ func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequenc
 		buffer = make(mixing.MixBuffer, samples)
 	}
 
+	mix := prepareSlotMix(slot)
 	subtractMiddle := mixAudio && slot.Mode == 4
 	for frame, pair := range path.bus.Frames {
 		result := pair
 		if mixAudio {
 			if path.processor != nil {
-				result = mixEchoFrame(slot, pair, path.processed[frame])
+				result = mix.frame(pair, path.processed[frame])
 			} else {
-				wet := path.effect.Filter(volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{pair[0], pair[1]}})
-				result = mixEchoFrame(slot, pair, mixing.StereoFrame{wet.StaticMatrix[0], wet.StaticMatrix[1]})
+				result = mix.frame(pair, path.effect.FilterStereo(pair))
 			}
 
 			if subtractMiddle {
@@ -611,7 +689,13 @@ func (path *echoPath) mix(output *mixing.StereoMixer, samples int, rate frequenc
 	return buffer, subtractMiddle
 }
 
-func mixEchoFrame(slot filter.SlotMix, input, effect mixing.StereoFrame) mixing.StereoFrame {
+type slotMix struct {
+	wet, dry volume.Volume
+	mode     uint8
+	addDry   bool
+}
+
+func prepareSlotMix(slot filter.SlotMix) slotMix {
 	gain := volume.Volume(slot.Gain) * 0.1
 	if gain == 0 {
 		gain = 1
@@ -631,10 +715,14 @@ func mixEchoFrame(slot filter.SlotMix, input, effect mixing.StereoFrame) mixing.
 		}
 	}
 
-	wet, dry = wet*gain, dry*gain
+	return slotMix{wet: wet * gain, dry: dry * gain, mode: slot.Mode, addDry: slot.Flags&4 != 0 && slot.Mode != 6}
+}
+
+func (mix slotMix) frame(input, effect mixing.StereoFrame) mixing.StereoFrame {
+	wet, dry := mix.wet, mix.dry
 	var result mixing.StereoFrame
 	for side := range result {
-		switch slot.Mode {
+		switch mix.mode {
 		case 1:
 			result[side] = input[side] - effect[side]*wet
 		case 2:
@@ -653,7 +741,7 @@ func mixEchoFrame(slot filter.SlotMix, input, effect mixing.StereoFrame) mixing.
 			result[side] = effect[side]*wet + input[side]*dry
 		}
 
-		if slot.Flags&4 != 0 && slot.Mode != 6 {
+		if mix.addDry {
 			result[side] += input[side]
 		}
 	}

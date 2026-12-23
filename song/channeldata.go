@@ -31,3 +31,21 @@ type ChannelData[TVolume Volume] interface {
 
 	GetVolume() TVolume
 }
+
+func ExplicitVolume[TVolume Volume](data ChannelDataIntf) (TVolume, bool) {
+	cell, ok := data.(ChannelData[TVolume])
+	if !ok {
+		return 0, false
+	}
+
+	return ExplicitChannelVolume(cell)
+}
+
+func ExplicitChannelVolume[TVolume Volume](cell ChannelData[TVolume]) (TVolume, bool) {
+	if !cell.HasVolume() {
+		return 0, false
+	}
+
+	level := cell.GetVolume()
+	return level, !level.IsInvalid() && !level.IsUseInstrumentVol()
+}

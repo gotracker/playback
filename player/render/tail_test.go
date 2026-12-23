@@ -5,6 +5,7 @@ import (
 
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/frequency"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
@@ -61,6 +62,26 @@ func TestSampleEndFilterDecay(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestTransferStereoOffset(t *testing.T) {
+	current := Channel[period.Amiga]{GlobalVolume: 1}
+	current.tail.stereoGain = true
+	current.tail.gainRamp.Prepare(44100, 128, false, 1, 1, panning.CenterAhead, panning.Compatible)
+	current.PrepareSampleEnd(1, panning.CenterAhead)
+	current.ApplyFilter(volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, -0.5}})
+	current.ApplyFilter(volume.Matrix{Channels: 2})
+	levels := current.tail.gainRamp.Target()
+	want := mixing.StereoFrame{levels[0] * 255 / 256, -levels[1] * 255 / 512}
+	if got := current.TakeStereoOffset(); got != want || got == (mixing.StereoFrame{}) {
+		t.Fatalf("transferred %v, want %v",
+			got,
+			want)
+	}
+
+	if current.TailFrames() != 0 || current.TakeStereoOffset() != (mixing.StereoFrame{}) {
+		t.Fatal("transferred tail still attached to the next note")
 	}
 }
 

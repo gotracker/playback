@@ -81,6 +81,59 @@ func TestPingPongTurns(t *testing.T) {
 	}
 }
 
+func TestXMPingPongTurns(t *testing.T) {
+	for _, step := range []float64{1, 1.25, 2.25, 3.75} {
+		pos := Pos{Pos: 9}
+		pos.SetPingPong(2, 10, false)
+		pos.UseXMPingPong()
+		pos.Advance(NewIncrement(step))
+		if !pos.IsReverse() || float64(pos.Pos)+float64(pos.Frac) != 11-step {
+			t.Fatalf("step %g: upper turn %+v",
+				step,
+				pos)
+		}
+
+		pos.Advance(NewIncrement(11 - step - 1.75))
+		if pos.IsReverse() || pos.Pos != 2 || pos.Phase() != 1<<30 {
+			t.Fatalf("step %g: lower turn %+v",
+				step,
+				pos)
+		}
+	}
+}
+
+func TestModPlugPingPongTurns(t *testing.T) {
+	for _, test := range []struct {
+		it   bool
+		step float64
+		want float32
+	}{
+		{false, 1, 9},
+		{false, 1.25, 9.75},
+		{true, 1.25, 8.75},
+		{false, 2, 8},
+		{false, 2.25, 9.75},
+		{true, 3.75, 8.25},
+	} {
+		pos := Pos{Pos: 9}
+		pos.SetPingPongMode(2, 10, test.it, true)
+		pos.Advance(NewIncrement(test.step))
+		if !pos.IsReverse() || float32(pos.Pos)+pos.Frac != test.want {
+			t.Fatalf("%+v: upper turn %+v",
+				test,
+				pos)
+		}
+
+		pos.SetPingPongMode(2, 10, test.it, true)
+		pos.Advance(NewIncrement(float64(test.want) - 1.75))
+		if pos.IsReverse() || pos.Pos != 2 || pos.Phase() != 1<<30 {
+			t.Fatalf("%+v: lower turn %+v",
+				test,
+				pos)
+		}
+	}
+}
+
 func TestPingPongOvershootPhase(t *testing.T) {
 	pos := Pos{Pos: 2}
 	pos.SetPingPong(2, 6, true)

@@ -363,10 +363,7 @@ func (route SourceRoute) AddReturn(output *StereoMixer, frames []StereoFrame) {
 		return
 	}
 
-	for index, pair := range frames {
-		output.Frames[index][0] += pair[0]
-		output.Frames[index][1] += pair[1]
-	}
+	StereoSum{}.Mix(output.Frames, frames)
 }
 
 func (graph *BusGraph) SourceLevels(slot int, source any) (dry, wet float64) {
@@ -431,7 +428,8 @@ func (graph *BusGraph) TailFrames() int {
 	return graph.remaining
 }
 
-func (graph *BusGraph) process(stereo []StereoFrame, gain volume.Volume, draining bool) {
+func (graph *BusGraph) process(bus *StereoMixer, gain volume.Volume, prefix []volume.Volume, draining bool) {
+	stereo := bus.Frames
 	graph.lastGain = gain
 	graph.remaining = max(0, graph.remaining-len(stereo))
 	master, channels := graph.MasterFrames()
@@ -468,8 +466,26 @@ func (graph *BusGraph) process(stereo []StereoFrame, gain volume.Volume, drainin
 	}
 
 	for index := range master {
+		if bus.graphDAC != nil {
+			pair := StereoFrame{master[index][0], master[index][0]}
+			if channels != 1 {
+				mixed := (volume.Matrix{Channels: channels, StaticMatrix: master[index]}).AsStereo()
+				pair = StereoFrame{mixed.Get(0), mixed.Get(1)}
+			}
+
+			mono := bus.graphDAC.Process(pair)[0]
+			for channel := range channels {
+				master[index][channel] = mono
+			}
+		}
+
+		level := gain
+		if index < len(prefix) {
+			level = prefix[index]
+		}
+
 		for channel := range channels {
-			master[index][channel] = gain.ApplySingle(master[index][channel])
+			master[index][channel] = level.ApplySingle(master[index][channel])
 		}
 
 		mixed := (volume.Matrix{Channels: channels, StaticMatrix: master[index]}).AsStereo()

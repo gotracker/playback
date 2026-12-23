@@ -20,11 +20,20 @@ type VoiceBudget struct {
 	Priority           func(slot int) int
 }
 
+const MaxCards = 8
+
 type UserSettings struct {
-	Tracer        tracing.TracerWithClose
-	SongLoopCount int
-	Quirks        QuirksUserSettings
-	Start         struct {
+	Tracer            tracing.TracerWithClose
+	SongLoopCount     int
+	Platform          Platform
+	Cards             []Platform
+	CardMap           []int
+	ConfigureCard     func(*UserSettings)
+	cardVoices        int
+	Player            Player
+	UseHardwareLimits bool
+	Quirks            QuirksUserSettings
+	Start             struct {
 		Order optional.Value[index.Order] // default: based on song
 		Row   optional.Value[index.Row]   // default: 0
 		Tempo int                         // 0 = based on song
@@ -34,26 +43,36 @@ type UserSettings struct {
 		Order optional.Value[index.Order] // default: based on song
 		Row   optional.Value[index.Row]   // default: based on song
 	}
-	LongChannelOutput    bool
-	IgnoreUnknownEffect  bool
-	EnableNewNoteActions bool
-	CubicInterpolation   bool
-	Resampler            *sampling.Resampler
-	Paula                sampling.PaulaModel
-	MixProfile           panning.MixProfile
-	SoftPanning          bool
-	RawMODPeriods        bool
-	SoundBlasterFilter   bool
-	SongReverb           bool
-	SongReverbDepth      uint8
-	OpenMPTOPL3          bool
-	OPL2Rhythm           bool
-	VoiceBudget          VoiceBudget
-	MissingPlugin        func(filter.PluginID)
-	VST2Host             plugin.VST2Host
-	SlotHost             plugin.SlotHost
-	InstrumentRoutes     map[int]uint32
-	Transport            TransportSettings
+	LongChannelOutput          bool
+	SkipRowText                bool
+	IgnoreUnknownEffect        bool
+	EnableNewNoteActions       bool
+	ITAllSubsongs              bool
+	CubicInterpolation         bool
+	Resampler                  *sampling.Resampler
+	Paula                      sampling.PaulaModel
+	MixProfile                 panning.MixProfile
+	originalMix                bool
+	SoftPanning                bool
+	RawMODPeriods              bool
+	SoundBlasterFilter         bool
+	SoundBlasterFilterOverride optional.Value[bool]
+	appliedPlatform            Platform
+	appliedPlayer              Player
+	beforeGUS                  *sampling.Resampler
+	SBProStereo                bool
+	SongReverb                 bool
+	SongReverbOverride         optional.Value[bool]
+	SongReverbDepth            uint8
+	OpenMPTOPL3                bool
+	DualOPL2                   bool
+	OPL2Rhythm                 bool
+	VoiceBudget                VoiceBudget
+	MissingPlugin              func(filter.PluginID)
+	VST2Host                   plugin.VST2Host
+	SlotHost                   plugin.SlotHost
+	InstrumentRoutes           map[int]uint32
+	Transport                  TransportSettings
 }
 
 type TransportSettings struct {
@@ -71,6 +90,7 @@ type QuirksUserSettings struct {
 	PreviousPeriodUsesModifiedPeriodOverride   QuirkOverride[bool]
 	PortaToNoteUsesModifiedPeriodOverride      QuirkOverride[bool]
 	DoNotProcessEffectsOnMutedChannelsOverride QuirkOverride[bool]
+	FT2ExtendedZeroSpeedOverride               QuirkOverride[bool]
 }
 
 // Reset applies the defaults
@@ -79,11 +99,11 @@ type QuirksUserSettings struct {
 func (s *UserSettings) Reset() {
 	// don't touch the Tracer here
 	s.SongLoopCount = 0
-	s.Quirks.Profile.Reset()
-	s.Quirks.LinearSlidesOverride = QuirkOverride[bool]{}
-	s.Quirks.PreviousPeriodUsesModifiedPeriodOverride = QuirkOverride[bool]{}
-	s.Quirks.PortaToNoteUsesModifiedPeriodOverride = QuirkOverride[bool]{}
-	s.Quirks.DoNotProcessEffectsOnMutedChannelsOverride = QuirkOverride[bool]{}
+	s.Platform, s.Player, s.UseHardwareLimits = PlatformDefault, PlayerDefault, false
+	s.Cards = nil
+	s.ConfigureCard = nil
+	s.CardMap, s.cardVoices = nil, 0
+	s.Quirks = QuirksUserSettings{}
 	s.Start.Order.Reset()
 	s.Start.Row.Reset()
 	s.Start.Tempo = 0
@@ -91,16 +111,23 @@ func (s *UserSettings) Reset() {
 	s.PlayUntil.Order.Reset()
 	s.PlayUntil.Row.Reset()
 	s.LongChannelOutput = true
+	s.SkipRowText = false
 	s.IgnoreUnknownEffect = false
 	s.EnableNewNoteActions = true
+	s.ITAllSubsongs = false
 	s.CubicInterpolation = false
-	s.Resampler = nil
+	s.Resampler, s.beforeGUS = nil, nil
 	s.Paula = sampling.PaulaOff
-	s.MixProfile, s.SoftPanning = panning.Default, false
+	s.MixProfile, s.originalMix, s.SoftPanning = panning.Default, false, false
 	s.RawMODPeriods = false
 	s.SoundBlasterFilter = false
+	s.SoundBlasterFilterOverride.Reset()
+	s.appliedPlatform, s.appliedPlayer = PlatformDefault, PlayerDefault
+	s.SBProStereo = false
 	s.SongReverb, s.SongReverbDepth = false, 0
+	s.SongReverbOverride.Reset()
 	s.OpenMPTOPL3 = false
+	s.DualOPL2 = false
 	s.OPL2Rhythm = false
 	s.VoiceBudget = VoiceBudget{}
 	s.MissingPlugin = nil

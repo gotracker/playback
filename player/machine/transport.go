@@ -44,14 +44,23 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) publ
 		observer.SetTransport(position)
 	}
 
+	m.echoes.publish(position)
+	if m.rack != nil {
+		for number := 1; number < len(m.rack.cards); number++ {
+			m.rack.cards[number].effects.publish(position)
+		}
+	}
+}
+
+func (rack *echoSlots) publish(position plugin.Transport) {
 	if position.Transition == plugin.Seek || position.Transition == plugin.Stop {
-		m.echoes.masterDelay.reset()
-		for index := range m.echoes.stemDelays {
-			m.echoes.stemDelays[index].reset()
+		rack.masterDelay.reset()
+		for index := range rack.stemDelays {
+			rack.stemDelays[index].reset()
 		}
 	}
 
-	for _, slot := range m.echoes.slots {
+	for _, slot := range rack.slots {
 		if slot == nil || slot.mix.Flags&2 != 0 {
 			continue
 		}
@@ -200,6 +209,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Seek
 
 		clock := &m.echoes.timeline
 		m.NotifyTransport(plugin.Pause)
+		m.buffers.workerRate = 0
 		clock.position.Transition = plugin.Seek
 		clock.fraction = float64(remaining%measure) / float64(beat)
 		clock.bar, clock.residual = ppq-clock.fraction, 0

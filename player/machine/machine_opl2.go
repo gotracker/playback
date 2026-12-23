@@ -9,40 +9,93 @@ import (
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/volume"
+	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/component"
 	"github.com/gotracker/playback/voice/mixer"
 )
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prepareSynths(s *sampler.Sampler) error {
+	if m.rack != nil {
+		if m.opl2Rate != s.SampleRate && m.ms.OPL2Enabled {
+			for number := range m.rack.cards {
+				card := &m.rack.cards[number]
+				if card.audio.FM != settings.FMOff {
+					card.fm = m.cardSynth(s.SampleRate, &card.audio, number)
+				}
+			}
+			m.opl2Rate = s.SampleRate
+		}
+
+		return nil
+	}
+
+	if m.audio.FM != settings.FMOff && m.opl2Rate != s.SampleRate && m.ms.OPL2Enabled {
+		return m.setupOPL2(s)
+	}
+
+	return nil
+}
+
+func newOPL2Chip(rate int) *opl2.Chip {
+	chip := opl2.NewChip(uint32(rate), false)
+	chip.WriteReg(0x01, 0x20)
+	chip.WriteReg(0x04, 0x00)
+	chip.WriteReg(0x08, 0x40)
+	chip.WriteReg(0xBD, 0x00)
+	return chip
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) setupOPL2(s *sampler.Sampler) error {
 	if s == nil {
 		return errors.New("sampler is nil")
 	}
 
-	var active opl2Synth
-	var stereo *component.OPL3Slots
-	var rhythm *component.OPL2Rhythm
-	if m.us.OpenMPTOPL3 && !m.opl2Rhythm {
-		active.opal = newOpalOutput(int(s.SampleRate))
-		stereo = &component.OPL3Slots{Chip: active.opal.chip}
-	} else {
-		active.chip = opl2.NewChip(uint32(s.SampleRate), false)
-		active.chip.WriteReg(0x01, 0x20)
-		active.chip.WriteReg(0x04, 0x00)
-		active.chip.WriteReg(0x08, 0x40)
-		if m.opl2Rhythm {
-			active.chip.WriteReg(0xBD, 0x20)
-			rhythm = &component.OPL2Rhythm{Chip: active.chip}
-		} else {
-			active.chip.WriteReg(0xBD, 0x00)
+	previous := m.opl2
+	active := m.cardSynth(s.SampleRate, &m.audio, 0)
+	m.opl2, m.opl2Rate = active.chip, s.SampleRate
+	for idx, synth := range m.hardwareSynths {
+		if fm, ok := synth.(opl2Synth); ok && fm.chip == previous {
+			m.hardwareSynths[idx] = active
+			return nil
 		}
 	}
 
-	previous := m.opl2
-	m.opl2, m.opl2Rate = active.chip, s.SampleRate
+	m.hardwareSynths = append(m.hardwareSynths, active)
+	return nil
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) cardSynth(rate int, audio *settings.Playback, card int) opl2Synth {
+	var active opl2Synth
+	var stereo *component.OPL3Slots
+	var dual *component.DualOPL2
+	var rhythm *component.OPL2Rhythm
+	if audio.FM == settings.FMOPL3 {
+		active.opal = newOpalOutput(rate)
+		stereo = audio.NewOPL3Slots(active.opal.chip)
+	} else {
+		active.chip = newOPL2Chip(rate)
+		switch audio.FM {
+		case settings.FMRhythm:
+			active.chip.WriteReg(0xBD, 0x20)
+			rhythm = &component.OPL2Rhythm{Chip: active.chip}
+		case settings.FMDualOPL2:
+			active.right = newOPL2Chip(rate)
+			dual = &component.DualOPL2{Left: active.chip, Right: active.right}
+		}
+	}
+
 	slots := new(component.OPL2Slots)
 	bind := func(current voice.Voice) {
+		if dual != nil {
+			if voice, ok := current.(interface{ BindDualOPL2(*component.DualOPL2) }); ok {
+				voice.BindDualOPL2(dual)
+			}
+
+			return
+		}
+
 		if rhythm != nil {
 			if voice, ok := current.(interface{ BindOPL2Rhythm(*component.OPL2Rhythm) }); ok {
 				voice.BindOPL2Rhythm(rhythm)
@@ -68,65 +121,27 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) setu
 		}
 	}
 
-	for i := range m.actualOutputs {
-		bind(m.actualOutputs[i].GetVoice())
-	}
-
-	for i := range m.virtualOutputs {
-		bind(m.virtualOutputs[i].GetVoice())
+	for slot := range m.VoiceSlots() {
+		if m.rack == nil || m.rack.assignment[slot] == card {
+			bind(m.voiceChannel(slot).GetVoice())
+		}
 	}
 
 	active.gain = 1
-	if song, ok := m.songData.(interface{ OPL2Gain() volume.Volume }); ok {
-		active.gain = song.OPL2Gain()
+	if active.opal != nil && audio.Gains.FMPreamp > 0 {
+		active.opal.setPreamp(audio.Gains.FMPreamp)
+	} else {
+		active.gain = audio.Gains.SynthGain(m.songData)
 	}
 
-	for idx, synth := range m.hardwareSynths {
-		if fm, ok := synth.(opl2Synth); ok && fm.chip == previous {
-			m.hardwareSynths[idx] = active
-			return nil
-		}
-	}
-
-	m.hardwareSynths = append(m.hardwareSynths, active)
-
-	return nil
+	return active
 }
 
 type opl2Synth struct {
-	chip *opl2.Chip
-	opal *opalOutput
-	gain volume.Volume
-}
-
-type opalOutput struct {
-	chip              *opl2.Opal
-	rate, phase       int64
-	previous, current [2]int16
-}
-
-func newOpalOutput(rate int) *opalOutput {
-	return &opalOutput{chip: opl2.NewOpal(49716), rate: int64(rate)}
-}
-
-func (stream *opalOutput) render(buffer mixing.MixBuffer) {
-	for frame := range buffer {
-		for stream.phase >= stream.rate {
-			stream.previous = stream.current
-			stream.current[0], stream.current[1] = stream.chip.Output()
-			stream.phase -= stream.rate
-		}
-
-		fraction := (stream.phase*65536 + stream.rate/2) / stream.rate
-		buffer[frame] = volume.Matrix{Channels: 2}
-		for side, previous := range stream.previous {
-			delta := int64(stream.current[side]) - int64(previous)
-			sample := int64(previous) + delta*fraction/65536
-			buffer[frame].StaticMatrix[side] = volume.Volume(sample) * (6169.0 / (1 << 27))
-		}
-
-		stream.phase += 49716
-	}
+	chip  *opl2.Chip
+	right *opl2.Chip
+	opal  *opalOutput
+	gain  volume.Volume
 }
 
 func (o opl2Synth) RenderTick(centerAheadPan panning.PanMixer, details mixer.Details) (mixing.Data, mixerVolumeAdjuster, error) {
@@ -155,12 +170,25 @@ func (o opl2Synth) RenderTick(centerAheadPan panning.PanMixer, details mixer.Det
 		chip.GenerateBlock2(uint(details.Samples), opl2data)
 	}
 
-	for i, s := range opl2data {
-		sv := volume.Volume(s) / 32768.0
-		data.Data[i].Assign(1, []volume.Volume{sv})
+	data.PanMatrix = centerAheadPan
+	if o.right != nil {
+		for frame, sample := range opl2data {
+			data.Data[frame] = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{volume.Volume(sample) / 32768}}
+		}
+
+		clear(opl2data)
+		o.right.GenerateBlock2(uint(details.Samples), opl2data)
+		for frame, sample := range opl2data {
+			data.Data[frame].StaticMatrix[1] = volume.Volume(sample) / 32768
+		}
+
+		data.PanMatrix = volume.Matrix{Channels: 2, StaticMatrix: volume.StaticMatrix{1, 1}}
+	} else {
+		for frame, sample := range opl2data {
+			data.Data[frame].Assign(1, []volume.Volume{volume.Volume(sample) / 32768})
+		}
 	}
 
-	data.PanMatrix = centerAheadPan
 	data.Volume = 1
 	if o.gain != 0 {
 		data.Volume = o.gain
