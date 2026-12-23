@@ -212,8 +212,11 @@ func TestMODUnusedOrders(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw := module(test.order, test.patterns, pcm)
+			embedded := append([]byte("prefix"), raw...)
+			embedded = append(embedded, make([]byte, patternSize)...)
 			for _, hint := range []string{"", "mod"} {
-				data, loader, err := LoadFromReader(hint, bytes.NewReader(raw))
+				reader := io.NewSectionReader(bytes.NewReader(embedded), int64(len("prefix")), int64(len(raw)))
+				data, loader, err := LoadFromReader(hint, reader)
 				if err != nil || loader != mod.MOD {
 					t.Errorf("hint %q: got loader %T, error %v",
 						hint,
