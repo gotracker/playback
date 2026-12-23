@@ -130,6 +130,16 @@ func (reader failedRewind) Seek(offset int64, whence int) (int64, error) {
 	return reader.Reader.Seek(offset, whence)
 }
 
+type positionOnlyReader struct{ io.ReadSeeker }
+
+func (reader positionOnlyReader) Seek(offset int64, whence int) (int64, error) {
+	if offset != 0 || whence != io.SeekCurrent {
+		return 0, io.ErrClosedPipe
+	}
+
+	return reader.ReadSeeker.Seek(offset, whence)
+}
+
 func TestFormatProbeMOD(t *testing.T) {
 	path := filepath.Join("..", "test", "ode_to_protracker.mod")
 	file, loader, err := Load(path)
@@ -255,6 +265,18 @@ func TestMODUnusedOrders(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("positionOnly", func(t *testing.T) {
+		raw := module(127, 2, pcm)
+		source, err := modconv.ReadSource(positionOnlyReader{bytes.NewReader(raw)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(source.Patterns) != 2 || !bytes.Equal(source.Samples[0], pcm) {
+			t.Fatal("expected both patterns and the complete sample after a failed end seek")
+		}
+	})
 
 	t.Run("failedPayloadRewind", func(t *testing.T) {
 		raw := module(0, 1, pcm)

@@ -79,19 +79,28 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 		payloadSize = int64(input.Len())
 
 	case io.Seeker:
-		if start, err := input.Seek(0, io.SeekCurrent); err == nil {
-			end, seekErr := input.Seek(0, io.SeekEnd)
-			if _, err := input.Seek(start, io.SeekStart); err != nil {
-				return nil, err
+		start, err := input.Seek(0, io.SeekCurrent)
+		if err != nil {
+			break
+		}
+
+		end, seekErr := input.Seek(0, io.SeekEnd)
+		if seekErr != nil {
+			if current, err := input.Seek(0, io.SeekCurrent); err == nil && current == start {
+				break
+			}
+		}
+
+		if _, err := input.Seek(start, io.SeekStart); err != nil {
+			return nil, err
+		}
+
+		if seekErr == nil {
+			if end < start {
+				return nil, io.ErrUnexpectedEOF
 			}
 
-			if seekErr == nil {
-				if end < start {
-					return nil, io.ErrUnexpectedEOF
-				}
-
-				payloadSize = end - start
-			}
+			payloadSize = end - start
 		}
 	}
 
