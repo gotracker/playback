@@ -37,7 +37,16 @@ func detectPlayback(file *modfile.File) modPlayback {
 	amiga := signature[0] < '1' || signature[0] > '9'
 	led, transitions := false, 0
 	var maxPan byte
-	for _, pattern := range file.Patterns {
+	var active [maxPatternBlocks]bool
+	for _, order := range file.Head.Order[:file.Head.SongLen] {
+		active[order] = true
+	}
+
+	for idx, pattern := range file.Patterns {
+		if idx >= len(active) || !active[idx] {
+			continue
+		}
+
 		for _, row := range pattern {
 			for _, cell := range row {
 				if value := cell.Period(); (proTracker || amiga) && value != 0 && value != 0xfff {

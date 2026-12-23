@@ -1,12 +1,15 @@
 package modconv
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
 
 	modfile "github.com/gotracker/goaudiofile/music/tracked/mod"
 )
+
+const maxPatternBlocks = 1 << 8
 
 func Channels(sig string) int {
 	if len(sig) != 4 {
@@ -56,11 +59,71 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 		}
 	}
 
-	count := 0
-	for _, order := range file.Head.Order {
-		count = max(count, int(order)+1)
+	required := 1
+	for _, order := range file.Head.Order[:file.Head.SongLen] {
+		required = max(required, int(order)+1)
 	}
 
+	blocksPerPattern := channels / width
+	maxPatterns := maxPatternBlocks / blocksPerPattern
+	patternSize := len(modfile.Pattern{}) * channels * len(modfile.Channel{})
+	var sampleSize int
+	for _, header := range file.Head.Instrument {
+		sampleSize += header.Len.Value()
+	}
+
+	maxPayload := int64(maxPatterns*patternSize + sampleSize)
+	payloadSize := int64(-1)
+	switch input := reader.(type) {
+	case *bytes.Buffer:
+		payloadSize = int64(input.Len())
+
+	case io.Seeker:
+		start, err := input.Seek(0, io.SeekCurrent)
+		if err != nil {
+			break
+		}
+
+		end, seekErr := input.Seek(0, io.SeekEnd)
+		if seekErr != nil {
+			if current, err := input.Seek(0, io.SeekCurrent); err == nil && current == start {
+				break
+			}
+		}
+
+		if _, err := input.Seek(start, io.SeekStart); err != nil {
+			return nil, err
+		}
+
+		if seekErr == nil {
+			if end < start {
+				return nil, io.ErrUnexpectedEOF
+			}
+
+			payloadSize = end - start
+		}
+	}
+
+	if payloadSize < 0 {
+		payload, err := io.ReadAll(io.LimitReader(reader, maxPayload+1))
+		if err != nil {
+			return nil, err
+		}
+
+		payloadSize = int64(len(payload))
+		reader = bytes.NewReader(payload)
+	}
+
+	if payloadSize > maxPayload {
+		return nil, errors.New("MOD pattern data exceeds format limit")
+	}
+
+	patternBytes := int(payloadSize) - sampleSize
+	if patternBytes < required*patternSize || patternBytes%patternSize != 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+
+	count := patternBytes / patternSize
 	file.Patterns = make([]modfile.Pattern, count)
 	for idx := range file.Patterns {
 		pattern := modfile.NewPattern(channels)
