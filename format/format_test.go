@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gotracker/playback/format/mod"
+	"github.com/gotracker/playback/format/s3m/load/modconv"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/song"
 )
@@ -156,6 +157,93 @@ func TestFormatProbeMOD(t *testing.T) {
 	if _, _, err := LoadFromReader("", failedRewind{bytes.NewReader(raw)}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("rewind error: %v",
 			err)
+	}
+}
+
+func TestMODUnusedOrders(t *testing.T) {
+	const (
+		sampleWords  = 43
+		sampleVolume = 45
+		loopWords    = 49
+		songLength   = 950
+		secondOrder  = 953
+		signature    = 1080
+		headerSize   = 1084
+		patternSize  = 1024
+	)
+
+	pcm := []byte{0x20, 0x60, 0xc0, 0x80}
+	module := func(order byte, patterns int) []byte {
+		raw := make([]byte, headerSize+patterns*patternSize)
+		raw[sampleWords], raw[sampleVolume], raw[loopWords] = byte(len(pcm)/2), 64, 1
+		raw[songLength], raw[secondOrder] = 1, order
+		copy(raw[signature:], "M.K.")
+		copy(raw[headerSize:], []byte{0x01, 0xac, 0x10, 0x00})
+		return append(raw, pcm...)
+	}
+
+	for _, test := range []struct {
+		name     string
+		order    byte
+		patterns int
+	}{
+		{"control", 0, 1},
+		{"unused", 1, 1},
+		{"padding", 127, 1},
+		{"stored", 1, 2},
+		{"storedWithPadding", 127, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw := module(test.order, test.patterns)
+			for _, hint := range []string{"", "mod"} {
+				data, loader, err := LoadFromReader(hint, bytes.NewReader(raw))
+				if err != nil || loader != mod.MOD {
+					t.Errorf("hint %q: got loader %T, error %v",
+						hint,
+						loader,
+						err)
+				} else if orders := data.GetOrderList(); len(orders) != 1 || orders[0] != 0 {
+					t.Errorf("hint %q: got orders %v, want [0]",
+						hint,
+						orders)
+				}
+			}
+
+			source, err := modconv.ReadSource(bytes.NewBuffer(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(source.Patterns) != test.patterns || !bytes.Equal(source.Samples[0], pcm) {
+				t.Fatalf("got %d patterns and PCM %x, want %d and %x",
+					len(source.Patterns),
+					source.Samples[0],
+					test.patterns,
+					pcm)
+			}
+		})
+	}
+
+	active := module(1, 1)
+	active[songLength] = 2
+	padded := module(127, 2)
+	for _, test := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"missingActivePattern", active},
+		{"shortPattern", padded[:headerSize+patternSize-1]},
+		{"shortSample", padded[:len(padded)-1]},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, hint := range []string{"", "mod"} {
+				if _, _, err := LoadFromReader(hint, bytes.NewReader(test.raw)); !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("hint %q: got %v, want unexpected EOF",
+						hint,
+						err)
+				}
+			}
+		})
 	}
 }
 

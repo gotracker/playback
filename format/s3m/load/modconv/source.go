@@ -1,6 +1,7 @@
 package modconv
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -56,9 +57,33 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 		}
 	}
 
-	count := 0
-	for _, order := range file.Head.Order {
+	required, count := 1, 1
+	for idx, order := range file.Head.Order {
 		count = max(count, int(order)+1)
+		if idx < int(file.Head.SongLen) {
+			required = count
+		}
+	}
+
+	if count > required {
+		patternSize := len(modfile.Pattern{}) * channels * len(modfile.Channel{})
+		var sampleSize int
+		for _, header := range file.Head.Instrument {
+			sampleSize += header.Len.Value()
+		}
+
+		payload, err := io.ReadAll(io.LimitReader(reader, int64(count*patternSize+sampleSize)))
+		if err != nil {
+			return nil, err
+		}
+
+		patternBytes := len(payload) - sampleSize
+		if patternBytes < required*patternSize || patternBytes%patternSize != 0 {
+			return nil, io.ErrUnexpectedEOF
+		}
+
+		count = patternBytes / patternSize
+		reader = bytes.NewReader(payload)
 	}
 
 	file.Patterns = make([]modfile.Pattern, count)
