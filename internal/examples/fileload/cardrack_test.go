@@ -6,6 +6,7 @@ import (
 
 	s3mfile "github.com/gotracker/goaudiofile/music/tracked/s3m"
 	xmLayout "github.com/gotracker/playback/format/xm/layout"
+	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
@@ -122,6 +123,31 @@ func TestRackEchoTails(t *testing.T) {
 			t.Fatalf("missing isolated front or rear echo at %d: %v",
 				index,
 				block)
+		}
+	}
+}
+
+func TestRackOriginalMix(t *testing.T) {
+	for _, profile := range []panning.MixProfile{panning.Original, panning.Compatible} {
+		for _, soft := range []bool{false, true} {
+			user := settings.UserSettings{
+				Cards:       []settings.Platform{settings.PlatformGUS, settings.PlatformSB16},
+				MixProfile:  profile,
+				SoftPanning: soft,
+			}
+
+			data, primary := user.PreparePlayback(xmSequence([]sequenceCell{{inst: 1}}))
+			for card := range user.Cards {
+				got := user.CardPlayback(data, card, 1)
+				if got.OriginalMix != primary.OriginalMix || got.OriginalMix != (profile == panning.Original) {
+					t.Errorf("profile %v, soft %t, card %d: OriginalMix = %t, primary = %t",
+						profile,
+						soft,
+						card,
+						got.OriginalMix,
+						primary.OriginalMix)
+				}
+			}
 		}
 	}
 }

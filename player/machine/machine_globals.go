@@ -6,6 +6,7 @@ import (
 
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing/volume"
+	"github.com/gotracker/playback/player/machine/settings"
 )
 
 type globals[TGlobalVolume Volume] struct {
@@ -149,14 +150,35 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetR
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetFilterOnAllChannelsByFilterName(name string, enabled bool, params any) error {
-	if m.audio.SetFilter(nil, name, enabled, params) {
+	var handled [settings.MaxCards]bool
+	if m.rack != nil {
+		allHandled := true
+		for card := range m.rack.cards {
+			handled[card] = m.rack.cards[card].audio.SetFilter(nil, name, enabled, params)
+			allHandled = allHandled && handled[card]
+		}
+
+		if allHandled {
+			return nil
+		}
+	} else if m.audio.SetFilter(nil, name, enabled, params) {
 		return nil
 	}
 
 	cr := m.songData.GetSystem().GetCommonRate()
 	return m.forEachEnabledChannel(func(ch index.Channel) (bool, error) {
+		audio := &m.audio
+		if m.rack != nil {
+			card := m.rack.assignment[ch]
+			if handled[card] {
+				return true, nil
+			}
+
+			audio = &m.rack.cards[card].audio
+		}
+
 		output := &m.actualOutputs[ch]
-		if m.audio.SetFilter(output.OutputFilter, name, enabled, params) {
+		if audio.SetFilter(output.OutputFilter, name, enabled, params) {
 			return true, nil
 		}
 

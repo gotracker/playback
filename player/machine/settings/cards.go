@@ -64,6 +64,6 @@ func (user UserSettings) CardPlayback(data song.Data, card, voices int) Playback
 	user.cardVoices = max(1, voices)
 	_, mode := user.prepareFM(data)
 	playback := user.Player.App().NewPlayback(data, &user)
-	playback.FM = mode
+	playback.OriginalMix, playback.FM = user.originalMix, mode
 	return playback
 }

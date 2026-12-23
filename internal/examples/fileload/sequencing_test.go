@@ -5267,13 +5267,27 @@ func TestMODLEDFilter(t *testing.T) {
 			return data
 		}
 
-		got, dry := renderSequence(t, build(true), 24), renderSequence(t, build(false), 24)
-		for tick := range got {
-			if changed := !slices.Equal(got[tick], dry[tick]); changed != (tick >= 12 && tick < 18) {
-				t.Fatalf("channel %d tick %d: filtered=%v",
-					active,
-					tick,
-					changed)
+		for _, cards := range [][]settings.Platform{
+			nil,
+			{settings.PlatformA500, settings.PlatformA1200},
+			{settings.PlatformA500, settings.PlatformDefault},
+			{settings.PlatformDefault, settings.PlatformA500},
+		} {
+			var user settings.UserSettings
+			user.Reset()
+			user.EnableNewNoteActions = false
+			user.Cards = cards
+			got := renderSequenceWithSettings(t, build(true), 24, user)
+			dry := renderSequenceWithSettings(t, build(false), 24, user)
+			for tick := range got {
+				if changed := !slices.Equal(got[tick], dry[tick]); changed != (tick >= 12 && tick < 18) {
+					t.Errorf("cards %q channel %d tick %d: filtered=%v",
+						cards,
+						active,
+						tick,
+						changed)
+					break
+				}
 			}
 		}
 	}

@@ -25,13 +25,13 @@ func (user *UserSettings) PreparePlayback(data song.Data) (song.Data, Playback) 
 		user.MixProfile = provider.GetMixProfile()
 	}
 
-	original := user.MixProfile == panning.Original
+	user.originalMix = user.MixProfile == panning.Original
 	user.MixProfile = user.MixProfile.Resolve(user.SoftPanning)
 	if reverb, set := user.SongReverbOverride.Get(); set {
 		user.SongReverb = reverb
 	}
 
 	playback := user.Player.App().NewPlayback(data, user)
-	playback.OriginalMix, playback.FM = original, mode
+	playback.OriginalMix, playback.FM = user.originalMix, mode
 	return data, playback
 }
