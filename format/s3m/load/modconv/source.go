@@ -9,6 +9,8 @@ import (
 	modfile "github.com/gotracker/goaudiofile/music/tracked/mod"
 )
 
+const maxPatternBlocks = 1 << 8
+
 func Channels(sig string) int {
 	if len(sig) != 4 {
 		return 0
@@ -66,8 +68,8 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 	}
 
 	if count > required {
-		const maxPatterns = 1 << 8
-
+		blocksPerPattern := channels / width
+		maxPatterns := maxPatternBlocks / blocksPerPattern
 		patternSize := len(modfile.Pattern{}) * channels * len(modfile.Channel{})
 		var sampleSize int
 		for _, header := range file.Head.Instrument {

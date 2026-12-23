@@ -254,6 +254,52 @@ func TestMODUnusedOrders(t *testing.T) {
 		}
 	})
 
+	for _, marker := range []string{"FLT8", "EXO8"} {
+		t.Run(marker, func(t *testing.T) {
+			const maxBlocks = 256
+			const blocksPerPattern = 2
+			raw := module(blocksPerPattern, maxBlocks, pcm)
+			copy(raw[signature:], marker)
+			source, err := modconv.ReadSource(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(source.Patterns) != maxBlocks/blocksPerPattern || !bytes.Equal(source.Samples[0], pcm) {
+				t.Fatal("incorrect split-pattern count or sample boundary")
+			}
+
+			raw = module(blocksPerPattern, maxBlocks+blocksPerPattern, pcm)
+			copy(raw[signature:], marker)
+			if _, err := modconv.ReadSource(bytes.NewReader(raw)); err == nil {
+				t.Fatal("accepted 129 split patterns")
+			}
+		})
+	}
+
+	t.Run("playbackMode", func(t *testing.T) {
+		const lastPattern = 2
+		raw := module(1, lastPattern+1, pcm)
+		copy(raw[headerSize+lastPattern*patternSize:], []byte{0x00, 0x38, 0x10, 0x00})
+		for _, active := range []bool{false, true} {
+			if active {
+				raw[songLength], raw[secondOrder] = 2, lastPattern
+			}
+
+			_, _, options, err := modconv.ReadWithOptions(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if options.Amiga != !active || options.ProTracker != !active {
+				t.Errorf("out-of-range note active=%t: Amiga=%t ProTracker=%t",
+					active,
+					options.Amiga,
+					options.ProTracker)
+			}
+		}
+	})
+
 	active := module(1, 1, pcm)
 	active[songLength] = 2
 	padded := module(127, 2, pcm)
