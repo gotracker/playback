@@ -220,13 +220,20 @@ func TestStatefulSeekSpeakerFM(t *testing.T) {
 			t.Fatal("silent FM control", cards)
 		}
 
-		if err := player.(machine.SeekControl).SeekTo(0, 3, rate, 3); err != nil {
+		fresh, err := machine.NewMachine(rhythmSong(t, 2), user)
+		if err != nil {
 			t.Fatal(err)
 		}
 
-		block = nil
-		if err := player.Tick(out); err != nil || !slices.Equal(want, block) {
-			t.Error("speaker FM state changed across seek", cards, err)
+		for number, current := range []machine.MachineTicker{player, fresh} {
+			if err := current.(machine.SeekControl).SeekTo(0, 3, rate, 3); err != nil {
+				t.Fatal(err)
+			}
+
+			block = nil
+			if err := current.Tick(out); err != nil || !slices.Equal(want, block) {
+				t.Error("speaker FM state changed across seek", cards, number, err)
+			}
 		}
 	}
 }
