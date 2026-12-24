@@ -233,6 +233,13 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Attack() {
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Release() {
 	if s.keyOn && s.keyed.loopsEnabled && s.settings.SustainLoop.Enabled() && s.settings.Sample != nil {
 		pos := &s.unkeyed.pos
+		if sustain, ok := s.settings.SustainLoop.(*loop.Normal); ok && pos.IsReverse() {
+			if whole, ok := s.settings.WholeLoop.(*loop.Normal); ok && sustain.Begin == whole.Begin && sustain.End == whole.End {
+				s.slimKeyModulator.Release()
+				return
+			}
+		}
+
 		pos.SetPingPong(0, 0, false)
 		length := s.settings.Sample.Length()
 		active := s.settings.SustainLoop

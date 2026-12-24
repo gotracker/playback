@@ -1510,6 +1510,28 @@ func TestReverseLoopHistory(t *testing.T) {
 	}
 }
 
+func TestReverseSustainRelease(t *testing.T) {
+	raw := make([]byte, 80)
+	for frame := range raw {
+		raw[frame] = byte(frame + 1)
+	}
+
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	bounds := loop.Settings{Begin: 20, End: 60}
+	current := makePCMSampler(sample, &loop.Normal{Settings: bounds}, &loop.Normal{Settings: bounds})
+	current.settings.CubicInterpolation = true
+	pos := sampling.Pos{Pos: 60, Frac: 0.5}
+	pos.SetReverse(true)
+	current.SetPos(pos)
+	current.SetPos(current.GetPos())
+	before := current.GetSample(current.GetPos()).Get(0)
+	current.Release()
+	after := current.GetPos()
+	if got := current.GetSample(after).Get(0); got != before || !after.IsReverse() || after.Pos != 20 || after.Frac != 0.5 {
+		t.Fatal("release changed identical reverse loop", before, got, after)
+	}
+}
+
 func TestSamplerReverseLoop(t *testing.T) {
 	raw := make([]byte, 80)
 	for frame := range raw {
