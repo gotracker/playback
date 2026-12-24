@@ -1870,19 +1870,19 @@ func TestITEchoIdentity(t *testing.T) {
 	copy(fx.UserPluginName[:], "Echo\x00")
 	copy(fx.LibraryName[:], "Echo\x00")
 	fx.PluginType = itblock.PluginTypeVST
-	if _, err := decodeFilter(fx, 0); err == nil {
+	if _, err := common.DecodeFilter(fx, 0); err == nil {
 		t.Fatal("VST mistaken for DMO")
 	}
 
 	fx.PluginType = itblock.PluginTypeDMO
 	fx.UniqueID[0]++
-	if _, err := decodeFilter(fx, 0); err == nil {
+	if _, err := common.DecodeFilter(fx, 0); err == nil {
 		t.Fatal("unrelated DMO named Echo was accepted")
 	}
 
 	fx.UniqueID[0]--
 	fx.Data = fx.Data[:23]
-	if _, err := decodeFilter(fx, 0); err == nil {
+	if _, err := common.DecodeFilter(fx, 0); err == nil {
 		t.Fatal("short state accepted")
 	}
 }

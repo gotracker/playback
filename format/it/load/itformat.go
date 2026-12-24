@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 
@@ -26,7 +25,6 @@ import (
 	waves "github.com/gotracker/playback/oscillator"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/feature"
-	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
 	"github.com/gotracker/playback/voice/oscillator"
 )
@@ -182,31 +180,8 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 		case interface{ ChannelPlugins() []uint32 }:
 			songData.ChannelPlugins = t.ChannelPlugins()
 		case *itblock.FX:
-			if slot, ok := pluginSlot(t.Identifier); ok {
-				info, err := decodeFilter(t, version)
-				if err != nil {
-					info.Name = "unavailable"
-				}
-
-				info.Slot = slotRouting(t)
-				info.Saved = &filter.SavedPlugin{
-					PluginID: filter.PluginID{
-						Type:   t.PluginType,
-						Unique: t.UniqueID,
-					},
-					Shell:   binary.LittleEndian.Uint32(t.Reserved10[:4]),
-					Version: version,
-					Name:    t.UserPluginName,
-					Library: t.LibraryName,
-					Program: -1,
-					Data:    bytes.Clone(t.Data),
-				}
-
-				if name := plugin.BuiltinName(info.Saved); name != "" {
-					info.Name = name
-				}
-
-				songData.FilterPlugins[slot] = info
+			if slot, ok := common.PluginSlot(t.Identifier); ok {
+				songData.FilterPlugins[slot] = common.PluginInfo(t, version)
 			}
 		}
 	}
@@ -362,18 +337,6 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	return songData, nil
 }
 
-func pluginSlot(id itblock.BlockIdent) (int, bool) {
-	if reader, ok := any(id).(interface{ PluginSlot() (int, bool) }); ok {
-		return reader.PluginSlot()
-	}
-
-	if id[0] != 'F' || id[1] != 'X' || id[2] < '0' || id[2] > '9' || id[3] < '0' || id[3] > '9' {
-		return 0, false
-	}
-
-	return int(id[2]-'0')*10 + int(id[3]-'0'), true
-}
-
 func savedVersion(f *itfile.File) uint32 {
 	if saved, ok := any(f).(interface{ LastSavedVersion() uint32 }); ok && saved.LastSavedVersion() != 0 {
 		return saved.LastSavedVersion()
@@ -403,39 +366,6 @@ func openMPTVersion(head itfile.ModuleHeader) uint32 {
 	}
 
 	return version
-}
-
-func slotRouting(slot *itblock.FX) filter.SlotMix {
-	return filter.SlotMix{
-		Flags:  slot.RoutingFlags,
-		Mode:   slot.MixMode,
-		Gain:   uint8(slot.GainFactor),
-		Output: slot.OutputRouting,
-	}
-}
-
-func decodeFilter(slot *itblock.FX, version uint32) (filter.Info, error) {
-	if slot.PluginType != itblock.PluginTypeDMO || binary.LittleEndian.Uint32(slot.UniqueID[:]) != 0xef3e932c {
-		return filter.Info{}, fmt.Errorf("unsupported effect %x:%x",
-			slot.PluginType,
-			slot.UniqueID)
-	}
-
-	var echo filter.EchoFilterFactory
-	if len(slot.Data) != binary.Size(echo) || binary.LittleEndian.Uint32(slot.Data) != 0 {
-		return filter.Info{}, errors.New("invalid DMO Echo state")
-	}
-
-	if err := binary.Read(bytes.NewReader(slot.Data), binary.LittleEndian, &echo); err != nil {
-		return filter.Info{}, err
-	}
-
-	if version >= 0x01270000 && version < 0x01300600 {
-		echo.LeftDelay = min(max((echo.LeftDelay*2000-1)/1999, 0), 1)
-		echo.RightDelay = min(max((echo.RightDelay*2000-1)/1999, 0), 1)
-	}
-
-	return filter.Info{Name: "echo", Params: echo.EchoFilterSettings, Slot: slotRouting(slot)}, nil
 }
 
 type noteRemap struct {
@@ -564,52 +494,13 @@ func readSlotMix(file *itfile.File, data []byte, midi bool, plugins map[int]filt
 			continue
 		}
 
-		slot, valid := pluginSlot(fx.Identifier)
+		slot, valid := common.PluginSlot(fx.Identifier)
 		info, found := plugins[slot]
 		if valid && found {
-			info.Slot.DryRatio = slotMixState(payload[132+len(fx.Data):], info.Saved)
+			info.Slot.DryRatio = common.SlotMixState(payload[132+len(fx.Data):], info.Saved)
 			plugins[slot] = info
 		}
 	}
-}
-
-func slotDryRatio(data []byte) float32 {
-	return slotMixState(data, nil)
-}
-
-func slotMixState(data []byte, saved *filter.SavedPlugin) float32 {
-	var dry float32
-	if len(data) < 4 || uint64(binary.LittleEndian.Uint32(data)) > uint64(len(data)-4) {
-		return 0
-	}
-
-	data = data[4 : 4+int(binary.LittleEndian.Uint32(data))]
-	for len(data) >= 8 {
-		switch string(data[:4]) {
-		case "DWRT":
-			value := math.Float32frombits(binary.LittleEndian.Uint32(data[4:]))
-			if value > 0 {
-				dry = min(value, 1)
-			}
-
-			data = data[8:]
-		case "PROG":
-			if saved != nil {
-				saved.Program = int32(binary.LittleEndian.Uint32(data[4:]))
-			}
-
-			data = data[8:]
-		default:
-			size := binary.LittleEndian.Uint32(data[4:])
-			if uint64(size) > uint64(len(data)-8) {
-				return 0
-			}
-
-			data = data[8+int(size):]
-		}
-	}
-
-	return dry
 }
 
 func embeddedMacros(file *itfile.File, start int, data []byte) *channel.MacroTable {

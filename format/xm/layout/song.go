@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/format/common"
 	"github.com/gotracker/playback/format/xm/channel"
 	xmPanning "github.com/gotracker/playback/format/xm/panning"
@@ -20,6 +21,12 @@ type Song[TPeriod period.Period] struct {
 	InstrumentNoteMap map[uint8]SemitoneSamples
 	ChannelSettings   []ChannelSetting
 	SampleMix         *song.SampleMix
+	FilterPlugins     map[int]filter.Info
+	ChannelPlugins    []uint32
+}
+
+func (s *Song[TPeriod]) GetFilterPlugins() (map[int]filter.Info, []uint32) {
+	return s.FilterPlugins, s.ChannelPlugins
 }
 
 func (s *Song[TPeriod]) GetSampleMix() *song.SampleMix {

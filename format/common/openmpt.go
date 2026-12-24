@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"io"
 
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/song"
 	optional "github.com/heucuva/optional"
@@ -12,6 +13,8 @@ import (
 type OpenMPTProperties struct {
 	Timing               song.Timing
 	DefaultBPM           int
+	FilterPlugins        map[int]filter.Info
+	ChannelPlugins       []uint32
 	PluginSlots          []uint32
 	InstrumentResamplers []*sampling.Resampler
 	SongResampler        *sampling.Resampler
