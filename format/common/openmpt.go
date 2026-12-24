@@ -5,10 +5,13 @@ import (
 	"io"
 
 	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/song"
 	optional "github.com/heucuva/optional"
 )
 
 type OpenMPTProperties struct {
+	Timing               song.Timing
+	DefaultBPM           int
 	PluginSlots          []uint32
 	InstrumentResamplers []*sampling.Resampler
 	SongResampler        *sampling.Resampler
@@ -57,7 +60,12 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 	}
 
 	width := int(binary.LittleEndian.Uint16(size[:]))
-	wanted := song && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C") ||
+	if song && tag == "SWNG" {
+		return props.readSwing(reader, width)
+	}
+
+	wanted := song && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" ||
+		tag == "..MT" || tag == ".BPR" || tag == "..TD" || tag == "DTFR") ||
 		!song && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
 	if !wanted || (width != 1 && width != 2 && width != 4) {
 		_, err := io.CopyN(io.Discard, reader, int64(width)*int64(count))
@@ -78,6 +86,27 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		copy(raw[:], data[index*width:(index+1)*width])
 		value := binary.LittleEndian.Uint32(raw[:])
 		switch tag {
+		case "..MT":
+			if value <= 2 {
+				props.Timing.Mode = int(value)
+			}
+
+		case ".BPR":
+			if value > 0 && value <= 4096 {
+				props.Timing.RowsPerBeat = int(value)
+			}
+
+		case "..TD":
+			if value >= 32 && value <= 1000 {
+				props.DefaultBPM = int(value)
+			}
+
+		case "DTFR":
+			const precision = 10000
+			if value < precision {
+				props.Timing.Fraction = float64(value) / precision
+			}
+
 		case ".MMP":
 			props.MixLevels.Set(value)
 		case ".APS":
@@ -104,5 +133,39 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		}
 	}
 
+	return true
+}
+
+func (props *OpenMPTProperties) readSwing(reader io.Reader, width int) bool {
+	const maxEntries = 4096
+	if width < 2 || width > 2+4*maxEntries {
+		_, err := io.CopyN(io.Discard, reader, int64(width))
+		return err == nil
+	}
+
+	data := make([]byte, width)
+	if _, err := io.ReadFull(reader, data); err != nil {
+		return false
+	}
+
+	count := int(binary.LittleEndian.Uint16(data))
+	if count == 0 || width != 2+4*count {
+		return true
+	}
+
+	const unity = 1 << 24
+	swing := make([]float64, count)
+	var sum float64
+	for index := range swing {
+		factor := binary.LittleEndian.Uint32(data[2+4*index:])
+		swing[index] = float64(min(max(factor, unity/4), unity*4))
+		sum += swing[index]
+	}
+
+	for index := range swing {
+		swing[index] *= float64(count) / sum
+	}
+
+	props.Timing.Swing = swing
 	return true
 }

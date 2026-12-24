@@ -7,11 +7,14 @@ import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/song"
 )
 
 type globals[TGlobalVolume Volume] struct {
-	bpm   int
-	tempo int
+	bpm      int
+	tempo    int
+	timing   song.Timing
+	residual float64
 
 	gv    TGlobalVolume // global volume
 	mv    volume.Volume // mixing volume
@@ -49,6 +52,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetB
 
 	traceValueChangeWithComment(m, "bpm", m.bpm, bpm, "SetBPM")
 	m.bpm = bpm
+	m.timing.Fraction = 0
 
 	return nil
 }

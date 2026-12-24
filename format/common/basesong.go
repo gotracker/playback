@@ -24,6 +24,7 @@ type BaseSong[TPeriod types.Period, TGlobalVolume, TMixingVolume, TVolume types.
 	Name         string
 	InitialBPM   int
 	InitialTempo int
+	Timing       song.Timing
 	GlobalVolume TGlobalVolume
 	MixingVolume TMixingVolume
 	MixProfile   panning.MixProfile
@@ -34,6 +35,10 @@ type BaseSong[TPeriod types.Period, TGlobalVolume, TMixingVolume, TVolume types.
 	Instruments []*instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
 	Patterns    []song.Pattern
 	OrderList   []index.Pattern
+}
+
+func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetTiming() song.Timing {
+	return s.Timing
 }
 
 func (s BaseSong[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetResampler() *sampling.Resampler {
