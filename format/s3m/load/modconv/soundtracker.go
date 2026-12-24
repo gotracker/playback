@@ -113,9 +113,11 @@ func ReadSoundtracker(reader io.Reader) (*modfile.File, int, error) {
 				if later {
 					switch command {
 					case 0x0c:
-						param &= 0x7f
+						param = min(param&0x7f, 64)
 					case 0x0d:
 						param = 0
+					case 0x0e:
+						param &= 1
 					case 0x0f:
 						param &= 0x0f
 					}
