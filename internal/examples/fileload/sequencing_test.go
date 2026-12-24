@@ -3825,6 +3825,36 @@ func TestExtendedTempo(t *testing.T) {
 	}
 }
 
+func TestXMPluginOnlyInstrument(t *testing.T) {
+	var module bytes.Buffer
+	header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: 1, NumPatterns: 1, NumInstruments: 2, DefaultSpeed: 1, DefaultTempo: 125, Reserved1A: 26, Flags: 1}
+	copy(header.IDText[:], "Extended Module: ")
+	pattern := xmfile.PatternHeader{PatternHeaderLength: 9, NumRows: 1, PackedPatternDataSize: 3}
+	var empty [29]byte
+	empty[0] = byte(len(empty))
+	for _, part := range []any{header, pattern, []byte{0x83, 49, 1}, empty, empty} {
+		if err := binary.Write(&module, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	module.WriteString("XTPM.PiM\x01\x00\x05\x00STPM")
+	data, err := xmLoad.XM(&module, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := data.(*xmLayout.Song[period.Linear])
+	first := loaded.Instruments[0]
+	if first == nil || first.Static.PluginSlot != 5 || first.InstrumentNumber() != 1 || loaded.Instruments[1] != nil {
+		t.Fatal("expected only instrument 1 to own slot 5")
+	}
+
+	if _, ok := first.Inst.(instrument.Plugin); !ok || fmEnergy(renderSequence(t, data, 1)[0]) != 0 {
+		t.Fatal("missing plugin-only slot must not start a PCM voice")
+	}
+}
+
 func TestXMPluginSlots(t *testing.T) {
 	var module, slots bytes.Buffer
 	write := func(out *bytes.Buffer, parts ...any) {

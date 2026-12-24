@@ -325,6 +325,18 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 			return nil, err
 		}
 
+		if len(samples) == 0 && instNum < len(props.PluginSlots) && props.PluginSlots[instNum] != 0 {
+			samples = append(samples, &instrument.Instrument[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
+				Inst:       instrument.Plugin{},
+				SampleRate: xmSystem.DefaultC4SampleRate,
+				Static: instrument.StaticValues[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
+					PC:     ms.PeriodConverter,
+					Name:   ih.GetName(),
+					Volume: xmVolume.DefaultXmVolume,
+				},
+			})
+		}
+
 		var keyboard xmLayout.SemitoneSamples
 		for key := range keyboard {
 			keyboard[key] = instNum
