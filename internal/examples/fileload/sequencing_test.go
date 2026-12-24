@@ -5231,6 +5231,28 @@ func TestContinuationBoundaries(t *testing.T) {
 	}
 }
 
+func TestStandaloneITFinetune(t *testing.T) {
+	render := func(command, high, next byte) [][]mixing.StereoFrame {
+		return renderSequence(t, trackerSequence("it", []sequenceCell{{inst: 1, command: command, param: high}, {command: next}, {}}), 12)
+	}
+
+	firstStep := render(0x1e, 0x81, 0)
+	immediate := render(0x1e, 0x86, 0)
+	smooth := render(0x1f, 0x86, 0)
+	if !slices.Equal(smooth[0], firstStep[0]) || slices.Equal(immediate[0], firstStep[0]) {
+		t.Fatal("smooth finetune should apply one sixth of the target on tick zero")
+	}
+
+	for command, standalone := range map[byte][][]mixing.StereoFrame{0x1e: immediate, 0x1f: smooth} {
+		extended := render(command, 0x86, 0x1b)
+		for tick := range standalone {
+			if !slices.Equal(standalone[tick], extended[tick]) {
+				t.Fatal("missing low byte must be zero", command, tick)
+			}
+		}
+	}
+}
+
 func TestExtendedFinetune(t *testing.T) {
 	render := func(command, low byte, instrumentMode bool, depth uint8) [][]mixing.StereoFrame {
 		data := trackerSequence("it", []sequenceCell{{inst: 1, command: command, param: 0x80}, {command: 0x1b, param: low}, {}}).(*itLayout.Song[period.Linear])
