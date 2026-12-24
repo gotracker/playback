@@ -1057,6 +1057,30 @@ func TestMPTMUnusedTuning(t *testing.T) {
 	}
 }
 
+func TestMPTMBaseSpeed(t *testing.T) {
+	const speedOffset = 50
+	base := mptInstrumentSong(t, 60, 8000)
+	base[speedOffset] = 0
+	legacy := slices.Clone(base)
+	copy(legacy, "tpm.")
+	binary.LittleEndian.PutUint16(legacy[40:], 0x889)
+	plain := mptModule(base, mptBlock("mptm"))
+	binary.LittleEndian.PutUint16(plain[40:], 0x88e)
+	orders := mptModule(base, mptBlock("mptm", mptField{"2", []byte{1, 0, 0, 0}}))
+	for name, module := range map[string][]byte{"legacy": legacy, "base": plain, "orders": orders} {
+		if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "speed") {
+			t.Error("invalid inherited speed", name, err)
+		}
+	}
+
+	sequence := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{0, 0}}, mptField{"s", []byte{2, 0, 0, 0}})
+	set := mptBlock("mptSeqC", mptField{"n", []byte{1}}, mptField{"\x00", sequence})
+	module := mptModule(base, mptBlock("mptm", mptField{"mptSeqC", set}))
+	if data, _, err := format.LoadFromReader("", bytes.NewReader(module)); err != nil || data.GetInitialTempo() != 2 {
+		t.Error("overridden speed", err)
+	}
+}
+
 func TestMPTMBaseOrders(t *testing.T) {
 	base := mptInstrumentSong(t, 60, 8000)
 	base[192] = 1
@@ -1453,6 +1477,39 @@ func TestMPTMLegacy(t *testing.T) {
 			if err != nil || loader != it.MPTM || !slices.Equal(data.GetOrderList(), []index.Pattern{0}) || fmEnergy(renderSequence(t, data, 1)[0]) == 0 {
 				t.Error(hint, len(module), err)
 			}
+		}
+	}
+}
+
+func TestMPTMSampleEncoding(t *testing.T) {
+	const frames = 32
+	base := mptInstrumentSong(t, 60, 8000)
+	sample := binary.LittleEndian.Uint32(base[197:])
+	pointer := binary.LittleEndian.Uint32(base[sample+72:])
+	base = base[:pointer+frames]
+	binary.LittleEndian.PutUint32(base[sample+48:], frames)
+	fields := append(mptSongFields(), mptOverlay([]byte{0x82, 3, 0xfc, 1, 0, 0, 0, 0}))
+	for _, test := range []struct {
+		flags, conversion byte
+		problem           string
+	}{
+		{1, 1, ""},
+		{0, 1, "missing sample data"},
+		{1, 0xff, "ADPCM"},
+	} {
+		base[sample+18], base[sample+46] = test.flags, test.conversion
+		module := mptModule(base, mptBlock("mptm", fields...))
+		data, _, err := format.LoadFromReader("", bytes.NewReader(module))
+		if test.problem == "" {
+			if err != nil || fmEnergy(renderSequence(t, data, 1)[0]) == 0 {
+				t.Error("signed PCM", err)
+			}
+
+			continue
+		}
+
+		if err == nil || !strings.Contains(err.Error(), test.problem) {
+			t.Error(test.problem, err)
 		}
 	}
 }

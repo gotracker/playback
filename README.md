@@ -63,8 +63,9 @@ playback also reports an error. Filter envelopes remain supported.
 The loader supports early `tpm.` versions `0x888` and `0x889` without legacy
 tuning blocks and serialized versions `0x88D` through `0x891`. All stored
 sequences must refer to valid patterns. Unsupported versions, incomplete extensions,
-unresolved tuning names, external or FM samples, instrument sample mappings
-above 255 and pattern-specific timing overrides report errors. Sequences use
+unresolved tuning names, instrument sample mappings above 255 and pattern-specific
+timing overrides report errors. The loader rejects external, FM and 8-bit ADPCM
+samples and nonempty samples marked as having no data. Sequences use
 1 through 255 ticks per row and at most 256 orders. The loader supports up to
 64 channels and 254 stored patterns (indices 0 through 253), each with at most
 256 rows. The pattern limits include unused patterns.
@@ -72,8 +73,9 @@ above 255 and pattern-specific timing overrides report errors. Sequences use
 The sample table has a 256 MiB limit. Each entry counts separately, even when
 samples share data, using the larger of its stored size and decoded PCM size.
 Instrument conversions have a separate 256 MiB limit. Each conversion counts
-the larger of the decoded buffer and the requested output buffer, including
-repeated conversions of the same sample. Unsupported extended data is not
+the larger of the decoded buffer and the final enabled conversion's output
+buffer, including repeated conversions of the same sample. Reusing unchanged
+mono PCM costs no conversion bytes. Unsupported extended data is not
 played as a plain IT approximation.
 
 ### Playback options

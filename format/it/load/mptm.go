@@ -254,19 +254,29 @@ func checkMPTRecords(base []byte, sampleBudget uint64) error {
 			return fmt.Errorf("MPTM: unsupported FM sample %d", sample+1)
 		}
 
-		if record.Flags.DoesSampleExist() && record.Length != 0 {
-			pointer := record.SamplePointer.Offset()
-			if pointer < tableEnd || pointer >= len(base) || pointer >= offset && pointer < offset+size {
-				return fmt.Errorf("MPTM: invalid sample data pointer %d at %d", sample+1, pointer)
-			}
-
-			cost, err := mptSampleBytes(record, base[pointer:], sampleBudget)
-			if err != nil {
-				return fmt.Errorf("MPTM: sample %d: %w", sample+1, err)
-			}
-
-			sampleBudget -= cost
+		if record.Length == 0 {
+			continue
 		}
+
+		if !record.Flags.DoesSampleExist() {
+			return fmt.Errorf("MPTM: missing sample data for sample %d", sample+1)
+		}
+
+		if record.ConvertFlags == 0xff && !record.Flags.Is16Bit() && !record.Flags.IsCompressed() {
+			return fmt.Errorf("MPTM: unsupported ADPCM sample %d", sample+1)
+		}
+
+		pointer := record.SamplePointer.Offset()
+		if pointer < tableEnd || pointer >= len(base) || pointer >= offset && pointer < offset+size {
+			return fmt.Errorf("MPTM: invalid sample data pointer %d at %d", sample+1, pointer)
+		}
+
+		cost, err := mptSampleBytes(record, base[pointer:], sampleBudget)
+		if err != nil {
+			return fmt.Errorf("MPTM: sample %d: %w", sample+1, err)
+		}
+
+		sampleBudget -= cost
 	}
 
 	return nil
@@ -493,10 +503,6 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		restart := sequence.number("r", 2, sharedRestart)
 		speed := sequence.number("s", 4, sharedSpeed)
 		tempo := sequence.number("t", 4, 0)
-		if speed < 1 || speed > 255 {
-			return fmt.Errorf("MPTM: unsupported speed %d in sequence %d", speed, number)
-		}
-
 		if tempo != 0 && (tempo < song.TempoPrecision || tempo > song.MaxExtendedBPM*song.TempoPrecision) {
 			return fmt.Errorf("MPTM: unsupported sequence tempo %d in sequence %d",
 				tempo,
@@ -509,6 +515,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 
 		candidate := *data
 		candidate.RestartOrder = index.Order(restart)
+		candidate.InitialTempo = speed
 		if err := setMPTOrders(&candidate, length, orders); err != nil {
 			return fmt.Errorf("MPTM sequence %d: %w", number, err)
 		}
@@ -519,7 +526,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 
 		data.OrderList = candidate.OrderList
 		data.RestartOrder = candidate.RestartOrder
-		data.InitialTempo = speed
+		data.InitialTempo = candidate.InitialTempo
 		if tempo > 0 {
 			data.InitialBPM = tempo / song.TempoPrecision
 			data.Timing.Fraction = tempo % song.TempoPrecision
@@ -555,6 +562,10 @@ func setMPTOrders[TPeriod period.Period](data *layout.Song[TPeriod], count int, 
 }
 
 func validateMPTOrders[TPeriod period.Period](data *layout.Song[TPeriod]) error {
+	if data.InitialTempo < 1 || data.InitialTempo > 255 {
+		return fmt.Errorf("MPTM: unsupported speed %d", data.InitialTempo)
+	}
+
 	if len(data.OrderList) == 0 || len(data.OrderList) > 256 {
 		return fmt.Errorf("MPTM: unsupported order count %d", len(data.OrderList))
 	}
