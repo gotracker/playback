@@ -385,6 +385,8 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 
 	writer := string(f.Head.TrackerName[:])
 	sharedMem := xmChannel.SharedMemory{
+		Macros:                     props.Macros,
+		BeRoTracker:                strings.HasPrefix(writer, "BeRoTracker"),
 		ModPlugExtensions:          strings.HasPrefix(writer, "ModPlug Tracker") || strings.HasPrefix(writer, "OpenMPT"),
 		RestrictXCommand:           !strings.HasPrefix(writer, "ModPlug Tracker") && !strings.HasPrefix(writer, "OpenMPT"),
 		ConventionalArpeggio:       conventionalArpeggio(string(f.Head.TrackerName[:])),

@@ -34,8 +34,20 @@ func readXMProperties(reader io.Reader, file *xmfile.File) common.OpenMPTPropert
 		}
 
 		const maxSlotSize = 64 << 20
+		const globalMacros = 9 * 32
 		chunk := &io.LimitedReader{R: reader, N: int64(size)}
-		if string(tag[:]) == "CHFX" && size%4 == 0 {
+		if string(tag[:]) == "MIDI" && chunk.N >= int64(globalMacros+binary.Size(filter.MacroTable{})) {
+			var table filter.MacroTable
+			if _, err := io.CopyN(io.Discard, chunk, globalMacros); err != nil {
+				break
+			}
+
+			if err := binary.Read(chunk, binary.LittleEndian, &table); err != nil {
+				break
+			}
+
+			props.Macros = &table
+		} else if string(tag[:]) == "CHFX" && size%4 == 0 {
 			channels := make([]uint32, min(uint32(file.Head.NumChannels), size/4))
 			if err := binary.Read(chunk, binary.LittleEndian, channels); err != nil {
 				break

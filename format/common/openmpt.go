@@ -13,6 +13,7 @@ import (
 type OpenMPTProperties struct {
 	Timing               song.Timing
 	DefaultBPM           int
+	Macros               *filter.MacroTable
 	FilterPlugins        map[int]filter.Info
 	ChannelPlugins       []uint32
 	PluginSlots          []uint32

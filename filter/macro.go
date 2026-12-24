@@ -1,6 +1,8 @@
 package filter
 
 import (
+	"bytes"
+
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/internal/midi"
 )
@@ -8,6 +10,29 @@ import (
 type MacroTable struct {
 	Parameterized [16][32]byte
 	Fixed         [128][32]byte
+}
+
+func (table *MacroTable) ApplyTick(player any, ch index.Channel, active, param byte, extended, smooth bool, last *byte) error {
+	if param < 128 {
+		usesValue := active == 0
+		if table != nil {
+			macro, _, _ := bytes.Cut(table.Parameterized[active&15][:], []byte{0})
+			usesValue = bytes.ContainsAny(macro, "zZ")
+		}
+
+		if usesValue {
+			if clock, ok := player.(interface{ TicksLeftOnRow() int }); ok && smooth && *last != 0 {
+				if left := clock.TicksLeftOnRow(); left > 1 {
+					previous := int(*last - 1)
+					param = byte((previous*(left-1) + int(param)) / left)
+				}
+			}
+
+			*last = param + 1
+		}
+	}
+
+	return table.Apply(player, ch, active, param, extended)
 }
 
 func (table *MacroTable) Apply(player any, ch index.Channel, active, param byte, extended bool) error {

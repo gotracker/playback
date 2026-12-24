@@ -1519,6 +1519,8 @@ type modulationProbe[Pitch period.Period, Global, Mix, Level song.Volume, Pan so
 	waves   waveformReader
 	pan     []types.PanDelta
 	filters [][2]byte
+	midi    [][4]byte
+	ticks   int
 	memory  song.ChannelMemory
 	tick    int
 	reads   []oscRead
@@ -1526,6 +1528,18 @@ type modulationProbe[Pitch period.Period, Global, Mix, Level song.Volume, Pan so
 	pitch   []period.Delta
 	volume  []types.VolumeDelta
 	level   Level
+}
+
+func (probe *modulationProbe[Pitch, Global, Mix, Level, Pan]) TicksLeftOnRow() int {
+	return probe.ticks - probe.tick
+}
+
+func (probe *modulationProbe[Pitch, Global, Mix, Level, Pan]) SendChannelMIDI(_ index.Channel, message []byte) error {
+	var event [4]byte
+	event[0] = byte(probe.tick)
+	copy(event[1:], message)
+	probe.midi = append(probe.midi, event)
+	return nil
 }
 
 func (probe *modulationProbe[Pitch, Global, Mix, Level, Pan]) GetChannelMemory(index.Channel) (song.ChannelMemory, error) {
@@ -1936,6 +1950,151 @@ func TestITWaveformSelection(t *testing.T) {
 				readWave(t, reader, which, 4)
 			}
 		}
+	}
+}
+
+func TestXMFilterMacroAudio(t *testing.T) {
+	attack := func(command byte) []mixing.StereoFrame {
+		data := xmSequence([]sequenceCell{{inst: 1, command: command, param: 20}, {command: command, param: 127}, {inst: 1}, {}})
+		return renderSequence(t, data, 13)[12]
+	}
+
+	if !slices.Equal(attack(0x23), attack(0)) {
+		t.Error("Z7F without a note did not open the filter on the next attack")
+	}
+
+	render := func(command byte, macro string) [][]mixing.StereoFrame {
+		data := xmSequence([]sequenceCell{{inst: 1, command: command, param: 20}, {inst: 1}, {}})
+		if macro != "" {
+			var table filter.MacroTable
+			copy(table.Parameterized[0][:], macro)
+			data.ChannelSettings[0].Memory.Shared.Macros = &table
+		}
+
+		return renderSequence(t, data, 8)
+	}
+
+	plain := render(0, "")
+	low := render(0x23, "")
+	embedded := render(0x23, "F0F000z")
+	high := render(0x23, "F0F00210F0F000z")
+	for _, tick := range []int{0, 6} {
+		if fmEnergy(low[tick]) == 0 || slices.Equal(plain[tick], low[tick]) || !slices.Equal(low[tick], embedded[tick]) || slices.Equal(low[tick], high[tick]) {
+			t.Errorf("tick %d: cutoff or mode did not reach XM audio", tick)
+		}
+	}
+}
+
+func TestXMMIDIMacros(t *testing.T) {
+	var table filter.MacroTable
+	copy(table.Parameterized[1][:], "B007z")
+	copy(table.Fixed[0][:], "B00840")
+	copy(table.Fixed[1][:], "F0F00020")
+	load := func(writer string, embedded bool) *xmLayout.Song[period.Linear] {
+		t.Helper()
+		var module bytes.Buffer
+		header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: 1, NumPatterns: 1, DefaultSpeed: 3, DefaultTempo: 125, Reserved1A: 26, Flags: 1}
+		copy(header.IDText[:], "Extended Module: ")
+		copy(header.TrackerName[:], writer)
+		packed := []byte{0x98, 14, 0xf1, 0x98, 0x23, 0x7f, 0x98, 0x24, 4, 0x98, 0x23, 0x80, 0x98, 0x25, 13, 0x98, 0x24, 20, 0x98, 0x23, 0x81}
+		pattern := xmfile.PatternHeader{PatternHeaderLength: 9, NumRows: 7, PackedPatternDataSize: uint16(len(packed))}
+		parts := []any{header, pattern, packed}
+		if embedded {
+			parts = append(parts, []byte("MIDI"), uint32(9*32+binary.Size(table)), [9][32]byte{}, table, []byte("STPM..TD\x02\x00\x90\x01"))
+		}
+
+		for _, part := range parts {
+			if err := binary.Write(&module, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		data, err := xmLoad.XM(&module, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return data.(*xmLayout.Song[period.Linear])
+	}
+
+	for _, writer := range []string{"OpenMPT 1.32", "BeRoTracker"} {
+		data := load(writer, true)
+		if data.InitialBPM != 400 {
+			t.Fatal("lost properties after MIDI chunk")
+		}
+
+		memory := &data.ChannelSettings[0].Memory
+		probe := xmModulationProbe{memory: memory}
+		itMem := &itChannel.Memory{Shared: &itChannel.SharedMemory{Macros: &table}}
+		control := modulationProbe[period.Linear, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPan.Panning]{memory: itMem}
+		if err := itChannel.SetActiveMacro[period.Linear](0xf1).RowStart(0, &control); err != nil {
+			t.Fatal(err)
+		}
+
+		for row, ticks := range []int{1, 3, 3, 3, 3, 1, 1} {
+			cell := data.Patterns[0][row].(xmLayout.Row[period.Linear])[0]
+			effect := xmChannel.EffectFactory[period.Linear](memory, cell)
+			if row == 0 {
+				if selector, ok := effect.(interface {
+					RowStart(index.Channel, machine.Machine[period.Linear, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPan.Panning]) error
+				}); ok {
+					if err := selector.RowStart(0, &probe); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				continue
+			}
+
+			var reference instruction.Instruction = itChannel.MIDIMacro[period.Linear](cell.EffectParameter)
+			if cell.Effect != 0x23 {
+				reference = itChannel.SmoothMIDI[period.Linear](cell.EffectParameter)
+			}
+
+			if cell.Effect == 0x25 && writer != "BeRoTracker" {
+				reference = nil
+			}
+
+			probe.ticks, control.ticks = ticks, ticks
+			for tick := range ticks {
+				probe.tick, control.tick = tick, tick
+				if err := probe.DoInstructionTick(0, effect); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := control.DoInstructionTick(0, reference); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if !slices.Equal(probe.midi, control.midi) || !slices.Equal(probe.filters, control.filters) {
+				t.Fatalf("%s row %d: XM %v %v IT %v %v",
+					writer,
+					row,
+					probe.midi,
+					probe.filters,
+					control.midi,
+					control.filters)
+			}
+		}
+
+		want := [][4]byte{{0, 0xb0, 7, 127}, {0, 0xb0, 7, 86}, {1, 0xb0, 7, 45}, {2, 0xb0, 7, 4}, {0, 0xb0, 8, 64}}
+		if writer == "BeRoTracker" {
+			want = append(want, [4]byte{0, 0xb0, 7, 7}, [4]byte{1, 0xb0, 7, 10}, [4]byte{2, 0xb0, 7, 13})
+		}
+
+		want = append(want, [4]byte{0, 0xb0, 7, 20})
+		if !slices.Equal(probe.midi, want) || !slices.Equal(probe.filters, [][2]byte{{0xa0, 0}}) {
+			t.Fatal(probe.midi, probe.filters)
+		}
+	}
+
+	plain := load("FastTracker v2.00", false)
+	memory := &plain.ChannelSettings[0].Memory
+	probe := xmModulationProbe{memory: memory}
+	cell := plain.Patterns[0][1].(xmLayout.Row[period.Linear])[0]
+	if err := probe.DoInstructionTick(0, xmChannel.EffectFactory[period.Linear](memory, cell)); err != nil || !slices.Equal(probe.filters, [][2]byte{{255, 0}}) || len(probe.midi) != 0 {
+		t.Fatal(err, probe.filters, probe.midi)
 	}
 }
 
