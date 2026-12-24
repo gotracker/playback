@@ -745,7 +745,9 @@ func TestMPTMHeldArpeggio(t *testing.T) {
 }
 
 func mptSecondPattern(base []byte, count uint16, rows []byte) []byte {
-	binary.LittleEndian.PutUint32(base[205:], uint32(len(base)))
+	instruments := int(binary.LittleEndian.Uint16(base[34:]))
+	pointer := binary.Size(itfile.ModuleHeader{}) + 1 + 4*(instruments+2)
+	binary.LittleEndian.PutUint32(base[pointer:], uint32(len(base)))
 	base = binary.LittleEndian.AppendUint16(base, uint16(len(rows)))
 	base = binary.LittleEndian.AppendUint16(base, count)
 	base = binary.LittleEndian.AppendUint32(base, 0)
@@ -859,6 +861,50 @@ func TestMPTMTunedFinetune(t *testing.T) {
 
 			if tuned && (err == nil || !strings.Contains(err.Error(), "tuned finetune")) || !tuned && err != nil {
 				t.Error("S29", tuned, held, err)
+			}
+		}
+	}
+}
+
+func TestMPTMFinetuneSwitch(t *testing.T) {
+	base := slices.Insert(mptInstrumentSong(t, 60, 8000), 197, 0, 0, 0, 0)
+	binary.LittleEndian.PutUint16(base[34:], 2)
+	for _, offset := range []int{193, 201, 205, 209} {
+		binary.LittleEndian.PutUint32(base[offset:], binary.LittleEndian.Uint32(base[offset:])+4)
+	}
+
+	instrument := binary.LittleEndian.Uint32(base[193:])
+	sample := binary.LittleEndian.Uint32(base[201:])
+	binary.LittleEndian.PutUint32(base[sample+72:], binary.LittleEndian.Uint32(base[sample+72:])+4)
+	binary.LittleEndian.PutUint32(base[197:], uint32(len(base)))
+	base = append(base, base[instrument:instrument+554]...)
+	assignments := []byte("\x02\x00\x03JI9\x07\x00\x13->MPT_ORIGINAL_IT<-\x08\x00\x07\x00\x08\x00")
+	fields := append(mptSongFields(), mptTuningFields()[0], mptField{"1", assignments})
+	for _, incoming := range []byte{2, 1} {
+		rows := []byte{0x81, 3, 60, 3 - incoming, 0, 0x81, 11, 61, incoming, 'S' - '@', 0x29, 0, 0}
+		module := mptSecondPattern(slices.Clone(base), 3, rows)
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(module, mptBlock("mptm", fields...))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		for range 3 {
+			if err == nil {
+				err = player.Tick(pullOutput(8000))
+			}
+		}
+
+		if incoming == 1 {
+			if err == nil || !strings.Contains(err.Error(), "tuned finetune") {
+				t.Error("incoming tuned S29", err)
+			}
+		} else if err != nil {
+			t.Error("incoming untuned S29", err)
+		} else {
+			instruments := data.(*layout.Song[period.Hertz]).Instruments
+			if instruments[0].GetFinetune() != 0 || instruments[1].GetFinetune() != 4 {
+				t.Error("S29 changed the wrong instrument")
 			}
 		}
 	}

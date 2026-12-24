@@ -153,13 +153,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelFinetune(ch index.Channel, fine note.Finetune) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		if m.ticker.mode == LoopIT {
-			if m.hasChannelTuning(c) {
-				return errors.New("MPTM: tuned finetune (S2x) is unsupported")
-			}
-
 			inst, pending := c.newNote.Inst.Get()
 			if !pending {
 				inst = c.target.Inst
+			}
+
+			var tuned bool
+			if action, set := c.newNote.ActionTick.Get(); set && action.Action == note.ActionRetrigger {
+				tuned = m.hasInstrumentTuning(c.card, c.prev.InstrumentNumber)
+			} else {
+				tuned = m.hasInstrumentTuning(c.card, c.playing.instrument) && !c.cv.IsDone()
+			}
+
+			if tuned {
+				return errors.New("MPTM: tuned finetune (S2x) is unsupported")
 			}
 
 			if inst != nil {
@@ -590,21 +597,21 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) hasInstrumentTuning(card, number int) bool {
+	source, ok := m.instrumentSource(card).(interface{ HasTuning(int) bool })
+	return ok && source.HasTuning(number)
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) hasChannelTuning(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) bool {
 	if m.ticker.mode != LoopIT {
 		return false
 	}
 
-	source, ok := m.instrumentSource(current.card).(interface{ HasTuning(int) bool })
-	if !ok {
-		return false
-	}
-
-	if action, pending := current.newNote.ActionTick.Get(); pending && action.Action == note.ActionRetrigger && source.HasTuning(current.prev.InstrumentNumber) {
+	if action, pending := current.newNote.ActionTick.Get(); pending && action.Action == note.ActionRetrigger && m.hasInstrumentTuning(current.card, current.prev.InstrumentNumber) {
 		return true
 	}
 
-	return source.HasTuning(current.playing.instrument) && !current.cv.IsDone()
+	return m.hasInstrumentTuning(current.card, current.playing.instrument) && !current.cv.IsDone()
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) checkTunedPortamento(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
