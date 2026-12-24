@@ -166,7 +166,7 @@ func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 }
 
 func readMPTBase(module []byte, version uint16, fields mptFields, features []feature.Feature) (song.Data, error) {
-	if err := checkMPTRecords(module); err != nil {
+	if err := checkMPTRecords(module, 256<<20); err != nil {
 		return nil, err
 	}
 
@@ -192,7 +192,7 @@ func readMPTBase(module []byte, version uint16, fields mptFields, features []fea
 	return data, nil
 }
 
-func checkMPTRecords(base []byte) error {
+func checkMPTRecords(base []byte, sampleBudget uint64) error {
 	var header itfile.ModuleHeader
 	if err := binary.Read(bytes.NewReader(base), binary.LittleEndian, &header); err != nil {
 		return fmt.Errorf("MPTM header: %w", err)
@@ -252,10 +252,59 @@ func checkMPTRecords(base []byte) error {
 			if pointer < tableEnd || pointer >= len(base) || pointer >= offset && pointer < offset+size {
 				return fmt.Errorf("MPTM: invalid sample data pointer %d at %d", sample+1, pointer)
 			}
+
+			cost, err := mptSampleBytes(record, base[pointer:], sampleBudget)
+			if err != nil {
+				return fmt.Errorf("MPTM: sample %d: %w", sample+1, err)
+			}
+
+			sampleBudget -= cost
 		}
 	}
 
 	return nil
+}
+
+func mptSampleBytes(sample itfile.Sample, data []byte, remaining uint64) (uint64, error) {
+	perChannel, channels := uint64(sample.Length), uint64(1)
+	if sample.Flags.Is16Bit() {
+		perChannel *= 2
+	}
+
+	if sample.Flags.IsStereo() {
+		channels = 2
+	}
+
+	decoded := perChannel * channels
+	if decoded > remaining {
+		return 0, errors.New("aggregate sample data limit exceeded")
+	}
+
+	if !sample.Flags.IsCompressed() {
+		return decoded, nil
+	}
+
+	const blockBytes = 0x8000
+	blocks := (perChannel + blockBytes - 1) / blockBytes
+	stored := 0
+	for range blocks * channels {
+		if len(data)-stored < 2 {
+			return 0, io.ErrUnexpectedEOF
+		}
+
+		size := int(binary.LittleEndian.Uint16(data[stored:]))
+		stored += 2
+		if size == 0 || size > len(data)-stored {
+			return 0, errors.New("invalid compressed sample block")
+		}
+
+		stored += size
+		if uint64(stored) > remaining {
+			return 0, errors.New("aggregate sample data limit exceeded")
+		}
+	}
+
+	return max(decoded, uint64(stored)), nil
 }
 
 func checkMPTSampleRanges(file *itfile.File, records []itRecord) error {

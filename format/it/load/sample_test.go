@@ -57,6 +57,40 @@ func packedConstantBlock(depth, width, count, delta int) []byte {
 	return append(binary.LittleEndian.AppendUint16(nil, uint16(len(data))), data...)
 }
 
+func TestMPTMSampleBudget(t *testing.T) {
+	short := packedConstantBlock(8, 2, 1, 0)
+	stereo := append(short, short...)
+	for _, test := range []struct {
+		flags  itfile.SampleFlags
+		frames uint32
+		data   []byte
+		budget uint64
+	}{
+		{itfile.SampleFlagStereo | itfile.SampleFlag16Bit, 4, make([]byte, 16), 32},
+		{itfile.SampleFlagCompressed, 64, packedConstantBlock(8, 2, 64, 0), 128},
+		{itfile.SampleFlagCompressed | itfile.SampleFlagStereo, 1, stereo, 2 * uint64(len(stereo))},
+	} {
+		var base bytes.Buffer
+		header := itfile.ModuleHeader{SampleCount: 2, TrackerVersion: 0x891}
+		offset := itfile.ParaPointer32(binary.Size(header) + 8)
+		sample := itfile.Sample{IMPS: [4]byte{'I', 'M', 'P', 'S'}, Flags: itfile.SampleFlagSampleExists | test.flags, Length: test.frames}
+		sample.SamplePointer = offset + itfile.ParaPointer32(binary.Size(sample))
+		for _, part := range []any{header, [2]itfile.ParaPointer32{offset, offset}, sample, test.data} {
+			if err := binary.Write(&base, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := checkMPTRecords(base.Bytes(), test.budget); err != nil {
+			t.Error("exact sample budget", test.flags, err)
+		}
+
+		if err := checkMPTRecords(base.Bytes(), test.budget-1); err == nil {
+			t.Error("exceeded sample budget", test.flags)
+		}
+	}
+}
+
 func TestITLoopBounds(t *testing.T) {
 	for _, bounds := range [][2]uint32{{4, 2}, {3, 3}, {5, 9}, {7, 8}} {
 		var sample itfile.FullSample
