@@ -1,7 +1,6 @@
 package channel
 
 import (
-	"bytes"
 	"fmt"
 
 	"github.com/gotracker/playback/filter"
@@ -68,27 +67,7 @@ func (e MIDIMacro[TPeriod]) apply(ch index.Channel, m machine.Machine[TPeriod, i
 		table, extended = mem.Shared.Macros, mem.Shared.ExtendedFilterRange
 	}
 
-	param := byte(e)
-	if param < 128 {
-		usesValue := mem.activeMacro == 0
-		if table != nil {
-			macro, _, _ := bytes.Cut(table.Parameterized[mem.activeMacro&15][:], []byte{0})
-			usesValue = bytes.ContainsAny(macro, "zZ")
-		}
-
-		if usesValue {
-			if clock, ok := m.(interface{ TicksLeftOnRow() int }); ok && smooth && mem.lastMacroValue != 0 {
-				if left := clock.TicksLeftOnRow(); left > 1 {
-					previous := int(mem.lastMacroValue - 1)
-					param = byte((previous*(left-1) + int(param)) / left)
-				}
-			}
-
-			mem.lastMacroValue = param + 1
-		}
-	}
-
-	return table.Apply(m, ch, byte(mem.activeMacro), param, extended)
+	return table.ApplyTick(m, ch, byte(mem.activeMacro), byte(e), extended, smooth, &mem.lastMacroValue)
 }
 
 type SmoothMIDI[TPeriod period.Period] DataEffect

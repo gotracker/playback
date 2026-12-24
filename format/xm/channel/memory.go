@@ -28,6 +28,8 @@ type Memory struct {
 	volumeSlide         memory.Value[DataEffect]
 	panSlide            memory.Value[DataEffect]
 	panbrello           memory.Value[DataEffect]
+	activeMacro         byte
+	lastMacroValue      byte
 	globalVolumeSlide   memory.Value[DataEffect]
 	finePortaUp         memory.Value[DataEffect]
 	finePortaDown       memory.Value[DataEffect]
@@ -174,6 +176,7 @@ func (m *Memory) StartOrder0() {
 		m.volumeSlide.Reset()
 		m.panSlide.Reset()
 		m.panbrello.Reset()
+		m.activeMacro, m.lastMacroValue = 0, 0
 		m.globalVolumeSlide.Reset()
 		m.finePortaUp.Reset()
 		m.finePortaDown.Reset()

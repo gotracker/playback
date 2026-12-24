@@ -1,6 +1,11 @@
 package channel
 
+import "github.com/gotracker/playback/filter"
+
 type SharedMemory struct {
+	Macros      *filter.MacroTable
+	BeRoTracker bool
+
 	// ModPlugExtensions is true if ModPlug extensions are enabled
 	ModPlugExtensions bool
 	// RestrictXCommand is true if X commands are restricted

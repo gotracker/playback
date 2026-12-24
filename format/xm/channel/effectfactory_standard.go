@@ -91,6 +91,13 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, cd Data[TPeriod])
 	case 0x22:
 		speed, depth := mem.panbrello.CoalesceNibbles(cd.EffectParameter)
 		return playback.Panbrello[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{Command: 'Y', Param: byte(cd.EffectParameter), Speed: byte(speed), Depth: byte(depth)}
+
+	case 0x23, 0x24, 0x25:
+		if cd.Effect == 0x25 && (mem.Shared == nil || !mem.Shared.BeRoTracker) {
+			return nil
+		}
+
+		return MIDIMacro[TPeriod]{command: cd.Effect, param: byte(cd.EffectParameter)}
 	}
 
 	return UnhandledCommand[TPeriod]{Command: cd.Effect, Info: cd.EffectParameter}
@@ -154,6 +161,8 @@ func specialEffectFactory[TPeriod period.Period](mem *Memory, ce Command, cp Dat
 		return NoteDelay[TPeriod](cp)
 	case 0xE: // Pattern delay
 		return PatternDelay[TPeriod](cp)
+	case 0xF:
+		return MIDIMacro[TPeriod]{command: ce, param: byte(cp)}
 	}
 	return UnhandledCommand[TPeriod]{Command: ce, Info: cp}
 }
