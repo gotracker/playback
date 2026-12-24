@@ -3706,18 +3706,28 @@ func TestExtendedTempoOverrides(t *testing.T) {
 }
 
 func TestExtendedTempoIntegralBeat(t *testing.T) {
-	timing := song.Timing{Mode: song.TempoModern, RowsPerBeat: 4}
-	var clock song.TickClock
-	for beat := range 100 {
-		var frames int
-		for tick := range 28 {
-			frames += timing.TickFrames(48000, 120, 7, tick/7, &clock)
+	const modern = "STPM..MT\x01\x00\x02.BPR\x02\x00"
+	const uneven = "SWNG\x0e\x00\x03\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x03"
+	for rows, extra := range map[int]string{4: "\x04\x00", 3: "\x03\x00" + uneven} {
+		data, err := xmLoad.XM(bytes.NewReader(append(timingXM(t), modern+extra...)), nil)
+		if err != nil {
+			t.Fatal(err)
 		}
 
-		if frames != 24000 {
-			t.Fatalf("beat %d got %d frames, want 24000",
-				beat,
-				frames)
+		timing := data.(interface{ GetTiming() song.Timing }).GetTiming()
+		var clock song.TickClock
+		for beat := range 100 {
+			var frames int
+			for tick := range rows * 7 {
+				frames += timing.TickFrames(48000, 120, 7, tick/7, &clock)
+			}
+
+			if frames != 24000 {
+				t.Fatalf("%d rows: beat %d got %d frames, want 24000",
+					rows,
+					beat,
+					frames)
+			}
 		}
 	}
 }

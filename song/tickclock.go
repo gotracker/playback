@@ -1,21 +1,26 @@
 package song
 
+import "math/bits"
+
 type TickClock struct {
-	remainder float64
-	divisor   float64
+	remainder      uint64
+	swingRemainder uint64
+	divisor        uint64
 }
 
-func (clock *TickClock) frames(units, divisor float64) int {
-	if clock.divisor != divisor {
-		if clock.divisor > 0 {
-			clock.remainder *= divisor / clock.divisor
-		}
+func scaleUnits(units, multiplier, remainder, divisor uint64) (uint64, uint64) {
+	high, low := bits.Mul64(units, multiplier)
+	low, carry := bits.Add64(low, remainder, 0)
+	return bits.Div64(high+carry, low, divisor)
+}
 
-		clock.divisor = divisor
+func (clock *TickClock) frames(units, divisor uint64) int {
+	if clock.divisor != divisor && clock.divisor > 0 {
+		clock.remainder, _ = scaleUnits(clock.remainder, divisor, 0, clock.divisor)
 	}
 
+	clock.divisor = divisor
 	units += clock.remainder
-	count := max(1, int(units/divisor))
-	clock.remainder = max(0, units-float64(count)*divisor)
-	return count
+	clock.remainder = units % divisor
+	return max(1, int(units/divisor))
 }

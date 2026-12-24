@@ -152,19 +152,11 @@ func (props *OpenMPTProperties) readSwing(reader io.Reader, width int) bool {
 		return true
 	}
 
-	const unity = 1 << 24
-	swing := make([]float64, count)
-	var sum float64
+	swing := make([]uint32, count)
 	for index := range swing {
-		factor := binary.LittleEndian.Uint32(data[2+4*index:])
-		swing[index] = float64(min(max(factor, unity/4), unity*4))
-		sum += swing[index]
+		swing[index] = binary.LittleEndian.Uint32(data[2+4*index:])
 	}
 
-	for index := range swing {
-		swing[index] *= float64(count) / sum
-	}
-
-	props.Timing.Swing = swing
+	props.Timing.SetSwing(swing)
 	return true
 }
