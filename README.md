@@ -18,6 +18,7 @@ Files from/of the following formats/trackers:
 * M15 / STK - 15-sample Soundtracker
 * XM - Fasttracker II
 * IT - Impulse Tracker
+* MPTM - OpenMPT modules with supported sequences, parameter controls and tunings
 
 ## What systems does it work on?
 
@@ -35,6 +36,34 @@ Not well, but it's good enough to play some moderately complex stuff.
 Take a look at a few examples provided in the [internal/examples](internal/examples) folder. They will be able to show a start-to-finish example of the player, final stage mixing, and format conversion code in action.
 
 `format.Load` and `format.LoadFromReader("", reader)` try each decoder in order. If none succeeds, a recognized file signature gives you that decoder's error. Unrecognized data returns `unsupported format`. To request a specific decoder, pass a hint such as `format.LoadFromReader("xm", reader)`.
+
+### OpenMPT modules
+
+Use the `mptm` hint or automatic detection. The loader recognizes legacy `tpm.`
+headers and IT-compatible `IMPM` modules with an MPTM extension directory.
+Ordinary IT files with OpenMPT song properties still use the IT loader.
+Loading selects the saved sequence by default. To select a different sequence,
+import `github.com/gotracker/playback/format/it/feature` as `itFeature` and pass
+the zero-based index at load time:
+
+```go
+data, loader, err := format.LoadFromReader("mptm", reader, itFeature.Sequence{Index: 0})
+```
+
+The selected sequence supplies the order list, restart position, speed and
+tempo. Extended `PC` and `PCS` cells set or slide a plugin parameter without
+playing a note. A smooth change needs a readable starting value or a previous
+parameter write. Instrument tunings can use explicit ratios, repeating groups
+or geometric scales. Pitched notes and sample mappings come from the IT base.
+
+The loader supports early `tpm.` versions `0x888` and `0x889` and serialized
+versions `0x88D` through `0x891`. Unsupported versions, incomplete extensions,
+unresolved tuning names, external or FM samples and pattern-specific timing
+overrides report errors. Selected sequences are limited to 256 orders, pattern
+indices 0 through 253 and 256 rows per pattern. Unsupported extended data is
+not played as a plain IT approximation.
+
+### Playback options
 
 An unhandled command returns an error with the format, zero-based order, row and channel, and the command bytes. Check `machine.NewMachine` for errors on the starting row and `Advance` or `Tick` for later rows. Set `UserSettings.IgnoreUnknownEffect` to `true` to skip just the unhandled command. That keeps the song playing, not necessarily the way its author intended.
 

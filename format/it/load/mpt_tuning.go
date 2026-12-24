@@ -1,0 +1,191 @@
+package load
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+
+	"github.com/gotracker/playback/format/it/layout"
+	"github.com/gotracker/playback/period"
+)
+
+const mptMiddleC = 60
+
+func readMPTTunings(data *layout.Song[period.Hertz], fields mptFields) error {
+	collection := make(map[string]*[120]float64)
+	if raw := fields.value("0"); raw != nil {
+		tunings, err := readMPTFields(raw, "TC")
+		if err != nil {
+			return err
+		}
+
+		for _, entry := range tunings["2"] {
+			items, err := readMPTFields(entry, "CTB244RTI")
+			if err != nil {
+				return err
+			}
+
+			text := bytes.NewBuffer(items.value("0"))
+			if length := mptAdaptive(text, 2); length <= 0 || length != text.Len() {
+				return errors.New("MPTM: invalid tuning name")
+			}
+
+			name := text.String()
+			if collection[name] != nil {
+				return fmt.Errorf("MPTM: duplicate tuning %q", name)
+			}
+
+			collection[name], err = mptRatios(items)
+			if err != nil {
+				return fmt.Errorf("MPTM tuning %q: %w", name, err)
+			}
+		}
+	}
+
+	input := bytes.NewBuffer(fields.value("1"))
+	var count uint16
+	if err := binary.Read(input, binary.LittleEndian, &count); err != nil || count == 0 || int(count) > len(data.InstrumentNoteMap) {
+		return errors.New("MPTM: missing or invalid instrument tuning map")
+	}
+
+	byID := make(map[uint16]*[120]float64, count)
+	for range count {
+		length, err := input.ReadByte()
+		if err != nil || length == 0 || input.Len() < int(length)+2 {
+			return errors.New("MPTM: incomplete tuning reference")
+		}
+
+		name := string(input.Next(int(length)))
+		id := binary.LittleEndian.Uint16(input.Next(2))
+		if _, exists := byID[id]; exists {
+			return fmt.Errorf("MPTM: duplicate tuning ID %d", id)
+		}
+
+		ratios := collection[name]
+		if ratios == nil {
+			switch name {
+			case "->MPT_ORIGINAL_IT<-":
+			case "12TET", "12TET [[fs15 1.17.02.49]]":
+				ratios = new([120]float64)
+				for key := range ratios {
+					ratios[key] = math.Exp2(float64(key-mptMiddleC) / 12)
+				}
+			default:
+				return fmt.Errorf("MPTM: unresolved tuning %q", name)
+			}
+		}
+
+		byID[id] = ratios
+	}
+
+	if input.Len() != 2*len(data.InstrumentNoteMap) {
+		return errors.New("MPTM: incomplete instrument tuning assignments")
+	}
+
+	data.TunedPeriods = make(map[uint8]*[120]period.Hertz)
+	for number := range len(data.InstrumentNoteMap) {
+		id := binary.LittleEndian.Uint16(input.Next(2))
+		ratios, ok := byID[id]
+		if !ok {
+			return fmt.Errorf("MPTM: unassigned tuning ID %d", id)
+		}
+
+		if ratios == nil {
+			continue
+		}
+
+		instrument := uint8(number + 1)
+		table := new([120]period.Hertz)
+		for key, mapping := range data.InstrumentNoteMap[instrument] {
+			if mapping == 0 {
+				continue
+			}
+
+			sample, remap := mapping.Split()
+			if sample < 0 || sample >= len(data.Instruments) || int(remap) >= len(ratios) {
+				return fmt.Errorf("MPTM: invalid tuning key %d for instrument %d", key, instrument)
+			}
+
+			hz := math.Round(float64(data.Instruments[sample].SampleRate) * ratios[remap])
+			if hz < 1 || hz > math.MaxInt32 {
+				return fmt.Errorf("MPTM: unsupported frequency for instrument %d key %d", instrument, key)
+			}
+
+			table[key] = period.Hertz(hz)
+		}
+
+		data.TunedPeriods[instrument] = table
+	}
+
+	return nil
+}
+
+func mptRatios(fields mptFields) (*[120]float64, error) {
+	const (
+		general        = 0
+		groupGeometric = 1
+		geometric      = 3
+	)
+	typeID := fields.number("2", 2, -1)
+	minimum := fields.number("RTI1", 2, -1)
+	if minimum < 0 || typeID != general && typeID != groupGeometric && typeID != geometric {
+		return nil, errors.New("unsupported tuning type or missing note range")
+	}
+
+	minimum = int(int16(minimum))
+	var ratios []float32
+	if typeID != geometric {
+		input := bytes.NewBuffer(fields.value("RTI0"))
+		count := mptAdaptive(input, 2)
+		if count < 1 || count > 256 || input.Len() != count*4 {
+			return nil, errors.New("invalid ratio table")
+		}
+
+		ratios = make([]float32, count)
+		if err := binary.Read(input, binary.LittleEndian, ratios); err != nil {
+			return nil, err
+		}
+
+		for _, ratio := range ratios {
+			if !(ratio > 0) || math.IsInf(float64(ratio), 0) {
+				return nil, errors.New("invalid tuning ratio")
+			}
+		}
+	}
+
+	length := len(ratios)
+	group := fields.number("RTI2", 2, 0)
+	var factor float64
+	if typeID != general {
+		length = fields.number("RTI4", 2, -1)
+		encoded := fields.value("RTI3")
+		if length < 1 || length < len(ratios) || len(encoded) != 4 || typeID == geometric && (group < 1 || group > math.MaxInt16) {
+			return nil, errors.New("invalid tuning group")
+		}
+
+		factor = float64(math.Float32frombits(binary.LittleEndian.Uint32(encoded)))
+		if !(factor > 0) || math.IsInf(factor, 0) {
+			return nil, errors.New("invalid tuning group ratio")
+		}
+	}
+
+	table := new([120]float64)
+	for key := range table {
+		note := key - mptMiddleC
+		index := note - minimum
+		switch {
+		case index < 0 || index >= length:
+			table[key] = 1
+		case typeID == geometric:
+			table[key] = math.Pow(factor, float64(note)/float64(group))
+		case typeID == groupGeometric:
+			table[key] = float64(ratios[index%len(ratios)]) * math.Pow(factor, float64(index/len(ratios)))
+		default:
+			table[key] = float64(ratios[index])
+		}
+	}
+
+	return table, nil
+}

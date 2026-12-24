@@ -31,7 +31,8 @@ type formatEntry struct {
 
 var supportedFormats = []formatEntry{
 	{[]string{"xm"}, xm.XM, func(header []byte) bool { return len(header) >= 17 && string(header[:17]) == "Extended Module: " }},
-	{[]string{"it"}, it.IT, func(header []byte) bool { return len(header) >= 4 && string(header[:4]) == "IMPM" }},
+	{[]string{"mptm"}, it.MPTM, it.MPTM.Recognizes},
+	{[]string{"it"}, it.IT, it.IT.Recognizes},
 	{[]string{"s3m"}, s3m.S3M, func(header []byte) bool { return len(header) >= 48 && string(header[44:48]) == "SCRM" }},
 	{[]string{"mod"}, mod.MOD, recognizesMOD},
 	{[]string{"m15", "stk"}, mod.STK, nil},

@@ -1,0 +1,325 @@
+package load
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+
+	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
+
+	"github.com/gotracker/playback/format/common"
+	itFeature "github.com/gotracker/playback/format/it/feature"
+	"github.com/gotracker/playback/format/it/layout"
+	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/feature"
+	"github.com/gotracker/playback/song"
+)
+
+const mptmVersionOffset = 40
+
+func MPTMHeader(header []byte) bool {
+	if bytes.HasPrefix(header, []byte("tpm.")) {
+		return true
+	}
+
+	if len(header) < mptmVersionOffset+2 || !bytes.HasPrefix(header, []byte("IMPM")) {
+		return false
+	}
+
+	version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
+	return version > 0x888 && version < 0x1000
+}
+
+func MPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
+	return common.Load(reader, readMPTM, features)
+}
+
+func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
+	var header [mptmVersionOffset + 2]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return nil, fmt.Errorf("MPTM header: %w", err)
+	}
+
+	if !MPTMHeader(header[:]) {
+		return nil, errors.New("not an MPTM header")
+	}
+
+	version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
+	if string(header[:4]) == "tpm." && (version == 0x888 || version == 0x889) {
+		for _, option := range features {
+			if choice, ok := option.(itFeature.Sequence); ok && choice.Index != 0 {
+				return nil, fmt.Errorf("MPTM: unknown legacy sequence %d", choice.Index)
+			}
+		}
+
+		copy(header[:], "IMPM")
+		data, err := readITBase(io.MultiReader(bytes.NewReader(header[:]), reader), features, true)
+		if err != nil {
+			return nil, fmt.Errorf("MPTM legacy base: %w", err)
+		}
+
+		return data, nil
+	}
+
+	if version < 0x88d || version > 0x891 {
+		return nil, fmt.Errorf("unsupported MPTM version %#x", version)
+	}
+
+	module, err := io.ReadAll(io.MultiReader(bytes.NewReader(header[:]), reader))
+	if err != nil {
+		return nil, fmt.Errorf("MPTM data: %w", err)
+	}
+
+	end := len(module) - 4
+	offset := int(binary.LittleEndian.Uint32(module[end:]))
+	if offset < 0x100 || offset >= end || !bytes.HasPrefix(module[offset:end], []byte("228\x04mptm")) {
+		return nil, errors.New("MPTM: invalid extension offset or signature")
+	}
+
+	fields, err := readMPTFields(module[offset:end], "mptm")
+	if err != nil {
+		return nil, err
+	}
+
+	for key := range fields {
+		switch key {
+		case "mptSeqC", "0", "1", "2", "UTF8Tuning", "mptPc":
+		default:
+			return nil, fmt.Errorf("MPTM: unsupported extension %q", key)
+		}
+	}
+
+	if version == 0x88d {
+		if err := normalizeMPTOrders(module[:offset], fields); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := checkMPTSamples(module[:offset]); err != nil {
+		return nil, err
+	}
+
+	copy(module, "IMPM")
+	data, err := readITBase(bytes.NewReader(module[:offset]), features, true)
+	if err != nil {
+		return nil, fmt.Errorf("MPTM base: %w", err)
+	}
+
+	if fields.value("0") != nil || fields.value("1") != nil {
+		base, ok := data.(*layout.Song[period.Hertz])
+		if !ok {
+			return nil, errors.New("MPTM: tunings require frequency-based playback")
+		}
+
+		if err := readMPTTunings(base, fields); err != nil {
+			return nil, err
+		}
+	}
+
+	switch base := data.(type) {
+	case *layout.Song[period.Hertz]:
+		err = applyMPTM(base, fields, features)
+	case *layout.Song[period.Amiga]:
+		err = applyMPTM(base, fields, features)
+	default:
+		return nil, fmt.Errorf("MPTM: unsupported IT song %T", data)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return data, nil
+}
+
+func checkMPTSamples(base []byte) error {
+	var header itfile.ModuleHeader
+	if err := binary.Read(bytes.NewReader(base), binary.LittleEndian, &header); err != nil {
+		return fmt.Errorf("MPTM header: %w", err)
+	}
+
+	start := binary.Size(header) + int(header.OrderCount) + 4*int(header.InstrumentCount)
+	if start+4*int(header.SampleCount) > len(base) {
+		return errors.New("MPTM: incomplete sample pointers")
+	}
+
+	const sampleHeaderSize = 80
+	const conversionOffset = 46
+	for sample := range int(header.SampleCount) {
+		offset := int(binary.LittleEndian.Uint32(base[start+4*sample:]))
+		if offset < start || offset > len(base)-sampleHeaderSize || string(base[offset:offset+4]) != "IMPS" {
+			return fmt.Errorf("MPTM: invalid sample header %d", sample+1)
+		}
+
+		switch base[offset+conversionOffset] {
+		case 0x80:
+			return fmt.Errorf("MPTM: unsupported external sample %d", sample+1)
+		case 0x40:
+			return fmt.Errorf("MPTM: unsupported FM sample %d", sample+1)
+		}
+	}
+
+	return nil
+}
+
+func normalizeMPTOrders(base []byte, fields mptFields) error {
+	const headerSize = 192
+	const vectorStart = headerSize + 6
+	count := int(binary.LittleEndian.Uint32(base[headerSize+2:]))
+	if binary.LittleEndian.Uint16(base[headerSize:]) != 0 || count < 1 || count > 256 {
+		return errors.New("MPTM: invalid legacy order vector")
+	}
+
+	start := vectorStart + count*4
+	pointers := int(binary.LittleEndian.Uint16(base[34:])) + int(binary.LittleEndian.Uint16(base[36:])) + int(binary.LittleEndian.Uint16(base[38:]))
+	if start+4*pointers > len(base) {
+		return errors.New("MPTM: incomplete legacy order vector or pointers")
+	}
+
+	end := len(base)
+	for number := range pointers {
+		if offset := int(binary.LittleEndian.Uint32(base[start+4*number:])); offset > 0 {
+			end = min(end, offset)
+		}
+	}
+
+	if binary.LittleEndian.Uint16(base[46:])&1 != 0 && binary.LittleEndian.Uint16(base[54:]) != 0 {
+		end = min(end, int(binary.LittleEndian.Uint32(base[56:])))
+	}
+
+	if end < start+4*pointers {
+		return errors.New("MPTM: legacy data overlaps pointer table")
+	}
+
+	orders := binary.LittleEndian.AppendUint16(nil, uint16(count))
+	for order := range count {
+		pattern := binary.LittleEndian.Uint32(base[vectorStart+4*order:])
+		if pattern > 0xffff && pattern < 0xfffffffe {
+			return fmt.Errorf("MPTM: unsupported legacy pattern %d", pattern)
+		}
+
+		orders = binary.LittleEndian.AppendUint16(orders, uint16(pattern))
+	}
+
+	if fields.value("2") == nil {
+		fields["2"] = [][]byte{orders}
+	}
+
+	binary.LittleEndian.PutUint16(base[32:], uint16(count))
+	clear(base[headerSize : headerSize+count])
+	moved := copy(base[headerSize+count:], base[start:end])
+	clear(base[headerSize+count+moved : end])
+	return nil
+}
+
+func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], fields mptFields, features []feature.Feature) error {
+	if patterns := fields.value("mptPc"); patterns != nil {
+		if err := readMPTPatterns(data, patterns); err != nil {
+			return err
+		}
+	}
+
+	sequences := fields.value("mptSeqC")
+	var set mptFields
+	count, selected := 1, 0
+	if sequences != nil {
+		var err error
+		set, err = readMPTFields(sequences, "mptSeqC")
+		if err != nil {
+			return err
+		}
+
+		count = set.number("n", 1, -1)
+		selected = set.number("c", 1, 0)
+		if count < 1 || count > 99 || selected < 0 || selected >= count {
+			return errors.New("MPTM: invalid saved sequence")
+		}
+	}
+
+	for _, option := range features {
+		if choice, ok := option.(itFeature.Sequence); ok {
+			selected = choice.Index
+		}
+	}
+
+	if selected < 0 || selected >= count {
+		return fmt.Errorf("MPTM: sequence %d outside %d sequences", selected, count)
+	}
+
+	if set == nil {
+		orders := fields.value("2")
+		if len(orders) < 2 {
+			return errors.New("MPTM: missing sequence data")
+		}
+
+		return setMPTOrders(data, int(binary.LittleEndian.Uint16(orders)), orders[2:])
+	}
+
+	for number := range count {
+		sequence, err := readMPTFields(set.value(string([]byte{byte(number)})), "mptSeq")
+		if err != nil {
+			return fmt.Errorf("MPTM sequence %d: %w", number, err)
+		}
+
+		length := sequence.number("l", 2, -1)
+		orders := sequence.value("a")
+		restart := sequence.number("r", 2, 0)
+		speed := sequence.number("s", 4, 0)
+		tempo := sequence.number("t", 4, 0)
+		if length < 0 || len(orders) != 2*length || restart < 0 || restart >= max(1, length) || speed < 0 || tempo < 0 {
+			return fmt.Errorf("MPTM: invalid sequence %d", number)
+		}
+
+		if number != selected {
+			continue
+		}
+
+		if err := setMPTOrders(data, length, orders); err != nil {
+			return err
+		}
+
+		data.RestartOrder = index.Order(restart)
+		if speed > 0 {
+			data.InitialTempo = speed
+		}
+
+		if tempo > 0 {
+			if tempo < song.TempoPrecision || tempo > song.MaxExtendedBPM*song.TempoPrecision {
+				return fmt.Errorf("MPTM: unsupported sequence tempo %d", tempo)
+			}
+
+			data.InitialBPM = tempo / song.TempoPrecision
+			data.Timing.Fraction = tempo % song.TempoPrecision
+		}
+	}
+
+	return nil
+}
+
+func setMPTOrders[TPeriod period.Period](data *layout.Song[TPeriod], count int, orders []byte) error {
+	if count < 1 || count > 256 || len(orders) != count*2 {
+		return fmt.Errorf("MPTM: unsupported or incomplete order list of length %d", count)
+	}
+
+	data.OrderList = make([]index.Pattern, count)
+	for order := range count {
+		pattern := binary.LittleEndian.Uint16(orders[order*2:])
+		switch pattern {
+		case 0xfffe:
+			data.OrderList[order] = index.NextPattern
+		case 0xffff:
+			data.OrderList[order] = index.InvalidPattern
+		default:
+			if int(pattern) >= len(data.Patterns) || pattern >= uint16(index.NextPattern) || len(data.Patterns[pattern]) > 256 {
+				return fmt.Errorf("MPTM: unsupported pattern %d at order %d", pattern, order)
+			}
+
+			data.OrderList[order] = index.Pattern(pattern)
+		}
+	}
+
+	return nil
+}

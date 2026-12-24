@@ -47,6 +47,14 @@ func normalized(value float32) float32 {
 	return min(max(value, 0), 1)
 }
 
+func (params *parameters) GetParameter(index int) (float32, bool) {
+	if index < 0 || index >= len(params.values) {
+		return 0, false
+	}
+
+	return params.values[index], true
+}
+
 func (params *parameters) SetParameter(index int, value float32) bool {
 	if index < 0 || index >= len(params.values) {
 		return false

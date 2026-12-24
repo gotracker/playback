@@ -398,6 +398,10 @@ func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod
 }
 
 func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
+	return readITBase(r, features, false)
+}
+
+func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, error) {
 	var source io.ReaderAt
 	if input, ok := r.(interface {
 		io.ReaderAt
@@ -412,6 +416,10 @@ func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
 	head, err := itfile.ReadModuleHeader(io.TeeReader(r, &prefix))
 	if err != nil {
 		return nil, err
+	}
+
+	if !mptm && MPTMHeader(prefix.Bytes()) {
+		return nil, errors.New("MPTM requires the mptm loader")
 	}
 
 	var metadata bytes.Buffer

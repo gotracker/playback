@@ -47,6 +47,7 @@ type Data[TPeriod period.Period] struct {
 	VolPan          uint8
 	Effect          Command
 	EffectParameter DataEffect
+	Control         ParameterControl[TPeriod]
 }
 
 // HasNote returns true if there exists a note on the channel
@@ -90,7 +91,7 @@ func (d Data[TPeriod]) GetVolume() itVolume.Volume {
 
 // HasCommand returns true if there exists a effect on the channel
 func (d Data[TPeriod]) HasCommand() bool {
-	if d.What.HasCommand() {
+	if d.Control.Slot != 0 || d.What.HasCommand() {
 		return true
 	}
 
@@ -129,6 +130,10 @@ func (Data[TPeriod]) getNoteString(n note.Note) string {
 }
 
 func (d Data[TPeriod]) String() string {
+	if d.Control.Slot != 0 {
+		return d.Control.String()
+	}
+
 	pieces := []string{
 		"...", // note
 		"..",  // inst

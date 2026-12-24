@@ -2,6 +2,7 @@ package machine
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/frequency"
@@ -15,6 +16,7 @@ type echoSlot struct {
 	inputLatency, outputLatency, returnDelay int
 	latencyTarget                            *echoSlot
 	processor                                plugin.Processor
+	lastParameters                           map[int]float32
 	hosted                                   bool
 	plate                                    bool
 	depth                                    uint8
@@ -274,9 +276,61 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	return nil
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ApplyParameterControl(slot uint32, parameter int, target float32, smooth bool) error {
+	if slot == 0 || slot >= uint32(len(m.echoes.slots)) || m.echoes.slots[slot] == nil {
+		return nil
+	}
+
+	if smooth {
+		left := m.TicksLeftOnRow() + m.repeats*(m.tempo+m.extraTicks)
+		if left > 1 {
+			value, ok := m.echoes.slots[slot].parameter(parameter)
+			if !ok {
+				return fmt.Errorf("MPTM: cannot read slot %d parameter %d for PCS", slot, parameter)
+			}
+
+			target = value + (target-value)/float32(left)
+		}
+	}
+
+	m.SetPluginParameter(slot, parameter, target)
+	return nil
+}
+
+func (processor *echoSlot) parameter(parameter int) (float32, bool) {
+	if processor.processor == nil {
+		params := processor.settings
+		values := [...]float32{params.WetDryMix, params.Feedback, params.LeftDelay, params.RightDelay, params.PanDelay}
+		if parameter < 0 || parameter >= len(values) {
+			return 0, false
+		}
+
+		return values[parameter], true
+	}
+
+	if source, ok := processor.processor.(interface{ GetParameter(int) (float32, bool) }); ok {
+		return source.GetParameter(parameter)
+	}
+
+	value, ok := processor.lastParameters[parameter]
+	return value, ok
+}
+
 func (processor *echoSlot) SetParameter(parameter int, value float32) bool {
 	if processor.processor != nil {
-		return processor.processor.SetParameter(parameter, value)
+		if !processor.processor.SetParameter(parameter, value) {
+			return false
+		}
+
+		if _, ok := processor.processor.(interface{ GetParameter(int) (float32, bool) }); !ok {
+			if processor.lastParameters == nil {
+				processor.lastParameters = make(map[int]float32)
+			}
+
+			processor.lastParameters[parameter] = value
+		}
+
+		return true
 	}
 
 	if !processor.settings.SetParameter(parameter, value) {

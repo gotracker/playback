@@ -34,6 +34,7 @@ type Song[TPeriod period.Period] struct {
 	common.BaseSong[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]
 
 	InstrumentNoteMap map[uint8]SemitoneSamples
+	TunedPeriods      map[uint8]*[120]TPeriod
 	ChannelSettings   []ChannelSetting
 	SampleMix         *song.SampleMix
 	FilterPlugins     map[int]filter.Info
@@ -167,6 +168,15 @@ func (s Song[TPeriod]) GetChannelSettings(channelNum index.Channel) song.Channel
 func (s Song[TPeriod]) IsUnmappedKey(instID int, key note.Semitone) bool {
 	keyboard, exists := s.InstrumentNoteMap[uint8(instID)]
 	return exists && (int(key) >= len(keyboard) || keyboard[key] == 0)
+}
+
+func (s *Song[TPeriod]) TunedPeriod(instrument int, key note.Semitone) (TPeriod, bool) {
+	if table := s.TunedPeriods[uint8(instrument)]; table != nil && int(key) < len(table) {
+		return table[key], !table[key].IsInvalid()
+	}
+
+	var empty TPeriod
+	return empty, false
 }
 
 func (s Song[TPeriod]) GetInstrument(instID int, st note.Semitone) (instrument.InstrumentIntf, note.Semitone) {

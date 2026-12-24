@@ -191,6 +191,16 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) deco
 		}
 	}
 
+	if m.ticker.mode == LoopIT && inst != nil && (normal || na == note.ActionRetrigger) {
+		if source, ok := m.instrumentSource(c.card).(interface {
+			TunedPeriod(int, note.Semitone) (TPeriod, bool)
+		}); ok {
+			if pitch, found := source.TunedPeriod(c.prev.InstrumentNumber, c.prev.Semitone); found {
+				changeNote.Period.Set(pitch)
+			}
+		}
+	}
+
 	if na != note.ActionContinue {
 		changeNote.ActionTick.Set(ActionTick{Action: na, Tick: 0})
 		if na == note.ActionRetrigger {

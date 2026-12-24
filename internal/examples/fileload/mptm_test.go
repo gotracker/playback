@@ -1,0 +1,381 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
+
+	"github.com/gotracker/playback/format"
+	"github.com/gotracker/playback/format/it"
+	itFeature "github.com/gotracker/playback/format/it/feature"
+	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/player/machine"
+	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/song"
+)
+
+type mptField struct {
+	id   string
+	data []byte
+}
+
+func mptBlock(id string, fields ...mptField) []byte {
+	block := append([]byte{'2', '2', '8', byte(len(id))}, id...)
+	block = append(block, 0x1f, 8, 0, 1, 0x4a, 0, 0xcc, 4, 1)
+	block = binary.LittleEndian.AppendUint16(block, uint16(len(fields))<<2|1)
+	mapPointer := len(block)
+	block = binary.LittleEndian.AppendUint64(block, 0)
+	var directory []byte
+	for _, field := range fields {
+		directory = append(directory, byte(len(field.id)<<1))
+		directory = append(directory, field.id...)
+		directory = binary.LittleEndian.AppendUint16(directory, uint16(len(block))<<2|1)
+		directory = binary.LittleEndian.AppendUint16(directory, uint16(len(field.data))<<2|1)
+		block = append(block, field.data...)
+	}
+
+	binary.LittleEndian.PutUint64(block[mapPointer:], uint64(len(block))<<2|3)
+	return append(block, directory...)
+}
+
+func mptSequences() []byte {
+	first := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{0, 0}})
+	second := mptBlock("mptSeq",
+		mptField{"l", []byte{3, 0}}, mptField{"a", []byte{0xfe, 0xff, 0, 0, 0xff, 0xff}},
+		mptField{"s", []byte{3, 0, 0, 0}}, mptField{"r", []byte{1, 0}},
+		mptField{"t", binary.LittleEndian.AppendUint32(nil, 100*song.TempoPrecision)})
+	return mptBlock("mptSeqC", mptField{"n", []byte{2}}, mptField{"c", []byte{1}},
+		mptField{"\x00", first}, mptField{"\x01", second})
+}
+
+func mptModule(base, tail []byte) []byte {
+	module := slices.Clone(base)
+	binary.LittleEndian.PutUint16(module[40:], 0x891)
+	binary.LittleEndian.PutUint16(module[42:], 0x888)
+	return binary.LittleEndian.AppendUint32(append(module, tail...), uint32(len(base)))
+}
+
+func TestMPTMSequences(t *testing.T) {
+	base := timingIT(t, 150)
+	tail := mptBlock("mptm", mptField{"mptSeqC", mptSequences()})
+	for _, magic := range []string{"IMPM", "tpm."} {
+		copy(base, magic)
+		module := mptModule(base, tail)
+		for _, hint := range []string{"", ".MPTM"} {
+			saved, loader, err := format.LoadFromReader(hint, bytes.NewReader(module))
+			if err != nil || loader != it.MPTM {
+				t.Fatal(magic, hint, err)
+			}
+
+			restart := saved.(interface{ GetRestartOrder() index.Order }).GetRestartOrder()
+			if !slices.Equal(saved.GetOrderList(), []index.Pattern{index.NextPattern, 0, index.InvalidPattern}) || restart != 1 || saved.GetInitialTempo() != 3 || len(renderSequence(t, saved, 1)[0]) != 200 {
+				t.Fatal("saved sequence", saved.GetOrderList())
+			}
+
+			first, _, err := format.LoadFromReader(hint, bytes.NewReader(module), itFeature.Sequence{Index: 0})
+			if err != nil || !slices.Equal(first.GetOrderList(), []index.Pattern{0}) || len(renderSequence(t, first, 1)[0]) != 160 {
+				t.Fatal("explicit first sequence", err)
+			}
+		}
+
+		for _, selected := range []int{-1, 2} {
+			if _, _, err := format.LoadFromReader("", bytes.NewReader(module), itFeature.Sequence{Index: selected}); err == nil {
+				t.Error("accepted invalid sequence", selected)
+			}
+		}
+	}
+
+	for size := 0; size < len(tail); size++ {
+		if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, tail[:size]))); err == nil {
+			t.Fatal("accepted truncated map", size)
+		}
+	}
+}
+
+func mptInstrumentSong(t *testing.T, secondNote byte, rate uint32) []byte {
+	t.Helper()
+	var module bytes.Buffer
+	write := func(parts ...any) {
+		t.Helper()
+		for _, part := range parts {
+			if err := binary.Write(&module, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	header := itfile.ModuleHeader{OrderCount: 1, InstrumentCount: 1, SampleCount: 1, PatternCount: 2, Flags: 13, InitialSpeed: 2, InitialTempo: 125, GlobalVolume: 128, MixingVolume: 128, PanningSeparation: 128}
+	copy(header.IMPM[:], "IMPM")
+	header.ChannelPan[0], header.ChannelPan[1] = 32, 32
+	header.ChannelVol[0], header.ChannelVol[1] = 64, 64
+	write(header, byte(0))
+	pointers := module.Len()
+	write([4]uint32{}, []byte("CHFX"), uint32(8), [2]uint32{1, 0})
+	write([]byte("FX00"), uint32(156), []byte("OMXD"), uint32(0xef3e932c), [120]byte{}, uint32(24), [6]float32{0, 1, 0, 1, 1, 0})
+
+	var instrument [554]byte
+	copy(instrument[:], "IMPI")
+	instrument[24], instrument[25], instrument[30] = 128, 32, 1
+	for key := range 120 {
+		instrument[64+2*key], instrument[65+2*key] = byte(key), 1
+	}
+
+	binary.LittleEndian.PutUint32(module.Bytes()[pointers:], uint32(module.Len()))
+	write(instrument)
+	var sample [80]byte
+	copy(sample[:], "IMPS")
+	sample[17], sample[18], sample[19], sample[46] = 64, 0x11, 64, 1
+	sample[48], sample[56] = 64, 64
+	binary.LittleEndian.PutUint32(sample[60:], rate)
+	sampleOffset := module.Len()
+	binary.LittleEndian.PutUint32(module.Bytes()[pointers+4:], uint32(sampleOffset))
+	write(sample)
+	for pattern, key := range []byte{60, secondNote} {
+		binary.LittleEndian.PutUint32(module.Bytes()[pointers+8+4*pattern:], uint32(module.Len()))
+		write(uint16(8), uint16(4), uint32(0), []byte{0x81, 3, key, 1, 0, 0, 0, 0})
+	}
+
+	binary.LittleEndian.PutUint32(module.Bytes()[sampleOffset+72:], uint32(module.Len()))
+	for frame := range 64 {
+		module.WriteByte(byte(frame*3 + 1))
+	}
+
+	return module.Bytes()
+}
+
+func mptSongFields() []mptField {
+	sequence := func(pattern byte) []byte {
+		return mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{pattern, 0}})
+	}
+	sequences := mptBlock("mptSeqC", mptField{"n", []byte{2}}, mptField{"c", []byte{1}},
+		mptField{"\x00", sequence(0)}, mptField{"\x01", sequence(1)})
+	return []mptField{{"mptSeqC", sequences}}
+}
+
+func mptOverlay(events []byte) mptField {
+	pattern := mptBlock("mptP", mptField{"data", events})
+	return mptField{"mptPc", mptBlock("mptPc", mptField{"\x01\x00", pattern}, mptField{"num", []byte{2, 0}})}
+}
+
+func TestMPTMPattern(t *testing.T) {
+	base := mptInstrumentSong(t, 61, 8000)
+	load := func(fields ...mptField) machine.MachineTicker {
+		t.Helper()
+		module := mptModule(base, mptBlock("mptm", fields...))
+		data, _, err := format.LoadFromReader("", bytes.NewReader(module))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return player
+	}
+
+	control := load(mptSongFields()...)
+	events := []byte{0x82, 3, 0xfc, 1, 0, 0x82, 0x31, 0xfb, 3, 0xe7, 0, 2, 0, 0}
+	player := load(append(mptSongFields(), mptOverlay(events))...)
+	got, want := pullOutput(8000), pullOutput(8000)
+	for tick, level := range []float32{0, 0, 0.5, 1, 1, 1, 1, 1} {
+		if !control.(machine.PluginControl).SetPluginParameter(1, 0, level) {
+			t.Fatal("missing Echo processor")
+		}
+
+		if err := control.Tick(want); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Tick(got); err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(got.Stereo.Frames, want.Stereo.Frames) || (fmEnergy(got.Stereo.Frames) > 0) != (tick < 3) {
+			t.Fatal("overlay PCM", tick, level, fmEnergy(got.Stereo.Frames), fmEnergy(want.Stereo.Frames))
+		}
+	}
+}
+
+func mptTuningFields() []mptField {
+	tuning := mptBlock("CTB244RTI",
+		mptField{"0", []byte{12, 'J', 'I', '9'}}, mptField{"2", []byte{3, 0}},
+		mptField{"RTI1", []byte{0xc4, 0xff}}, mptField{"RTI2", []byte{1, 0}},
+		mptField{"RTI3", binary.LittleEndian.AppendUint32(nil, math.Float32bits(1.125))},
+		mptField{"RTI4", []byte{120, 0}})
+	collection := mptBlock("TC", mptField{"2", tuning})
+	return []mptField{{"0", collection}, {"1", []byte{1, 0, 3, 'J', 'I', '9', 7, 0, 7, 0}}}
+}
+
+func TestMPTMTuning(t *testing.T) {
+	fields := append(mptSongFields(), mptOverlay([]byte{0x82, 3, 0xfc, 1, 0, 0x82, 0x31, 0xfb, 3, 0xe7, 0, 0, 0}))
+	base := mptInstrumentSong(t, 61, 8000)
+	tuned := mptModule(base, mptBlock("mptm", append(fields, mptTuningFields()...)...))
+	play := func(raw []byte, first bool) [][]mixing.StereoFrame {
+		t.Helper()
+		data, _, err := format.LoadFromReader("", bytes.NewReader(raw))
+		if first {
+			data, _, err = format.LoadFromReader("mptm", bytes.NewReader(raw), itFeature.Sequence{Index: 0})
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return renderSequence(t, data, 6)
+	}
+
+	got := play(tuned, false)
+	want := play(mptModule(mptInstrumentSong(t, 60, 9000), mptBlock("mptm", fields...)), false)
+	plain := play(mptModule(base, mptBlock("mptm", fields...)), false)
+	first := play(tuned, true)
+	if slices.Equal(got[0], plain[0]) || fmEnergy(got[0]) == 0 || fmEnergy(first[0]) != 0 {
+		t.Fatal("tuning or second-sequence automation not audible")
+	}
+
+	for tick := range want {
+		if !slices.Equal(got[tick], want[tick]) {
+			t.Fatal("tuned note differs from 9000 Hz", tick)
+		}
+	}
+
+	missing := append(fields, mptTuningFields()[1])
+	if _, _, err := format.LoadFromReader("", bytes.NewReader(mptModule(base, mptBlock("mptm", missing...)))); err == nil {
+		t.Fatal("accepted unresolved tuning reference")
+	}
+}
+
+func TestMPTMRatioTables(t *testing.T) {
+	fields := append(mptSongFields(), mptOverlay([]byte{0x82, 3, 0xfc, 1, 0, 0, 0, 0}), mptTuningFields()[1])
+	load := func(kind byte, ratios []float32) ([]mixing.StereoFrame, error) {
+		t.Helper()
+		raw := []byte{byte(len(ratios) << 2)}
+		for _, ratio := range ratios {
+			raw = binary.LittleEndian.AppendUint32(raw, math.Float32bits(ratio))
+		}
+
+		items := []mptField{{"0", []byte{12, 'J', 'I', '9'}}, {"2", []byte{kind, 0}}, {"RTI0", raw}, {"RTI1", []byte{0xff, 0xff}}}
+		if kind == 1 {
+			items = append(items, mptField{"RTI3", binary.LittleEndian.AppendUint32(nil, math.Float32bits(2))}, mptField{"RTI4", []byte{4, 0}})
+		}
+
+		collection := mptField{"0", mptBlock("TC", mptField{"2", mptBlock("CTB244RTI", items...)})}
+		module := mptModule(mptInstrumentSong(t, 61, 8000), mptBlock("mptm", append(fields, collection)...))
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(module))
+		if err != nil {
+			return nil, err
+		}
+
+		return renderSequence(t, data, 1)[0], nil
+	}
+
+	explicit, err := load(0, []float32{0.5625, 1, 1.125})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repeated, err := load(1, []float32{0.5625, 1})
+	if err != nil || !slices.Equal(explicit, repeated) || fmEnergy(repeated) == 0 {
+		t.Fatal("group did not repeat from the minimum note", err)
+	}
+
+	for _, invalid := range [][]float32{nil, {0}, {-1}, {float32(math.NaN())}, {float32(math.Inf(1))}} {
+		if _, err := load(0, invalid); err == nil {
+			t.Error("accepted invalid tuning ratios", invalid)
+		}
+	}
+}
+
+func TestMPTMUnsupported(t *testing.T) {
+	base := timingIT(t, 150)
+	pointer := binary.LittleEndian.Uint32(base[193:])
+	for encoding, want := range map[byte]string{0x80: "external sample 1", 0x40: "FM sample 1"} {
+		base[pointer+46] = encoding
+		module := mptModule(base, mptBlock("mptm", mptField{"mptSeqC", mptSequences()}))
+		if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Error(want, err)
+		}
+	}
+
+	base[pointer+46] = 1
+	for _, field := range []mptField{{"unknown", nil}, {"2", []byte{1, 0, 0, 1}}, {"2", []byte{2, 0, 0, 0}}} {
+		module := mptModule(base, mptBlock("mptm", field))
+		if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil {
+			t.Error("accepted unsupported data", field)
+		}
+	}
+}
+
+func TestMPTMLegacy(t *testing.T) {
+	base := timingIT(t, 150)
+	copy(base, "tpm.")
+	binary.LittleEndian.PutUint16(base[40:], 0x889)
+	const headerSize = 192
+	const wideSize = 10
+	wide := slices.Insert(slices.Clone(base), headerSize, make([]byte, wideSize-1)...)
+	binary.LittleEndian.PutUint16(wide[40:], 0x88d)
+	binary.LittleEndian.PutUint32(wide[headerSize+2:], 1)
+	for _, offset := range []int{headerSize + wideSize, headerSize + wideSize + 4, headerSize + wideSize + 8 + 72} {
+		binary.LittleEndian.PutUint32(wide[offset:], binary.LittleEndian.Uint32(wide[offset:])+wideSize-1)
+	}
+
+	wide = binary.LittleEndian.AppendUint32(append(wide, mptBlock("mptm")...), uint32(len(wide)))
+	for _, module := range [][]byte{base, wide} {
+		for _, hint := range []string{"", "mptm"} {
+			data, loader, err := format.LoadFromReader(hint, bytes.NewReader(module))
+			if err != nil || loader != it.MPTM || !slices.Equal(data.GetOrderList(), []index.Pattern{0}) || fmEnergy(renderSequence(t, data, 1)[0]) == 0 {
+				t.Error(hint, len(module), err)
+			}
+		}
+	}
+}
+
+func TestMPTMInvalidPattern(t *testing.T) {
+	base := mptInstrumentSong(t, 61, 8000)
+	for _, events := range [][]byte{
+		{0, 0, 0}, {0, 0, 0, 0, 0}, {0x82, 3, 61, 1, 0, 0, 0, 0},
+		{0x82, 0x40}, {0x82, 0x3f, 0xfc}, {0x83, 3, 0xfc, 1, 0, 0, 0, 0},
+		{0x82, 0x33, 0xfb, 1, 3, 0xe8, 0, 0, 0, 0},
+	} {
+		fields := append(mptSongFields(), mptOverlay(events))
+		module := mptModule(base, mptBlock("mptm", fields...))
+		if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "MPTM pattern") {
+			t.Error("invalid overlay", events, err)
+		}
+	}
+}
+
+func TestMPTMDetection(t *testing.T) {
+	plain := append(timingIT(t, 150), "STPM..TD\x02\x00\x90\x01"...)
+	if _, _, err := format.LoadFromReader("", bytes.NewReader(plain)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(plain)); err == nil {
+		t.Fatal("accepted ordinary IT as MPTM")
+	}
+
+	for _, magic := range []string{"IMPM", "tpm."} {
+		module := timingIT(t, 150)
+		copy(module, magic)
+		binary.LittleEndian.PutUint16(module[40:], 0x891)
+		offset := len(module)
+		module = append(module, "228\x04mptm"...)
+		module = binary.LittleEndian.AppendUint32(module, uint32(offset))
+		for _, hint := range []string{"", "mptm"} {
+			if _, _, err := format.LoadFromReader(hint, bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "MPTM") {
+				t.Errorf("%s hint %q: expected incomplete MPTM error, got %v",
+					magic,
+					hint,
+					err)
+			}
+		}
+	}
+}
