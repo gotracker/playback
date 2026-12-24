@@ -2074,6 +2074,33 @@ func TestStatefulSeekTransport(t *testing.T) {
 	}
 }
 
+func TestStatefulSeekCard(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{{inst: 1}, {}}).(*layout.Song[period.Linear])
+	data.ChannelPlugins = []uint32{1}
+	var host seekRecorder
+	user := settings.UserSettings{
+		Cards: []settings.Platform{settings.PlatformSB16},
+		ConfigureCard: func(card *settings.UserSettings) {
+			card.SlotHost = &host
+			card.Transport.Observer = &host
+		},
+	}
+
+	player, err := machine.NewMachine(data, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seek := player.(machine.SeekControl)
+	if _, err := seek.FramesTo(0, 1, 8000, 6); err != nil || len(host.instances) != 1 || len(host.transport) != 0 {
+		t.Fatal("card reconnected live endpoints", err, len(host.instances), host.transport)
+	}
+
+	if err := seek.SeekTo(0, 1, 8000, 6); err != nil || len(host.instances) != 2 || len(host.transport) != 0 {
+		t.Fatal("card pre-roll was not isolated", err, len(host.instances), host.transport)
+	}
+}
+
 func TestStatefulSeekAutomation(t *testing.T) {
 	data := trackerSequence("it", []sequenceCell{
 		{inst: 1, command: 26, param: 10}, {command: 28, param: 40}, {command: 26, param: 70}, {},

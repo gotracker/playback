@@ -67,12 +67,23 @@ func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) preroll(order index.Or
 		return nil, 0, ErrUnreachable
 	}
 
+	isolate := func(user *settings.UserSettings) {
+		user.Start.Order.Reset()
+		user.Start.Row.Reset()
+		user.Transport.Observer, user.Transport.QueuedFrames = seekProcessor(nil), nil
+		user.Tracer, user.MissingPlugin, user.VST2Host = nil, nil, nil
+		user.SlotHost = &player.echoes
+	}
+
 	user := player.original
-	user.Start.Order.Reset()
-	user.Start.Row.Reset()
-	user.Transport.Observer, user.Transport.QueuedFrames = seekProcessor(nil), nil
-	user.Tracer, user.MissingPlugin, user.VST2Host = nil, nil, nil
-	user.SlotHost = &player.echoes
+	isolate(&user)
+	if configure := user.ConfigureCard; configure != nil {
+		user.ConfigureCard = func(card *settings.UserSettings) {
+			configure(card)
+			isolate(card)
+		}
+	}
+
 	isolated, err := NewMachine(player.source, user)
 	if err != nil {
 		return nil, 0, err

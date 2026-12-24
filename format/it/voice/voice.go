@@ -49,6 +49,7 @@ type itVoice[TPeriod Period] struct {
 	random                  rand.PCG
 	initialRandom           rand.PCG
 	vibratoRandom           rand.PCG
+	vibratoFactory          func(string) (oscillator.Oscillator, error)
 	fadeOnEnvelopeEnd       bool
 
 	component.KeyModulator
@@ -155,6 +156,7 @@ func (v *itVoice[TPeriod]) sampleOscillator(name string) (oscillator.Oscillator,
 }
 
 func (v *itVoice[TPeriod]) bindCallbacks() {
+	v.vibratoFactory = v.sampleOscillator
 	v.fadeoutActive = v.getFadeoutEnabled
 	v.KeyModulator.Setup(component.KeyModulatorSettings{
 		Attack:          v.doAttack,
@@ -390,7 +392,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 		AutoVibratoConfig: inst.Static.AutoVibrato,
 		Mode:              mode,
 		SampleRate:        inst.SampleRate,
-		Factory:           v.sampleOscillator,
+		Factory:           v.vibratoFactory,
 	})
 
 	info := inst.GetVoiceFilterInfo()
@@ -551,6 +553,9 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		panSwing:                v.panSwing,
 		panEnabled:              v.panEnabled,
 		random:                  v.random,
+		initialRandom:           v.initialRandom,
+		vibratoRandom:           v.vibratoRandom,
+		vibratoFactory:          dst.vibratoFactory,
 		fadeOnEnvelopeEnd:       v.fadeOnEnvelopeEnd,
 		stopped:                 v.stopped,
 		amp:                     v.amp.Clone(),
@@ -561,7 +566,7 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		finalPeriod:             v.finalPeriod,
 		pitchRatio:              v.pitchRatio,
 		freq:                    v.freq.Clone(),
-		autoVibrato:             v.autoVibrato.Clone(),
+		autoVibrato:             v.autoVibrato.CloneWithFactory(dst.vibratoFactory),
 		pan:                     v.pan.Clone(),
 		pitchPan:                v.pitchPan.Clone(),
 		pitchEnv:                v.pitchEnv.Clone(nil),

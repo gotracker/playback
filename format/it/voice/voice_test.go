@@ -583,6 +583,15 @@ func TestITAutoVibratoClone(t *testing.T) {
 	if !different {
 		t.Fatal("outgoing voice restarted with incoming sweep")
 	}
+
+	previous := active.vibratoRandom
+	if err := past.autoVibrato.Reset(); err != nil {
+		t.Fatal(err)
+	}
+
+	if active.vibratoRandom != previous || past.initialRandom != active.initialRandom || past.vibratoRandom == previous {
+		t.Fatal("resetting a cloned oscillator must advance only its own seed generator")
+	}
 }
 
 func TestITHertzAutoVibrato(t *testing.T) {
