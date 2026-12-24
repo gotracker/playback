@@ -126,17 +126,18 @@ func (StringRow[TPeriod]) decodeChannel(cstr string) (channel.Data[TPeriod], err
 
 	// cmd
 	if cmd != "..." {
-		c := cmd[0]
-		i, err := strconv.ParseUint(cmd[1:], 16, 8)
+		marker := cmd[0]
+		parameter, err := strconv.ParseUint(cmd[1:], 16, 8)
 		if err != nil {
 			return d, err
 		}
 
 		d.What |= itfile.ChannelDataFlagCommand
-		if e := c - '@'; e < 26 {
-			d.Effect = channel.Command(e)
+		if (marker >= 'A' && marker <= 'Z') || marker == '\\' {
+			d.Effect = channel.Command(marker - '@')
 		}
-		d.EffectParameter = channel.DataEffect(i)
+
+		d.EffectParameter = channel.DataEffect(parameter)
 	}
 
 	return d, nil
