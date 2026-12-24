@@ -48,12 +48,13 @@ func (timing Timing) TickFrames(rate, bpm, speed, row int, clock *TickClock) int
 		}
 
 		units *= 60
+		clock.setDivisor(tempo*uint64(max(1, speed))*uint64(rows), max(1, timing.swingTotal))
 		if count := len(timing.swing); count != 0 {
 			weight := uint64(timing.swing[row%count]) * uint64(count)
 			units, clock.swingRemainder = scaleUnits(units, weight, clock.swingRemainder, timing.swingTotal)
 		}
 
-		return clock.frames(units, tempo*uint64(max(1, speed))*uint64(rows))
+		return clock.frames(units)
 
 	default:
 		return max(1, int(units*5/(2*tempo)))

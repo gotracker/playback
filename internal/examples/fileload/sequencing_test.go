@@ -3705,6 +3705,26 @@ func TestExtendedTempoOverrides(t *testing.T) {
 	}
 }
 
+func TestExtendedTempoChanges(t *testing.T) {
+	timing := song.Timing{Mode: song.TempoModern, RowsPerBeat: 4}
+	var clock song.TickClock
+	var frames int
+	for row := range 128 {
+		bpm := 127
+		if row == 1 {
+			bpm = 120
+		}
+
+		for range 7 {
+			frames += timing.TickFrames(48000, bpm, 7, row, &clock)
+		}
+	}
+
+	if frames != 726000 {
+		t.Fatalf("got %d frames after tempo changes, want 726000", frames)
+	}
+}
+
 func TestExtendedTempoIntegralBeat(t *testing.T) {
 	const modern = "STPM..MT\x01\x00\x02.BPR\x02\x00"
 	const uneven = "SWNG\x0e\x00\x03\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x03"
