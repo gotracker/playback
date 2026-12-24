@@ -61,8 +61,9 @@ sample mappings come from the IT base.
 
 The loader supports early `tpm.` versions `0x888` and `0x889` and serialized
 versions `0x88D` through `0x891`. Unsupported versions, incomplete extensions,
-unresolved tuning names, external or FM samples and pattern-specific timing
-overrides report errors. Selected sequences are limited to 256 orders, pattern
+unresolved tuning names, external or FM samples, instrument sample mappings
+above 255 and pattern-specific timing overrides report errors. Selected
+sequences are limited to 256 orders, pattern
 indices 0 through 253 and 256 rows per pattern. Unsupported extended data is
 not played as a plain IT approximation.
 

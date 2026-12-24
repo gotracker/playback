@@ -360,6 +360,44 @@ func TestMPTMTuning(t *testing.T) {
 	}
 }
 
+func TestMPTMWideSampleMap(t *testing.T) {
+	fields := append(mptSongFields(), mptTuningFields()...)
+	for _, marker := range []string{"XTPM", "MPTX"} {
+		base := mptInstrumentSong(t, 61, 8000)
+		instrument := int(binary.LittleEndian.Uint32(base[193:]))
+		copy(base[instrument+550:], marker)
+		for _, size := range []int{120, 119} {
+			high := instrument + 554
+			module := slices.Insert(slices.Clone(base), high, make([]byte, size)...)
+			for _, offset := range []int{197, 201, 205, high + size + 72} {
+				binary.LittleEndian.PutUint32(module[offset:], binary.LittleEndian.Uint32(module[offset:])+uint32(size))
+			}
+
+			load := func() error {
+				_, _, err := format.LoadFromReader("", bytes.NewReader(mptModule(module, mptBlock("mptm", fields...))))
+				return err
+			}
+
+			if size < 120 {
+				if err := load(); err == nil || !strings.Contains(err.Error(), "incomplete sample map") {
+					t.Error(marker, "truncated high bytes", err)
+				}
+
+				continue
+			}
+
+			if err := load(); err != nil {
+				t.Fatal(marker, "zero high bytes", err)
+			}
+
+			module[high+61] = 1
+			if err := load(); err == nil || !strings.Contains(err.Error(), "sample 257") {
+				t.Error(marker, "truncated sample number", err)
+			}
+		}
+	}
+}
+
 func TestMPTMUnusedTuning(t *testing.T) {
 	base := mptInstrumentSong(t, 60, 8000)
 	fields := append(mptSongFields(), mptTuningFields()[0])

@@ -467,6 +467,12 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 		source = bytes.NewReader(raw.Bytes())
 	}
 
+	if mptm {
+		if err := checkMPTKeyboards(file, source); err != nil {
+			return nil, err
+		}
+	}
+
 	var macros *channel.MacroTable
 	if head.Flags.IsReqEmbedMidi() || head.SpecialFlags.IsEmbedMidi() {
 		macros = embeddedMacros(file, start, metadata.Bytes())

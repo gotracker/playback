@@ -172,6 +172,47 @@ func checkMPTSamples(base []byte) error {
 	return nil
 }
 
+func checkMPTKeyboards(file *itfile.File, source io.ReaderAt) error {
+	if len(file.Instruments) > 255 {
+		return fmt.Errorf("MPTM: unsupported instrument count %d", len(file.Instruments))
+	}
+
+	for number, item := range file.Instruments {
+		instrument, ok := item.(*itfile.IMPIInstrument)
+		if !ok {
+			continue
+		}
+
+		if marker := string(instrument.Reserved226[:]); marker != "XTPM" && marker != "MPTX" {
+			continue
+		}
+
+		var high [len(instrument.NoteSampleKeyboard)]byte
+		start := int64(file.InstrumentPointers[number].Offset()) + int64(binary.Size(instrument))
+		end := start + int64(len(high))
+		for _, pointers := range [][]itfile.ParaPointer32{file.InstrumentPointers, file.SamplePointers, file.PatternPointers} {
+			for _, pointer := range pointers {
+				if offset := int64(pointer.Offset()); offset >= start && offset < end {
+					return fmt.Errorf("MPTM: incomplete sample map for instrument %d", number+1)
+				}
+			}
+		}
+
+		if _, err := source.ReadAt(high[:], start); err != nil {
+			return fmt.Errorf("MPTM: incomplete sample map for instrument %d: %w", number+1, err)
+		}
+
+		for key, upper := range high {
+			if upper != 0 {
+				sample := int(upper)<<8 | int(instrument.NoteSampleKeyboard[key].Sample)
+				return fmt.Errorf("MPTM: unsupported sample %d for instrument %d key %d", sample, number+1, key)
+			}
+		}
+	}
+
+	return nil
+}
+
 func normalizeMPTOrders(base []byte, fields mptFields) error {
 	const headerSize = 192
 	const vectorStart = headerSize + 6
