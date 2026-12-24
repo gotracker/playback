@@ -18,7 +18,12 @@ func (e OrderJump[TPeriod]) String() string {
 }
 
 func (e OrderJump[TPeriod]) RowEnd(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) error {
-	return m.SetOrder(index.Order(e))
+	order, _ := machine.ExtendedParameter(m, ch, int(e), 1)
+	if order > int(^index.Order(0)) {
+		return nil
+	}
+
+	return m.SetOrder(index.Order(order))
 }
 
 func (e OrderJump[TPeriod]) TraceData() string {

@@ -140,6 +140,16 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	})
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelMicroTuning(ch index.Channel, target, depth, ticks int) error {
+	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if tuned, ok := c.cv.(interface{ SetMicroTuning(int, int, int) }); ok {
+			tuned.SetMicroTuning(target, depth, ticks)
+		}
+
+		return nil
+	})
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelFinetune(ch index.Channel, fine note.Finetune) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		tuned, ok := m.ms.PeriodConverter.(finetuneConverter[TPeriod])

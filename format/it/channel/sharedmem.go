@@ -1,6 +1,9 @@
 package channel
 
 type SharedMemory struct {
+	InstrumentMode  bool
+	PitchWheelDepth uint8
+
 	// NoTempoSlides determines whether tempo slides should be ignored.
 	NoTempoSlides bool
 	// BasicVolumeColumn determines whether the tracker should use the basic volume column for note volume adjustments.

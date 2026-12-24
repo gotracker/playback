@@ -18,7 +18,12 @@ func (e RowJump[TPeriod]) String() string {
 }
 
 func (e RowJump[TPeriod]) RowEnd(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
-	return m.SetRow(index.Row(e), true)
+	row, _ := machine.ExtendedParameter(m, ch, int(e), 1)
+	if row > int(^index.Row(0)) {
+		return nil
+	}
+
+	return m.SetRow(index.Row(row), true)
 }
 
 func (e RowJump[TPeriod]) TraceData() string {

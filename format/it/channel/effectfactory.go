@@ -57,7 +57,14 @@ func EffectFactory[TPeriod period.Period](mem *Memory, data song.ChannelData[itV
 	}
 
 	d, _ := data.(Data[TPeriod])
+	if d.Effect == 'T'-'@' && d.EffectParameter < 0x20 && mem.Shared != nil && mem.Shared.NoTempoSlides {
+		d.Effect = 0
+	}
 
+	return effectFactory(mem, d)
+}
+
+func effectFactory[TPeriod period.Period](mem *Memory, d Data[TPeriod]) EffectIT {
 	if !d.What.HasCommand() && !d.What.HasVolPan() {
 		return nil
 	}
@@ -161,10 +168,6 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 		data.EffectParameter = mem.special.Coalesce(data.EffectParameter)
 		return specialEffect[TPeriod](data)
 	case 'T': // Set Tempo
-		if mem.Shared != nil && mem.Shared.NoTempoSlides && data.EffectParameter < 0x20 {
-			return nil
-		}
-
 		return SetTempo[TPeriod](data.EffectParameter)
 	case 'U': // Fine Vibrato
 		return FineVibrato[TPeriod](data.EffectParameter)
@@ -182,12 +185,16 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 		}
 
 		return MIDIMacro[TPeriod](data.EffectParameter)
+	case '@' + 0x1b:
+		return nil
 	case '@' + 28:
 		if mem.Shared != nil && mem.Shared.NoFilterMacros {
 			return nil
 		}
 
 		return SmoothMIDI[TPeriod](data.EffectParameter)
+	case '@' + 0x1e, '@' + 0x1f:
+		return microTuning[TPeriod]{command: data.Effect, param: data.EffectParameter}
 	default:
 	}
 	return UnhandledCommand[TPeriod]{Command: data.Effect, Info: data.EffectParameter}

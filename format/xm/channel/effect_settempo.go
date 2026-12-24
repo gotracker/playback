@@ -8,6 +8,7 @@ import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
+	"github.com/gotracker/playback/song"
 )
 
 // SetTempo defines a set tempo effect
@@ -21,6 +22,11 @@ func (e SetTempo[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod,
 	if e < 0x20 {
 		return nil
 	}
+
+	if bpm, extended := machine.ExtendedParameter(m, ch, int(e)-0x20, 1); extended {
+		return m.SetBPM(min(max(bpm, 32), song.MaxExtendedBPM))
+	}
+
 	return m.SetBPM(int(e))
 }
 

@@ -21,7 +21,7 @@ type Memory struct {
 	retrigVolumeSlide  memory.Value[DataEffect] `usage:"Qxy"`
 	tremolo            memory.Value[DataEffect] `usage:"Rxy"`
 	special            memory.Value[DataEffect] `usage:"Sxx"`
-	tempo              memory.Value[DataEffect] `usage:"Txx"`
+	tempo              memory.Value[int]        `usage:"Txx"`
 	globalVolumeSlide  memory.Value[DataEffect] `usage:"Wxy"`
 	panbrello          memory.Value[DataEffect] `usage:"Yxy"`
 	volChanVolumeSlide memory.Value[DataEffect] `usage:"vDxy"`
@@ -131,7 +131,7 @@ func (m *Memory) Tremolo(input DataEffect) (DataEffect, DataEffect) {
 }
 
 func (m *Memory) TempoDecrease(input DataEffect) DataEffect {
-	return m.tempo.Coalesce(input) & 0xf
+	return DataEffect(m.tempo.Coalesce(int(input)) & 0xf)
 }
 
 func (m *Memory) TempoIncrease(input DataEffect) DataEffect {
@@ -139,7 +139,7 @@ func (m *Memory) TempoIncrease(input DataEffect) DataEffect {
 		input |= 0x10
 	}
 
-	return m.tempo.Coalesce(input) & 0xf
+	return DataEffect(m.tempo.Coalesce(int(input)) & 0xf)
 }
 
 // GlobalVolumeSlide gets or sets the most recent non-zero value (or input) for Global Volume Slide
