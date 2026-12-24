@@ -177,6 +177,34 @@ func TestMPTMSequences(t *testing.T) {
 	}
 }
 
+func TestMPTMPatternCount(t *testing.T) {
+	for _, count := range []uint16{254, 255} {
+		base := mptInstrumentSong(t, 61, 8000)
+		extra := uint32(count-2) * 4
+		base = slices.Insert(base, 209, make([]byte, extra)...)
+		binary.LittleEndian.PutUint16(base[38:], count)
+		for _, pointer := range []int{193, 197, 201, 205} {
+			binary.LittleEndian.PutUint32(base[pointer:], binary.LittleEndian.Uint32(base[pointer:])+extra)
+		}
+
+		payload := binary.LittleEndian.Uint32(base[197:]) + 72
+		binary.LittleEndian.PutUint32(base[payload:], binary.LittleEndian.Uint32(base[payload:])+extra)
+		for pointer := uint32(209); pointer < 209+extra; pointer += 4 {
+			copy(base[pointer:pointer+4], base[205:209])
+		}
+
+		module := mptModule(base, mptBlock("mptm", mptField{"2", []byte{1, 0, 253, 0}}))
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(module))
+		if count == 254 {
+			if err != nil || !slices.Equal(data.GetOrderList(), []index.Pattern{253}) {
+				t.Error("highest supported pattern", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "pattern count") {
+			t.Error("accepted excess stored pattern", err)
+		}
+	}
+}
+
 func TestMPTMPatternRowLimit(t *testing.T) {
 	for _, rows := range []uint16{256, 257} {
 		base := mptInstrumentSong(t, 61, 8000)

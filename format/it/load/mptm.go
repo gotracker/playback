@@ -187,6 +187,10 @@ func checkMPTRecords(base []byte) error {
 		return fmt.Errorf("MPTM header: %w", err)
 	}
 
+	if header.PatternCount > uint16(index.NextPattern) {
+		return fmt.Errorf("MPTM: unsupported pattern count %d, maximum is %d", header.PatternCount, index.NextPattern)
+	}
+
 	start := binary.Size(header) + int(header.OrderCount) + 4*int(header.InstrumentCount)
 	patterns := start + 4*int(header.SampleCount)
 	tableEnd := patterns + 4*int(header.PatternCount)
