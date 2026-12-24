@@ -393,6 +393,34 @@ func TestMPTMSequenceTempo(t *testing.T) {
 	}
 }
 
+func TestMPTMSharedSpeed(t *testing.T) {
+	const speedOffset = 50
+	const override = 3
+	first := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{0, 0}},
+		mptField{"s", binary.LittleEndian.AppendUint32(nil, override)})
+	second := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{1, 0}})
+	set := mptBlock("mptSeqC", mptField{"n", []byte{2}}, mptField{"c", []byte{0}},
+		mptField{"\x00", first}, mptField{"\x01", second})
+	for _, speed := range []byte{0, 2} {
+		base := mptInstrumentSong(t, 60, 8000)
+		base[speedOffset] = speed
+		module := mptModule(base, mptBlock("mptm", mptField{"mptSeqC", set}))
+		saved, _, savedErr := format.LoadFromReader("", bytes.NewReader(module))
+		selected, _, selectedErr := format.LoadFromReader("mptm", bytes.NewReader(module), itFeature.Sequence{Index: 1})
+		if speed == 0 {
+			if savedErr == nil || selectedErr == nil {
+				t.Error("invalid inherited speed", savedErr, selectedErr)
+			}
+
+			continue
+		}
+
+		if savedErr != nil || selectedErr != nil || saved.GetInitialTempo() != override || selected.GetInitialTempo() != int(speed) {
+			t.Error("sequence speeds", speed, savedErr, selectedErr)
+		}
+	}
+}
+
 func TestMPTMSequenceSpeed(t *testing.T) {
 	for _, speed := range []uint32{0, 1, 255, 256, math.MaxUint32} {
 		sequence := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{0, 0}},
@@ -1479,6 +1507,34 @@ func TestMPTMSampleOverlap(t *testing.T) {
 	binary.LittleEndian.PutUint32(base[sample+64+72:], sample+1)
 	if err := load(); err == nil || !strings.Contains(err.Error(), "sample 1 overlaps") {
 		t.Error("one-byte overlap", err)
+	}
+}
+
+func TestMPTMOrphanedLegacyTuning(t *testing.T) {
+	for _, tail := range [][]byte{[]byte("HSCT\x01\x00\x00\x00"), mptBlock("TC")} {
+		ordinary := timingIT(t, 150)
+		if _, loader, err := format.LoadFromReader("", bytes.NewReader(append(ordinary, tail...))); err != nil || loader != it.IT {
+			t.Error("ordinary IT", err)
+		}
+
+		for _, signature := range []string{"tpm.", "IMPM"} {
+			base := timingIT(t, 150)
+			copy(base, signature)
+			binary.LittleEndian.PutUint16(base[40:], 0x889)
+			binary.LittleEndian.PutUint16(base[42:], 0x888)
+			for _, properties := range []string{"", "STPM..TD\x02\x00\x90\x01"} {
+				module := append(append(slices.Clone(base), properties...), tail...)
+				if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "MPTM") {
+					t.Error("missing tuning footer", signature, properties, string(tail[:4]), err)
+				}
+			}
+
+			property := binary.LittleEndian.AppendUint16([]byte("STPMTEST"), uint16(len(tail)))
+			module := append(base, append(property, tail...)...)
+			if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err != nil {
+				t.Error("embedded property value", signature, err)
+			}
+		}
 	}
 }
 

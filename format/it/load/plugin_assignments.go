@@ -109,7 +109,7 @@ func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []b
 	}
 
 	properties := io.NewSectionReader(source, int64(end), math.MaxInt64-int64(end))
-	orphaned, err := props.ReadUntilMPTM(properties, len(file.Instruments))
+	orphaned, err := props.ReadUntilMPTM(properties, len(file.Instruments), hasLegacyMPTTunings(file.Head.TrackerVersion))
 	if mptm && err != nil {
 		return props, fmt.Errorf("MPTM: incomplete OpenMPT properties: %w", err)
 	}

@@ -30,6 +30,10 @@ func MPTMHeader(header []byte) bool {
 	return bytes.HasPrefix(header, []byte("tpm.")) || len(header) >= mptmVersionOffset+2 && bytes.HasPrefix(header, []byte("IMPM"))
 }
 
+func hasLegacyMPTTunings(version uint16) bool {
+	return version >= 0x888 && version < 0x88d
+}
+
 func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 	var position, end int64
 	var err error
@@ -75,7 +79,7 @@ func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 				return nil, -1, err
 			}
 
-			if version >= 0x888 && version < 0x88d {
+			if hasLegacyMPTTunings(version) {
 				for _, marker := range []string{"HSCT", "228\x02TC"} {
 					width := min(int(length), len(marker))
 					if string(signature[:width]) != marker[:width] {
@@ -477,6 +481,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 	}
 
 	sharedRestart := int(data.RestartOrder)
+	sharedSpeed := data.InitialTempo
 	for number := range count {
 		sequence, err := readMPTFields(set.value(string([]byte{byte(number)})), "mptSeq")
 		if err != nil {
@@ -486,7 +491,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		length := sequence.number("l", 2, -1)
 		orders := sequence.value("a")
 		restart := sequence.number("r", 2, sharedRestart)
-		speed := sequence.number("s", 4, data.InitialTempo)
+		speed := sequence.number("s", 4, sharedSpeed)
 		tempo := sequence.number("t", 4, 0)
 		if speed < 1 || speed > 255 {
 			return fmt.Errorf("MPTM: unsupported speed %d in sequence %d", speed, number)

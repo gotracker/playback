@@ -27,10 +27,10 @@ type OpenMPTProperties struct {
 }
 
 func (props *OpenMPTProperties) Read(reader io.Reader, instruments int) {
-	props.ReadUntilMPTM(reader, instruments)
+	props.ReadUntilMPTM(reader, instruments, false)
 }
 
-func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int) (bool, error) {
+func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int, legacyTunings bool) (bool, error) {
 	var tag [4]byte
 	started, songProperties := false, false
 	for {
@@ -40,6 +40,10 @@ func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int)
 		}
 
 		if err != nil {
+			if legacyTunings && err == io.ErrUnexpectedEOF && (strings.HasPrefix("HSCT", string(tag[:size])) || strings.HasPrefix("228", string(tag[:size]))) {
+				return true, err
+			}
+
 			if !started && err == io.ErrUnexpectedEOF && !strings.HasPrefix("STPM", string(tag[:size])) && !strings.HasPrefix("XTPM", string(tag[:size])) {
 				return false, nil
 			}
@@ -48,6 +52,11 @@ func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int)
 		}
 
 		switch {
+		case legacyTunings && string(tag[:]) == "HSCT":
+			return true, nil
+		case legacyTunings && string(tag[:]) == "228\x02":
+			size, err := io.ReadFull(reader, tag[:2])
+			return strings.HasPrefix("TC", string(tag[:size])), err
 		case string(tag[:]) == "228\x04":
 			size, err := io.ReadFull(reader, tag[:])
 			return strings.HasPrefix("mptm", string(tag[:size])), err
