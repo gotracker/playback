@@ -34,6 +34,11 @@ func (e VolEff[TPeriod]) TraceData() string {
 func (e VolEff[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
 	if delay, ok := e.eff.(interface{ startTick() int }); ok && len(e.Effects) == 2 {
 		start := delay.startTick()
+		combined, delayCut := delay.(DelayCut[TPeriod])
+		if clock, ok := m.(interface{ TicksLeftOnRow() int }); delayCut && ok && start >= tick+clock.TicksLeftOnRow() {
+			tick = m.GetPosition().Tick
+		}
+
 		if command, ok := e.Effects[0].(interface {
 			Tick(index.Channel, machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], int) error
 		}); ok && tick >= start {
@@ -42,7 +47,7 @@ func (e VolEff[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVol
 			}
 		}
 
-		if combined, ok := delay.(DelayCut[TPeriod]); ok {
+		if delayCut {
 			return combined.Tick(ch, m, tick)
 		}
 

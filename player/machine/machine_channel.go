@@ -447,9 +447,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Appl
 		if err := m.SetChannelNoteAction(ch, note.ActionRetrigger, tick+cycle); err != nil {
 			return err
 		}
+		current.target.Pos.Set(sampling.Pos{})
 	}
 
-	if tick == start+duration && (duration != 0 || !current.noteAttack) {
+	if tick == start+duration && !current.noteAttack {
 		return m.ChannelStop(ch)
 	}
 

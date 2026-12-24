@@ -307,8 +307,8 @@ On a sounding note, `S9F` reverses at the current position and `S9E` resumes
 forward motion there. Other voices using the same sample are unaffected.
 
 IT `0x1D xy` delays a note until tick `x` and uses the `SCx` cut path at
-tick `x + y`. A zero delay starts immediately. A zero duration cuts an
-existing note without silencing a new attack on that tick. A pattern delay
+tick `x + y`. A zero delay starts immediately. The cut affects an existing
+note, not a new attack on the same tick, including when `y` is zero. A pattern delay
 can repeat a delayed onset, but the cut is timed from the original row start
 and never carries into the next row.
 
