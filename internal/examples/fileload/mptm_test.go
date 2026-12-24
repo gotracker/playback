@@ -832,6 +832,38 @@ func TestMPTMTunedEnvelope(t *testing.T) {
 	}
 }
 
+func TestMPTMTunedFinetune(t *testing.T) {
+	for _, tuned := range []bool{false, true} {
+		for _, held := range []bool{true, false} {
+			base := mptInstrumentSong(t, 60, 8000, 'S'-'@', 0x29)
+			if held {
+				base = mptSecondPattern(base, 3, []byte{0x81, 3, 60, 1, 0, 0x81, 8, 'S' - '@', 0x29, 0, 0})
+			}
+
+			fields := mptSongFields()
+			if tuned {
+				fields = append(fields, mptTuningFields()...)
+			}
+
+			data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			player, err := machine.NewMachine(data, settings.UserSettings{})
+			for range 3 {
+				if err == nil {
+					err = player.Tick(pullOutput(8000))
+				}
+			}
+
+			if tuned && (err == nil || !strings.Contains(err.Error(), "tuned finetune")) || !tuned && err != nil {
+				t.Error("S29", tuned, held, err)
+			}
+		}
+	}
+}
+
 func TestMPTMFinishedTuning(t *testing.T) {
 	fields := append(mptSongFields(), mptTuningFields()...)
 	for _, command := range []byte{'E', 'F', 'G', 'H', 'U'} {

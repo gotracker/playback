@@ -152,6 +152,23 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelFinetune(ch index.Channel, fine note.Finetune) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if m.ticker.mode == LoopIT {
+			if m.hasChannelTuning(c) {
+				return errors.New("MPTM: tuned finetune (S2x) is unsupported")
+			}
+
+			inst, pending := c.newNote.Inst.Get()
+			if !pending {
+				inst = c.target.Inst
+			}
+
+			if inst != nil {
+				inst.SetFinetune(fine)
+			}
+
+			return nil
+		}
+
 		tuned, ok := m.ms.PeriodConverter.(finetuneConverter[TPeriod])
 		if !ok || c.target.Inst == nil {
 			return nil

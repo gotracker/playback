@@ -55,8 +55,8 @@ tempo. Extended `PC` and `PCS` cells set or slide a plugin parameter without
 playing a note. A smooth change needs a readable starting value or a previous
 parameter write. Instrument tunings can use explicit ratios, repeating groups
 or geometric scales in frequency-based playback. Notes and arpeggios use the
-assigned tuning. Portamento and vibrato commands on a tuned instrument report
-playback errors. Tuned instruments with sample auto-vibrato or active pitch
+assigned tuning. Portamento, vibrato and `S2x` finetune commands on a tuned
+instrument report playback errors. Tuned instruments with sample auto-vibrato or active pitch
 envelopes are rejected at load time. Enabling a tuned pitch envelope during
 playback also reports an error. Filter envelopes remain supported.
 
