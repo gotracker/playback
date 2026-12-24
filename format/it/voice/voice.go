@@ -16,11 +16,13 @@ import (
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
+	oscillatorImpl "github.com/gotracker/playback/oscillator"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/autovibrato"
 	"github.com/gotracker/playback/voice/component"
 	"github.com/gotracker/playback/voice/fadeout"
+	"github.com/gotracker/playback/voice/oscillator"
 	"github.com/gotracker/playback/voice/types"
 	"github.com/heucuva/optional"
 )
@@ -46,6 +48,7 @@ type itVoice[TPeriod Period] struct {
 	panEnabled              bool
 	random                  rand.PCG
 	initialRandom           rand.PCG
+	vibratoRandom           rand.PCG
 	fadeOnEnvelopeEnd       bool
 
 	component.KeyModulator
@@ -112,6 +115,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 	}
 
 	v.initialRandom = v.random
+	v.vibratoRandom = v.initialRandom
 	v.bindCallbacks()
 
 	v.amp.Setup(component.AmpModulatorSettings[itVolume.FineVolume, itVolume.Volume]{
@@ -138,7 +142,16 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 func (v *itVoice[TPeriod]) RestoreRandomSeed(source any) {
 	if original, ok := source.(*itVoice[TPeriod]); ok {
 		v.initialRandom, v.random = original.initialRandom, original.initialRandom
+		v.vibratoRandom = v.initialRandom
 	}
+}
+
+func (v *itVoice[TPeriod]) sampleOscillator(name string) (oscillator.Oscillator, error) {
+	if name != "autovibrato" {
+		return itOscillator.OscillatorFactory(name)
+	}
+
+	return oscillatorImpl.NewSeededImpulseOscillator(1, v.vibratoRandom.Uint64(), v.vibratoRandom.Uint64()), nil
 }
 
 func (v *itVoice[TPeriod]) bindCallbacks() {
@@ -377,7 +390,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 		AutoVibratoConfig: inst.Static.AutoVibrato,
 		Mode:              mode,
 		SampleRate:        inst.SampleRate,
-		Factory:           itOscillator.OscillatorFactory,
+		Factory:           v.sampleOscillator,
 	})
 
 	info := inst.GetVoiceFilterInfo()

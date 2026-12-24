@@ -74,9 +74,13 @@ func NewImpulseTrackerOscillator(mul uint8) oscillator.Oscillator {
 	return newImpulseOscillator(mul)
 }
 
-func newImpulseOscillator(mul uint8) *impulseOscillator {
-	initial := *rand.NewPCG(rand.Uint64(), rand.Uint64())
+func NewSeededImpulseOscillator(mul uint8, first, second uint64) oscillator.Oscillator {
+	initial := *rand.NewPCG(first, second)
 	return &impulseOscillator{Mul: mul, random: initial, initial: initial}
+}
+
+func newImpulseOscillator(mul uint8) *impulseOscillator {
+	return NewSeededImpulseOscillator(mul, rand.Uint64(), rand.Uint64()).(*impulseOscillator)
 }
 
 func (osc *impulseOscillator) RestoreRandomSeed(source any) {

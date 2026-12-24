@@ -1830,8 +1830,77 @@ func (host *seekRecorder) SetParameter(parameter int, value float32) bool {
 	return true
 }
 
+type seekVST struct {
+	hostedInstrument
+	replacement *seekVST
+	fail        bool
+}
+
+func (host *seekVST) ResolveVST2(plugin.VST2Identity) (func() (plugin.VST2Instance, error), bool) {
+	return func() (plugin.VST2Instance, error) {
+		if host.opened == 0 {
+			host.opened++
+			return host, nil
+		}
+
+		host.replacement = &seekVST{fail: true}
+		return host.replacement, nil
+	}, true
+}
+
+func (host *seekVST) Info() plugin.VST2Info {
+	return plugin.VST2Info{Inputs: 2, Outputs: 2, Parameters: 1}
+}
+
+func (host *seekVST) SetParameter(int, float32) error {
+	if host.fail {
+		return errors.New("parameter restoration failed")
+	}
+
+	return nil
+}
+
+func TestStatefulSeekVSTFailure(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{{inst: 1, command: 26, param: 42}, {}}).(*layout.Song[period.Linear])
+	saved := &filter.SavedPlugin{}
+	copy(saved.Type[:], "PtsV")
+	data.FilterPlugins = map[int]filter.Info{0: {Saved: saved}}
+	data.ChannelPlugins = []uint32{1}
+	var table filter.MacroTable
+	copy(table.Parameterized[0][:], "F0F080z")
+	data.ChannelSettings[0].Memory.Shared.Macros = &table
+	var host seekVST
+	player, err := machine.NewMachine(data, settings.UserSettings{VST2Host: &host})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := player.(machine.SeekControl).SeekTo(0, 1, 8000, 6); err == nil || host.closed != 0 || host.replacement == nil || host.replacement.closed != 1 {
+		t.Fatal("expected failure with original VST still open", err, host.closed, host.replacement)
+	}
+
+	if !player.(machine.PluginControl).SetPluginParameter(1, 0, 0.5) {
+		t.Fatal("original processor is not usable after rollback")
+	}
+}
+
 func TestStatefulSeekRandomVibrato(t *testing.T) {
-	data := trackerSequence("it", []sequenceCell{{inst: 1, command: 19, param: 0x33}, {command: 8, param: 0x4f}, {command: 8, param: 0x4f}})
+	for _, sample := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sample=%t", sample), func(t *testing.T) {
+			checkSeekVibrato(t, sample)
+		})
+	}
+}
+
+func checkSeekVibrato(t *testing.T, sample bool) {
+	data := trackerSequence("it", []sequenceCell{{inst: 1, command: 19, param: 0x33}, {command: 8, param: 0x4f}, {command: 8, param: 0x4f}}).(*layout.Song[period.Linear])
+	if sample {
+		data = trackerSequence("it", []sequenceCell{{inst: 1}, {}, {inst: 1}}).(*layout.Song[period.Linear])
+		vibrato := &data.Instruments[0].Static.AutoVibrato
+		vibrato.Enabled, vibrato.PC, vibrato.WaveformSelection = true, data.Instruments[0].Static.PC, 3
+		vibrato.Rate, vibrato.Depth, vibrato.Sweep = 5, 32, 255
+	}
+
 	player, err := machine.NewMachine(data, settings.UserSettings{})
 	if err != nil {
 		t.Fatal(err)

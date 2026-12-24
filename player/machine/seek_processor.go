@@ -66,7 +66,12 @@ func (m *machine[Pitch, Global, Mix, Level, Pan]) restoreHosts(user settings.Use
 			SetMIDIParameter(int, float32, func(byte) byte) bool
 		}); !midi {
 			for _, parameter := range slices.Sorted(maps.Keys(values)) {
-				replacement.SetParameter(parameter, values[parameter])
+				if !replacement.SetParameter(parameter, values[parameter]) {
+					if adapter, ok := replacement.processor.(*plugin.VST2); ok && adapter.Bypassed() {
+						fresh.close()
+						return errors.New("VST2 parameter restoration failed during seek")
+					}
+				}
 			}
 		}
 
