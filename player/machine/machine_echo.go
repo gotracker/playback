@@ -321,7 +321,9 @@ func (processor *echoSlot) parameter(parameter int) (float32, bool) {
 	}
 
 	if source, ok := processor.processor.(interface{ GetParameter(int) (float32, bool) }); ok {
-		return source.GetParameter(parameter)
+		if value, available := source.GetParameter(parameter); available {
+			return value, true
+		}
 	}
 
 	value, ok := processor.lastParameters[parameter]
@@ -334,14 +336,11 @@ func (processor *echoSlot) SetParameter(parameter int, value float32) bool {
 			return false
 		}
 
-		if _, ok := processor.processor.(interface{ GetParameter(int) (float32, bool) }); !ok {
-			if processor.lastParameters == nil {
-				processor.lastParameters = make(map[int]float32)
-			}
-
-			processor.lastParameters[parameter] = value
+		if processor.lastParameters == nil {
+			processor.lastParameters = make(map[int]float32)
 		}
 
+		processor.lastParameters[parameter] = value
 		return true
 	}
 

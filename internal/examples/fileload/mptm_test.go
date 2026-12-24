@@ -537,7 +537,8 @@ func TestMPTMControlTiming(t *testing.T) {
 
 type mptQuantizedSlot struct {
 	seekRecorder
-	reads int
+	reads       int
+	unavailable bool
 }
 
 func (host *mptQuantizedSlot) OpenSlot(slot uint32, _ *filter.SavedPlugin, _ *filter.SlotMix) (plugin.Processor, bool, error) {
@@ -550,6 +551,10 @@ func (host *mptQuantizedSlot) OpenSlot(slot uint32, _ *filter.SavedPlugin, _ *fi
 
 func (host *mptQuantizedSlot) GetParameter(parameter int) (float32, bool) {
 	host.reads++
+	if host.unavailable {
+		return 0, false
+	}
+
 	if len(host.values) == 0 {
 		return 0, parameter == 2
 	}
@@ -580,6 +585,42 @@ func TestMPTMQuantizedSlide(t *testing.T) {
 
 	if host.reads != 1 || !slices.Equal(host.values, []float32{1.0 / 6, 2.0 / 6, 0.5, 4.0 / 6, 5.0 / 6, 1}) {
 		t.Error("quantized slide", host.reads, host.values)
+	}
+}
+
+func TestMPTMParameterFallback(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	fields := append(mptSongFields(), mptOverlay([]byte{0x82, 11, 0xfb, 2, 2, 0, 0, 0, 0}))
+	data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, unavailable := range []bool{true, false} {
+		host := mptQuantizedSlot{unavailable: unavailable}
+		player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !player.(machine.PluginControl).SetPluginParameter(2, 2, 0.75) {
+			t.Fatal("initial parameter write")
+		}
+
+		for range 2 {
+			if err := player.Tick(pullOutput(8000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		midpoint := float32(0.5)
+		if unavailable {
+			midpoint = 0.375
+		}
+
+		if host.reads != 1 || !slices.Equal(host.values, []float32{0.75, midpoint, 0}) {
+			t.Error("parameter fallback", unavailable, host.reads, host.values)
+		}
 	}
 }
 
@@ -1345,13 +1386,29 @@ func TestMPTMSampleOverlap(t *testing.T) {
 func TestMPTMLegacyTuning(t *testing.T) {
 	for _, signature := range []string{"tpm.", "IMPM"} {
 		for _, version := range []uint16{0x888, 0x889, 0x88a, 0x88c} {
-			for _, tail := range [][]byte{[]byte("HSCT\x01\x00\x00\x00"), mptBlock("TC")} {
-				base := timingIT(t, 150)
-				copy(base, signature)
+			base := timingIT(t, 150)
+			copy(base, signature)
+			load := func(tail []byte) error {
 				module := mptModule(base, tail)
 				binary.LittleEndian.PutUint16(module[40:], version)
-				if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "MPTM") {
-					t.Error(signature, version, string(tail[:4]), err)
+				_, _, err := format.LoadFromReader("", bytes.NewReader(module))
+				return err
+			}
+
+			for _, tail := range [][]byte{[]byte("HSCT\x01\x00\x00\x00"), mptBlock("TC")} {
+				for size := 1; size <= len(tail); size++ {
+					if err := load(tail[:size]); err == nil || !strings.Contains(err.Error(), "MPTM") {
+						t.Error(signature, version, size, string(tail[:4]), err)
+						break
+					}
+				}
+			}
+
+			if version <= 0x889 {
+				for _, other := range []string{"HSX", "2Z"} {
+					if err := load([]byte(other)); err != nil {
+						t.Error("unrelated data", signature, version, other, err)
+					}
 				}
 			}
 		}

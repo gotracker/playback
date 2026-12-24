@@ -51,7 +51,7 @@ func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 	base := position - int64(len(header))
 	version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
 	offset := -1
-	if end-base >= 0x100+7 {
+	if end-base >= 0x100+5 {
 		if _, err := input.Seek(end-4, io.SeekStart); err != nil {
 			return nil, -1, err
 		}
@@ -61,7 +61,7 @@ func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 			return nil, -1, err
 		}
 
-		if pointer >= 0x100 && int64(pointer) <= end-base-7 {
+		if pointer >= 0x100 && int64(pointer) <= end-base-5 {
 			if _, err := input.Seek(base+int64(pointer), io.SeekStart); err != nil {
 				return nil, -1, err
 			}
@@ -72,8 +72,19 @@ func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 				return nil, -1, err
 			}
 
-			if version >= 0x888 && version < 0x88d && (string(signature[:4]) == "HSCT" || string(signature[:6]) == "228\x02TC") {
-				return nil, -1, errors.New("MPTM: unsupported legacy tuning collection")
+			if version >= 0x888 && version < 0x88d {
+				for _, marker := range []string{"HSCT", "228\x02TC"} {
+					width := min(int(length), len(marker))
+					if string(signature[:width]) != marker[:width] {
+						continue
+					}
+
+					if width < len(marker) {
+						return nil, -1, errors.New("MPTM: incomplete legacy tuning header")
+					}
+
+					return nil, -1, errors.New("MPTM: unsupported legacy tuning collection")
+				}
 			}
 
 			if string(signature[:]) == "228\x04mptm" || version > 0x888 && version < 0x1000 && string(signature[:3]) == "228" {
