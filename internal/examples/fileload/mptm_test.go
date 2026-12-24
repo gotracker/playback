@@ -10,6 +10,7 @@ import (
 
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/format"
 	"github.com/gotracker/playback/format/it"
 	itFeature "github.com/gotracker/playback/format/it/feature"
@@ -19,6 +20,7 @@ import (
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
 )
 
@@ -262,6 +264,54 @@ func TestMPTMControlTiming(t *testing.T) {
 	}
 }
 
+type mptQuantizedSlot struct {
+	seekRecorder
+	reads int
+}
+
+func (host *mptQuantizedSlot) OpenSlot(slot uint32, _ *filter.SavedPlugin, _ *filter.SlotMix) (plugin.Processor, bool, error) {
+	if slot != 2 {
+		return nil, false, nil
+	}
+
+	return host, true, nil
+}
+
+func (host *mptQuantizedSlot) GetParameter(parameter int) (float32, bool) {
+	host.reads++
+	if len(host.values) == 0 {
+		return 0, parameter == 2
+	}
+
+	return float32(math.Round(float64(host.values[len(host.values)-1]))), parameter == 2
+}
+
+func TestMPTMQuantizedSlide(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	base[50] = 6
+	fields := append(mptSongFields(), mptOverlay([]byte{0x82, 0x3b, 0xfb, 2, 2, 3, 0xe7, 0, 0, 0, 0}))
+	data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var host mptQuantizedSlot
+	player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 7 {
+		if err := player.Tick(pullOutput(8000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if host.reads != 1 || !slices.Equal(host.values, []float32{1.0 / 6, 2.0 / 6, 0.5, 4.0 / 6, 5.0 / 6, 1}) {
+		t.Error("quantized slide", host.reads, host.values)
+	}
+}
+
 func mptTuningFields() []mptField {
 	tuning := mptBlock("CTB244RTI",
 		mptField{"0", []byte{12, 'J', 'I', '9'}}, mptField{"2", []byte{3, 0}},
@@ -388,6 +438,28 @@ func TestMPTMArpeggio(t *testing.T) {
 	}
 }
 
+func TestMPTMTunedPortamento(t *testing.T) {
+	fields := append(mptSongFields(), mptTuningFields()...)
+	for _, command := range []byte{'E', 'F', 'G'} {
+		base := mptInstrumentSong(t, 60, 8000, command-'@', 1)
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		for range 2 {
+			if err == nil {
+				err = player.Tick(pullOutput(8000))
+			}
+		}
+
+		if err == nil || !strings.Contains(err.Error(), "tuned portamento") {
+			t.Error(string(command), err)
+		}
+	}
+}
+
 func TestMPTMParameterWrite(t *testing.T) {
 	for _, slot := range []byte{1, 2} {
 		base := mptInstrumentSong(t, 60, 8000)
@@ -503,6 +575,27 @@ func TestMPTMLegacy(t *testing.T) {
 	}
 }
 
+func TestMPTMLegacyValidation(t *testing.T) {
+	for _, version := range []uint16{0x888, 0x889} {
+		base := timingIT(t, 150)
+		copy(base, "tpm.")
+		binary.LittleEndian.PutUint16(base[40:], version)
+		pointer := binary.LittleEndian.Uint32(base[193:])
+		for encoding, want := range map[byte]string{0x80: "external sample 1", 0x40: "FM sample 1"} {
+			base[pointer+46] = encoding
+			if _, _, err := format.LoadFromReader("", bytes.NewReader(base)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Error(version, want, err)
+			}
+		}
+
+		base[pointer+46] = 1
+		base[192] = 7
+		if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(base)); err == nil || !strings.Contains(err.Error(), "pattern 7") {
+			t.Error(version, "missing pattern", err)
+		}
+	}
+}
+
 func TestMPTMInvalidPattern(t *testing.T) {
 	base := mptInstrumentSong(t, 61, 8000)
 	for _, events := range [][]byte{
@@ -526,6 +619,24 @@ func TestMPTMDetection(t *testing.T) {
 
 	if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(plain)); err == nil {
 		t.Fatal("accepted ordinary IT as MPTM")
+	}
+
+	for _, version := range []uint16{0x900, 0x891} {
+		binary.LittleEndian.PutUint16(plain[40:], version)
+		for _, hint := range []string{"", "it"} {
+			if _, loader, err := format.LoadFromReader(hint, bytes.NewReader(plain)); err != nil || loader != it.IT {
+				t.Error(version, hint, "IT without MPTM tail", err)
+			}
+		}
+
+		if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(plain)); err == nil {
+			t.Error("accepted IT without MPTM tail", version)
+		}
+	}
+
+	module := mptModule(plain, mptBlock("mptm", mptField{"mptSeqC", mptSequences()}))
+	if _, err := it.IT.LoadFromReader(bytes.NewBuffer(module), nil); err == nil {
+		t.Error("accepted MPTM through the streaming IT decoder")
 	}
 
 	for _, magic := range []string{"IMPM", "tpm."} {

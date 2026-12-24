@@ -38,9 +38,9 @@ func (control ParameterControl[TPeriod]) Tick(ch index.Channel, player machine.M
 	}
 
 	if target, ok := player.(interface {
-		ApplyParameterControl(uint32, int, float32, bool) error
+		ApplyParameterControl(index.Channel, uint32, int, float32, bool) error
 	}); ok {
-		return target.ApplyParameterControl(uint32(control.Slot), int(control.Parameter), float32(control.Value)/999, control.Smooth)
+		return target.ApplyParameterControl(ch, uint32(control.Slot), int(control.Parameter), float32(control.Value)/999, control.Smooth)
 	}
 
 	return fmt.Errorf("MPTM: parameter control unavailable on channel %d", ch)

@@ -173,6 +173,10 @@ func (s Song[TPeriod]) IsUnmappedKey(instID int, key note.Semitone) bool {
 	return exists && (int(key) >= len(keyboard) || keyboard[key] == 0)
 }
 
+func (s *Song[TPeriod]) HasTuning(instrument int) bool {
+	return instrument > 0 && instrument <= 255 && s.TuningRatios[uint8(instrument)] != nil
+}
+
 func (s *Song[TPeriod]) TunedPeriod(instrument int, key note.Semitone) (TPeriod, bool) {
 	if table := s.TunedPeriods[uint8(instrument)]; table != nil && int(key) < len(table) {
 		return table[key], !table[key].IsInvalid()

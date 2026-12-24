@@ -36,6 +36,7 @@ type channel[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 		PortaReachedFromBelow bool
 		OPLPortaPending       bool
 		ArpeggioBase          optional.Value[TPeriod]
+		ParameterStart        float32
 		Inst                  *instrument.Instrument[TPeriod, TMixingVolume, TVolume, TPanning]
 		Pos                   optional.Value[sampling.Pos]
 		ActionTick            optional.Value[ActionTick]

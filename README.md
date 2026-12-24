@@ -54,7 +54,10 @@ The selected sequence supplies the order list, restart position, speed and
 tempo. Extended `PC` and `PCS` cells set or slide a plugin parameter without
 playing a note. A smooth change needs a readable starting value or a previous
 parameter write. Instrument tunings can use explicit ratios, repeating groups
-or geometric scales. Pitched notes and sample mappings come from the IT base.
+or geometric scales in frequency-based playback. Notes and arpeggios use the
+assigned tuning. Portamento on a tuned instrument reports a playback error
+because tuning-specific fine steps are not supported. Pitched notes and
+sample mappings come from the IT base.
 
 The loader supports early `tpm.` versions `0x888` and `0x889` and serialized
 versions `0x88D` through `0x891`. Unsupported versions, incomplete extensions,

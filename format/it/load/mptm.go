@@ -20,6 +20,8 @@ import (
 
 const mptmVersionOffset = 40
 
+var ErrNotMPTM = errors.New("not an MPTM module")
+
 func MPTMHeader(header []byte) bool {
 	if bytes.HasPrefix(header, []byte("tpm.")) {
 		return true
@@ -33,6 +35,20 @@ func MPTMHeader(header []byte) bool {
 	return version > 0x888 && version < 0x1000
 }
 
+func mptTailOffset(module []byte) int {
+	end := len(module) - 4
+	if end < 0x100 {
+		return -1
+	}
+
+	offset := int(binary.LittleEndian.Uint32(module[end:]))
+	if offset < 0x100 || offset >= end || !bytes.HasPrefix(module[offset:end], []byte("228")) {
+		return -1
+	}
+
+	return offset
+}
+
 func MPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	return common.Load(reader, readMPTM, features)
 }
@@ -44,42 +60,34 @@ func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	if !MPTMHeader(header[:]) {
-		return nil, errors.New("not an MPTM header")
+		return nil, ErrNotMPTM
 	}
 
 	version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
-	if string(header[:4]) == "tpm." && (version == 0x888 || version == 0x889) {
-		for _, option := range features {
-			if choice, ok := option.(itFeature.Sequence); ok && choice.Index != 0 {
-				return nil, fmt.Errorf("MPTM: unknown legacy sequence %d", choice.Index)
-			}
-		}
+	module, err := io.ReadAll(io.MultiReader(bytes.NewReader(header[:]), reader))
+	if err != nil {
+		return nil, fmt.Errorf("MPTM data: %w", err)
+	}
 
-		copy(header[:], "IMPM")
-		data, err := readITBase(io.MultiReader(bytes.NewReader(header[:]), reader), features, true)
-		if err != nil {
-			return nil, fmt.Errorf("MPTM legacy base: %w", err)
-		}
+	legacy := string(header[:4]) == "tpm."
+	if legacy && (version == 0x888 || version == 0x889) {
+		return readMPTBase(module, version, nil, features)
+	}
 
-		return data, nil
+	offset := mptTailOffset(module)
+	if !legacy && offset < 0 {
+		return nil, ErrNotMPTM
 	}
 
 	if version < 0x88d || version > 0x891 {
 		return nil, fmt.Errorf("unsupported MPTM version %#x", version)
 	}
 
-	module, err := io.ReadAll(io.MultiReader(bytes.NewReader(header[:]), reader))
-	if err != nil {
-		return nil, fmt.Errorf("MPTM data: %w", err)
-	}
-
-	end := len(module) - 4
-	offset := int(binary.LittleEndian.Uint32(module[end:]))
-	if offset < 0x100 || offset >= end || !bytes.HasPrefix(module[offset:end], []byte("228\x04mptm")) {
+	if offset < 0 {
 		return nil, errors.New("MPTM: invalid extension offset or signature")
 	}
 
-	fields, err := readMPTFields(module[offset:end], "mptm")
+	fields, err := readMPTFields(module[offset:len(module)-4], "mptm")
 	if err != nil {
 		return nil, err
 	}
@@ -98,12 +106,16 @@ func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 		}
 	}
 
-	if err := checkMPTSamples(module[:offset]); err != nil {
+	return readMPTBase(module[:offset], version, fields, features)
+}
+
+func readMPTBase(module []byte, version uint16, fields mptFields, features []feature.Feature) (song.Data, error) {
+	if err := checkMPTSamples(module); err != nil {
 		return nil, err
 	}
 
 	copy(module, "IMPM")
-	data, err := readITBase(bytes.NewReader(module[:offset]), features, true)
+	data, err := readITBase(bytes.NewReader(module), features, true)
 	if err != nil {
 		return nil, fmt.Errorf("MPTM base: %w", err)
 	}
@@ -246,7 +258,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 
 	if set == nil {
 		orders := fields.value("2")
-		if orders == nil && version == 0x88e {
+		if orders == nil && version <= 0x88e {
 			return validateMPTOrders(data)
 		}
 

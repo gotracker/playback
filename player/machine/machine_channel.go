@@ -569,8 +569,26 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) checkTunedPortamento(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	if m.ticker.mode != LoopIT {
+		return nil
+	}
+
+	if source, ok := m.instrumentSource(current.card).(interface{ HasTuning(int) bool }); ok {
+		if source.HasTuning(current.prev.InstrumentNumber) || !current.cv.IsDone() && source.HasTuning(current.playing.instrument) {
+			return errors.New("MPTM: tuned portamento is unsupported")
+		}
+	}
+
+	return nil
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) StartChannelPortaToNote(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if err := m.checkTunedPortamento(c); err != nil {
+			return err
+		}
+
 		if (m.ticker.mode == LoopIT || m.ticker.mode == LoopST3 && m.sampleMix != nil) && c.newNote.Pos.IsSet() && c.cv.IsDone() {
 			return nil
 		}
@@ -704,6 +722,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ITZe
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) slideToDestination(ch index.Channel, delta period.Delta, combined bool) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if err := m.checkTunedPortamento(c); err != nil {
+			return err
+		}
+
 		if c.target.OPLPortaPending || c.target.PortaPeriod.IsInvalid() {
 			return nil
 		}
@@ -775,6 +797,10 @@ func slidePorta[Pitch period.Period](pc period.PeriodConverter[Pitch], mode Patt
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoChannelPortaDown(ch index.Channel, delta period.Delta) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if err := m.checkTunedPortamento(c); err != nil {
+			return err
+		}
+
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			p := freqMod.GetPeriod()
 			tp, err := m.ms.PeriodConverter.PortaDown(p, delta)
@@ -792,6 +818,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoChannelPortaUp(ch index.Channel, delta period.Delta) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if err := m.checkTunedPortamento(c); err != nil {
+			return err
+		}
+
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			p := freqMod.GetPeriod()
 			tp, err := m.ms.PeriodConverter.PortaUp(p, delta)

@@ -2,7 +2,6 @@
 package it
 
 import (
-	"bytes"
 	"io"
 
 	"github.com/gotracker/playback/format/common"
@@ -45,14 +44,6 @@ func (f format) LoadFromReader(r io.Reader, features []feature.Feature) (song.Da
 	}
 
 	return load.IT(r, features)
-}
-
-func (f format) Recognizes(header []byte) bool {
-	if load.MPTMHeader(header) {
-		return f.mptm
-	}
-
-	return !f.mptm && bytes.HasPrefix(header, []byte("IMPM"))
 }
 
 func (f format) ConvertFeaturesToSettings(us *settings.UserSettings, features []feature.Feature) error {

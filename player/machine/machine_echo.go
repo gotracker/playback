@@ -276,7 +276,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	return nil
 }
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ApplyParameterControl(slot uint32, parameter int, target float32, smooth bool) error {
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ApplyParameterControl(ch index.Channel, slot uint32, parameter int, target float32, smooth bool) error {
 	if slot == 0 || slot >= uint32(len(m.echoes.slots)) || m.echoes.slots[slot] == nil {
 		return nil
 	}
@@ -284,12 +284,23 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Appl
 	if smooth {
 		left := m.TicksLeftOnRow() + m.repeats*(m.tempo+m.extraTicks)
 		if left > 1 {
-			value, ok := m.echoes.slots[slot].parameter(parameter)
-			if !ok {
-				return fmt.Errorf("MPTM: cannot read slot %d parameter %d for PCS", slot, parameter)
+			current, err := m.getChannel(ch)
+			if err != nil {
+				return err
 			}
 
-			target = value + (target-value)/float32(left)
+			tick := m.ticker.current.Tick
+			if tick == 0 {
+				value, ok := m.echoes.slots[slot].parameter(parameter)
+				if !ok {
+					return fmt.Errorf("MPTM: cannot read slot %d parameter %d for PCS", slot, parameter)
+				}
+
+				current.target.ParameterStart = value
+			}
+
+			start := current.target.ParameterStart
+			target = start + (target-start)*float32(tick+1)/float32(tick+left)
 		}
 	}
 
