@@ -5037,6 +5037,72 @@ func TestSoundtrackerLaterEffects(t *testing.T) {
 	}
 }
 
+func TestMODStandaloneMarkers(t *testing.T) {
+	const (
+		markerOffset = 1080
+		headerSize   = 1084
+		sampleSize   = 128
+		patternSize  = 1024
+	)
+
+	raw := make([]byte, headerSize+patternSize+sampleSize)
+	raw[43], raw[45], raw[49], raw[950] = sampleSize/2, 64, 1, 1
+	copy(raw[headerSize+12:], []byte{1, 0xac, 0x10, 0x37})
+	for frame := range sampleSize {
+		raw[headerSize+patternSize+frame] = byte(32 + frame%64)
+	}
+
+	var control s3mLayout.Row
+	var onset []mixing.StereoFrame
+	for _, marker := range []string{"M.K.", "PATT", "NSMS", "LARD", "????"} {
+		copy(raw[markerOffset:], marker)
+		for _, hint := range []string{"", "mod"} {
+			loaded, _, err := format.LoadFromReader(hint, bytes.NewReader(raw))
+			if marker == "????" {
+				if err == nil {
+					t.Errorf("hint %q: accepted unknown marker", hint)
+				}
+
+				continue
+			}
+
+			if err != nil {
+				t.Errorf("%s hint %q: %v",
+					marker,
+					hint,
+					err)
+				continue
+			}
+
+			data := loaded.(*s3mLayout.Song)
+			row := data.Patterns[0][0].(s3mLayout.Row)
+			if data.NumChannels != 4 || len(row) != 4 || row[3].MODPeriod != 428 || row[3].MODEffect != 0x37 {
+				t.Fatalf("%s: wrong pattern event: %v",
+					marker,
+					row)
+			}
+
+			sample := data.Instruments[0].Inst.(*instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPan.Panning]).Sample
+			first, err := sample.Read()
+			if err != nil || first.Get(0) != 0.25 || sample.Length() != sampleSize {
+				t.Fatalf("%s: incorrect sample offset or length", marker)
+			}
+
+			sample.Seek(0)
+			frames := renderSequence(t, data, 1)[0]
+			if control == nil {
+				control, onset = row, frames
+			}
+
+			if !slices.Equal(row, control) || fmEnergy(frames) == 0 || !slices.Equal(frames, onset) {
+				t.Fatalf("%s hint %q: event or first tick differs from M.K.",
+					marker,
+					hint)
+			}
+		}
+	}
+}
+
 func TestMODChannelSignatures(t *testing.T) {
 	load := func(sig string, channels int, paired bool) *s3mLayout.Song {
 		t.Helper()

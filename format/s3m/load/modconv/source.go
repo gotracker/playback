@@ -16,7 +16,7 @@ func Channels(sig string) int {
 		return 0
 	}
 	switch sig {
-	case "M.K.", "M!K!", "FLT4", "EXO4":
+	case "M.K.", "M!K!", "PATT", "NSMS", "LARD", "FLT4", "EXO4":
 		return 4
 	case "FLT8", "EXO8":
 		return 8
