@@ -58,13 +58,24 @@ func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) SeekTo(order index.Ord
 	return previous.Close()
 }
 
+func restoreRandomSeed(target, original any) {
+	if generator, ok := target.(interface{ RestoreRandomSeed(any) }); ok {
+		generator.RestoreRandomSeed(original)
+	}
+}
+
 func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) preroll(order index.Order, row index.Row, rate, maxTicks int) (*machine[Pitch, Global, Mix, Level, Pan], int64, error) {
 	if rate <= 0 || maxTicks <= 0 || player.echoes.timeline.closed {
 		return nil, 0, errors.New("seek requires an open player, positive sample rate and tick limit")
 	}
 
-	if int(order) >= len(player.source.GetOrderList()) {
+	pattern, err := player.songData.GetPatternByOrder(order)
+	if errors.Is(err, song.ErrStopSong) || errors.Is(err, index.ErrNextPattern) || err == nil && int(row) >= pattern.NumRows() {
 		return nil, 0, ErrUnreachable
+	}
+
+	if err != nil {
+		return nil, 0, err
 	}
 
 	isolate := func(user *settings.UserSettings) {
@@ -85,6 +96,10 @@ func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) preroll(order index.Or
 	}
 
 	isolated, err := NewMachine(player.source, user)
+	if errors.Is(err, song.ErrStopSong) {
+		return nil, 0, ErrUnreachable
+	}
+
 	if err != nil {
 		return nil, 0, err
 	}
@@ -94,24 +109,18 @@ func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) preroll(order index.Or
 		next.rack = singleCardRack(next.audio, next.us.Platform, next.VoiceSlots())
 	}
 
-	restore := func(target, original any) {
-		if generator, ok := target.(interface{ RestoreRandomSeed(any) }); ok {
-			generator.RestoreRandomSeed(original)
-		}
-	}
-
 	for number := range next.channels {
 		channel, original := &next.channels[number], &player.channels[number]
-		restore(channel.cv, original.cv)
+		restoreRandomSeed(channel.cv, original.cv)
 		for effect, oscillator := range channel.osc {
-			restore(oscillator, original.osc[effect])
+			restoreRandomSeed(oscillator, original.osc[effect])
 		}
 	}
 
 	restoreEffects := func(target, source *echoSlots) {
 		for number, slot := range target.slots {
 			if slot != nil && !slot.hosted && number < len(source.slots) && source.slots[number] != nil {
-				restore(slot.processor, source.slots[number].processor)
+				restoreRandomSeed(slot.processor, source.slots[number].processor)
 			}
 		}
 	}

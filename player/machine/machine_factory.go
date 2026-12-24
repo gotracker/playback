@@ -234,7 +234,6 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 					m.channels[slot].releasePlugin(&m.echoes)
 				}
 
-				clear(m.channels)
 				clear(m.pool.slots)
 				m.pastNotes = newPastNotes(len(m.virtualOutputs))
 				m.bpm, m.tempo, m.gv = m.songData.GetInitialBPM(), m.songData.GetInitialTempo(), gv
@@ -252,6 +251,8 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) initChannels() error {
 	var pcmChannels [settings.MaxCards]int
 	for i := range m.channels {
+		previousVoice, previousOscillators := m.channels[i].cv, m.channels[i].osc
+		clear(m.channels[i : i+1])
 		ch := index.Channel(i)
 		cs := m.songData.GetChannelSettings(ch)
 		audio, card := &m.audio, 0
@@ -345,6 +346,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) init
 
 		if c.osc[OscillatorPanbrello], err = m.ms.GetPanbrelloFactory(); err != nil {
 			return err
+		}
+
+		if previousVoice != nil {
+			restoreRandomSeed(c.cv, previousVoice)
+			for effect, oscillator := range c.osc {
+				restoreRandomSeed(oscillator, previousOscillators[effect])
+			}
 		}
 
 		muted := cs.IsMuted()

@@ -1153,6 +1153,58 @@ func testITStreamTelemetry(t *testing.T, budget settings.VoiceBudget) {
 	}
 }
 
+func TestStatefulSeekSubsongs(t *testing.T) {
+	data := itWorkload{channels: 1, speed: 1, noteRows: 1}.song()
+	data.Patterns[0] = data.Patterns[0][:4]
+	data.OrderList = []index.Pattern{0, index.InvalidPattern, 0, index.NextPattern}
+	data.Instruments[0].Static.VolumeVariation, data.Instruments[0].Static.PanVariation = 75, 32
+	player, err := machine.NewMachine(data, settings.UserSettings{ITAllSubsongs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(8000)
+	var want [][]mixing.StereoFrame
+	for range 8 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		want = append(want, slices.Clone(out.Stereo.Frames))
+	}
+
+	seek := player.(machine.SeekControl)
+	for _, order := range []index.Order{0, 2} {
+		if err := seek.SeekTo(order, 0, 8000, 8); err != nil {
+			t.Fatal(err)
+		}
+
+		for tick := range 4 {
+			if err := player.Tick(out); err != nil || !slices.Equal(out.Stereo.Frames, want[2*int(order)+tick]) {
+				t.Error("subsong changed", order, tick, err)
+			}
+		}
+	}
+
+	for _, position := range []machine.Position{{Order: 1}, {Order: 3}, {Row: 4}} {
+		if _, err := seek.FramesTo(position.Order, position.Row, 8000, 1); !errors.Is(err, machine.ErrUnreachable) {
+			t.Error(position, err)
+		}
+	}
+
+	data.OrderList = []index.Pattern{index.InvalidPattern, 0}
+	var user settings.UserSettings
+	user.Start.Order.Set(1)
+	player, err = machine.NewMachine(data, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := player.(machine.SeekControl).SeekTo(1, 0, 8000, 5); !errors.Is(err, machine.ErrUnreachable) {
+		t.Fatal("end marker at playback origin", err)
+	}
+}
+
 func TestITSubsongVoiceGeneration(t *testing.T) {
 	data := itWorkload{channels: 1, speed: 1, noteRows: 1}.song()
 	data.Patterns[0] = data.Patterns[0][:1]
