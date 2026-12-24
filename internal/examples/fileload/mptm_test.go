@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -1016,6 +1017,41 @@ func TestMPTMInvalidPattern(t *testing.T) {
 		module := mptModule(base, mptBlock("mptm", fields...))
 		if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "MPTM pattern") {
 			t.Error("invalid overlay", events, err)
+		}
+	}
+}
+
+func TestMPTMPipe(t *testing.T) {
+	for _, extended := range []bool{false, true} {
+		base := timingIT(t, 150)
+		module := append(base, "STPM..TD\x02\x00\x90\x01"...)
+		loader, bpm := it.IT, 400
+		if extended {
+			module = mptModule(base, mptBlock("mptm", mptField{"mptSeqC", mptSequences()}))
+			loader, bpm = it.MPTM, 100
+		}
+
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		written := make(chan error, 1)
+		go func() {
+			defer writer.Close()
+			_, err := writer.Write(module)
+			written <- err
+		}()
+		data, err := loader.LoadFromReader(reader, nil)
+		reader.Close()
+		writeErr := <-written
+		if err != nil || writeErr != nil {
+			t.Error("pipe", extended, err, writeErr)
+			continue
+		}
+
+		if data.GetInitialBPM() != bpm {
+			t.Error("pipe tempo", data.GetInitialBPM(), bpm)
 		}
 	}
 }

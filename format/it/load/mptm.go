@@ -27,24 +27,24 @@ func MPTMHeader(header []byte) bool {
 }
 
 func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
+	var position, end int64
+	var err error
 	input, ok := reader.(io.ReadSeeker)
-	if !ok {
+	if ok {
+		position, err = input.Seek(0, io.SeekCurrent)
+		if err == nil {
+			end, err = input.Seek(0, io.SeekEnd)
+		}
+	}
+
+	if !ok || err != nil {
 		rest, err := io.ReadAll(reader)
 		if err != nil {
 			return nil, -1, err
 		}
 
 		input = bytes.NewReader(rest)
-	}
-
-	position, err := input.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return nil, -1, err
-	}
-
-	end, err := input.Seek(0, io.SeekEnd)
-	if err != nil {
-		return nil, -1, err
+		position, end = 0, int64(len(rest))
 	}
 
 	base := position - int64(len(header))
