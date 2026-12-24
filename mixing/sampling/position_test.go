@@ -165,6 +165,23 @@ func TestPingPongOvershootPhase(t *testing.T) {
 	}
 }
 
+func TestPosRepeatedReverse(t *testing.T) {
+	pos := Pos{Pos: 2}
+	pos.SetPingPong(2, 5, true)
+	pos.Advance(NewIncrement(4.25))
+	frame, phase := pos.InterpolationPosition()
+	if !pos.IsReverse() || frame != 6 || phase != 0.25 {
+		t.Fatal("expected repeated low endpoint", frame, phase)
+	}
+
+	before := pos
+	pos.SetReverse(true)
+	if pos != before {
+		frame, phase = pos.InterpolationPosition()
+		t.Fatal("repeating reverse changed the cursor", frame, phase)
+	}
+}
+
 func TestPosReverseLoop(t *testing.T) {
 	pos := Pos{Pos: 12, Frac: 0.25}
 	pos.SetReverse(true)

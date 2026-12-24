@@ -53,6 +53,10 @@ func (p Pos) UseNearest() bool {
 func (p Pos) IsReverse() bool { return p.reverse }
 
 func (p *Pos) SetReverse(reverse bool) {
+	if p.reverse == reverse {
+		return
+	}
+
 	if !reverse && p.reverseLoop {
 		p.Pos += p.turnEnd - p.turnStart
 		p.SetPingPong(0, 0, false)
