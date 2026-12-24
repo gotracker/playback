@@ -2325,6 +2325,19 @@ func TestS3MPixPlay(t *testing.T) {
 		}
 	}
 
+	for name, values := range map[string][]byte{
+		"right excess one below channel count": {7, 9, 10, 11, 15},
+		"left excess equal to channel count":   {0, 1, 2, 3, 7, 9},
+	} {
+		data := load(early, "", false, values...)
+		for row, value := range values {
+			cell := data.Patterns[0][row].(s3mLayout.Row)[0]
+			if cell.Command != 19 || byte(cell.Info) != 0x80|value || isMacro(cell) {
+				t.Error(name, row, cell)
+			}
+		}
+	}
+
 	values := []byte{0, 15, 8, 7, 9}
 	other := load(early, "SCLUB2.0", false, values...)
 	for row := range values {
