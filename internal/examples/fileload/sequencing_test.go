@@ -2192,6 +2192,176 @@ func TestXMMIDIMacros(t *testing.T) {
 	}
 }
 
+func TestS3MPixPlayAcrossPatterns(t *testing.T) {
+	header := s3mfile.ModuleHeader{SCRM: [4]byte{'S', 'C', 'R', 'M'}, Type: 16, Reserved1C: 26, OrderCount: 2, PatternCount: 2, TrackerVersion: 0x1310, FileFormatInformation: 2, GlobalVolume: 64, InitialSpeed: 1, InitialTempo: 125, MixingVolume: 0xc0}
+	var channels [32]s3mfile.ChannelSetting
+	for number := range channels {
+		channels[number] = 255
+	}
+
+	channels[0], channels[1], channels[2], channels[3] = 0, 1, 8, 9
+	for _, test := range []struct {
+		patterns [2][]byte
+		convert  bool
+	}{
+		{[2][]byte{{0, 7}, {9, 15}}, true},
+		{[2][]byte{{0, 7, 9, 15}, {16}}, false},
+	} {
+		var raw bytes.Buffer
+		write := func(part any) {
+			t.Helper()
+			if err := binary.Write(&raw, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		pointers := [2]uint16{7, 13}
+		write(header)
+		write(channels)
+		write([2]byte{0, 1})
+		write(pointers)
+		for number, values := range test.patterns {
+			write(make([]byte, int(pointers[number])*16-raw.Len()))
+			write(uint16(66 + len(values)*3))
+			for _, value := range values {
+				write([4]byte{0x80 | byte(number), 26, value, 0})
+			}
+
+			write(make([]byte, 64-len(values)))
+		}
+
+		loaded, err := s3mLoad.S3M(bytes.NewReader(raw.Bytes()), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data := loaded.(*s3mLayout.Song)
+		for number, values := range test.patterns {
+			for row, value := range values {
+				command := byte(26)
+				if test.convert {
+					command, value = 19, 0x80|value
+				}
+
+				cell := data.Patterns[number][row].(s3mLayout.Row)[number]
+				if byte(cell.Command) != command || byte(cell.Info) != value {
+					t.Fatal(test.patterns, number, row, cell)
+				}
+			}
+		}
+	}
+}
+
+func TestS3MPixPlay(t *testing.T) {
+	isMacro := func(cell s3mChannel.Data) bool {
+		memory := &s3mChannel.Memory{Shared: &s3mChannel.SharedMemory{}}
+		_, ok := s3mChannel.EffectFactory(memory, cell).(s3mChannel.MIDIMacro)
+		return ok
+	}
+
+	load := func(writer uint16, marker string, control bool, values ...byte) *s3mLayout.Song {
+		t.Helper()
+		header := s3mfile.ModuleHeader{SCRM: [4]byte{'S', 'C', 'R', 'M'}, Type: 16, Reserved1C: 26, OrderCount: 2, PatternCount: 1, TrackerVersion: writer, FileFormatInformation: 2, GlobalVolume: 64, InitialSpeed: 1, InitialTempo: 125, MixingVolume: 0xc0}
+		copy(header.Reserved34[:], marker)
+		var channels [32]s3mfile.ChannelSetting
+		for number := range channels {
+			channels[number] = 255
+		}
+
+		channels[0], channels[1], channels[2], channels[3] = 0, 1, 8, 9
+		var packed []byte
+		for _, value := range values {
+			command := byte(26)
+			if control {
+				command, value = 19, 0x80|value
+			}
+
+			packed = append(packed, 0xa0, 0x40, 1, command, value, 0)
+		}
+
+		packed = append(packed, 0x80, 28, 0x77)
+		packed = append(packed, make([]byte, 64-len(values))...)
+		var raw bytes.Buffer
+		for _, part := range []any{header, channels, [2]byte{0, 255}, uint16(7), [12]byte{}, uint16(len(packed) + 2), packed} {
+			if err := binary.Write(&raw, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		loaded, err := s3mLoad.S3M(bytes.NewReader(raw.Bytes()), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data := loaded.(*s3mLayout.Song)
+		data.Instruments = s3mSequence([]sequenceCell{{inst: 1}}, false).Instruments
+		alternate := data.Patterns[0][len(values)].(s3mLayout.Row)[0]
+		if data.NumChannels != 4 || alternate.Command != 28 || !isMacro(alternate) {
+			t.Fatal("wrong channel count or command 28 changed", data.NumChannels)
+		}
+
+		return data
+	}
+
+	const early = 0x131f
+	for name, test := range map[string]struct {
+		writer uint16
+		values []byte
+	}{
+		"three off-center events below four channels": {early, []byte{0, 8, 9, 15}},
+		"only left":                         {early, []byte{7, 0, 2, 1}},
+		"only right":                        {early, []byte{9, 14, 15, 13}},
+		"excess right equals channel count": {early, []byte{7, 9, 10, 11, 12, 15}},
+		"one value above 15":                {early, []byte{7, 0, 9, 15, 16}},
+		"ST3.20":                            {0x1320, []byte{7, 0, 9, 15}},
+		"other writer":                      {0x2310, []byte{7, 0, 9, 15}},
+	} {
+		data := load(test.writer, "", false, test.values...)
+		for row, value := range test.values {
+			cell := data.Patterns[0][row].(s3mLayout.Row)[0]
+			if cell.Command != 26 || byte(cell.Info) != value || !isMacro(cell) {
+				t.Error(name, row, cell)
+			}
+		}
+	}
+
+	for name, values := range map[string][]byte{
+		"right excess one below channel count": {7, 9, 10, 11, 15},
+		"left excess equal to channel count":   {0, 1, 2, 3, 7, 9},
+	} {
+		data := load(early, "", false, values...)
+		for row, value := range values {
+			cell := data.Patterns[0][row].(s3mLayout.Row)[0]
+			if cell.Command != 19 || byte(cell.Info) != 0x80|value || isMacro(cell) {
+				t.Error(name, row, cell)
+			}
+		}
+	}
+
+	values := []byte{0, 15, 8, 7, 9}
+	other := load(early, "SCLUB2.0", false, values...)
+	for row := range values {
+		if !isMacro(other.Patterns[0][row].(s3mLayout.Row)[0]) {
+			t.Fatal("Sound Club is not a Scream Tracker writer", row)
+		}
+	}
+
+	data, control := load(early, "", false, values...), load(early, "", true, values...)
+	got, want := renderSequence(t, data, len(values)), renderSequence(t, control, len(values))
+	for row, value := range values {
+		cell := data.Patterns[0][row].(s3mLayout.Row)[0]
+		if cell.Command != 19 || byte(cell.Info) != 0x80|value || isMacro(cell) || fmEnergy(want[row]) == 0 || !slices.Equal(got[row], want[row]) {
+			t.Errorf("Z%02X did not become S8x before macro dispatch: %+v",
+				value,
+				cell)
+		}
+	}
+
+	if slices.Equal(want[0], want[1]) {
+		t.Fatal("left and right S8x controls are identical")
+	}
+}
+
 func TestS3MMIDIMacros(t *testing.T) {
 	for _, ticks := range []int{1, 3} {
 		for _, command := range []byte{26, 28} {
