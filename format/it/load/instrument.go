@@ -503,13 +503,9 @@ func sampleConversionBytes(sample itfile.Sample, channels int, features []featur
 		}
 	}
 
-	for _, option := range features {
-		conversion, ok := option.(feature.PreConvertSamples)
-		if !ok || !conversion.Enabled {
-			continue
-		}
-
-		switch conversion.DesiredFormat {
+	source := getSampleFormat(wide, sample.ConvertFlags.IsSignedSamples(), sample.ConvertFlags.IsBigEndian())
+	if target := instrument.SampleFormat(source, features); target != source {
+		switch target {
 		case pcm.SampleDataFormatNative, pcm.SampleDataFormat32BitLEFloat, pcm.SampleDataFormat32BitBEFloat:
 			width = max(width, 4)
 		case pcm.SampleDataFormat64BitLEFloat, pcm.SampleDataFormat64BitBEFloat:

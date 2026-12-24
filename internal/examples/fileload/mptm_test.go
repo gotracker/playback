@@ -576,13 +576,20 @@ func TestMPTMPattern(t *testing.T) {
 }
 
 func TestMPTMChannelLimit(t *testing.T) {
-	for _, test := range []struct{ declared, event byte }{{64, 64}, {65, 1}, {64, 65}, {0, 65}} {
+	for _, test := range []struct {
+		declared     uint32
+		width, event byte
+	}{
+		{64, 2, 64}, {65, 2, 1}, {64, 2, 65}, {0, 0, 65},
+		{64, 4, 64}, {65536, 4, 1}, {65536 + 64, 4, 1}, {math.MaxUint32, 4, 1},
+	} {
 		base := mptInstrumentSong(t, 60, 8000)
 		pattern := binary.LittleEndian.Uint32(base[205:])
 		base[pattern+8] = 0x80 | test.event
-		if test.declared != 0 {
-			base = append(base, "STPM...C\x02\x00"...)
-			base = append(base, test.declared, 0)
+		if test.width != 0 {
+			base = append(base, "STPM...C"...)
+			base = append(base, test.width, 0)
+			base = append(base, binary.LittleEndian.AppendUint32(nil, test.declared)[:test.width]...)
 		}
 
 		module := mptModule(base, mptBlock("mptm", mptSongFields()...))

@@ -3,6 +3,7 @@ package common
 import (
 	"encoding/binary"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/gotracker/playback/filter"
@@ -133,7 +134,7 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		case "..PR":
 			props.RestartOrder = value
 		case "...C":
-			props.Channels = uint16(value)
+			props.Channels = uint16(min(value, math.MaxUint16))
 		case ".PiM":
 			if value > 250 {
 				value = 0

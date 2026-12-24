@@ -512,7 +512,7 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 	}
 
 	if mptm && int(props.Channels) > len(file.Head.ChannelPan) {
-		return nil, 0, fmt.Errorf("MPTM: unsupported channel count %d", props.Channels)
+		return nil, 0, fmt.Errorf("MPTM: channel count exceeds %d", len(file.Head.ChannelPan))
 	}
 
 	if mptm && props.Channels == 0 {

@@ -119,9 +119,31 @@ func TestMPTMSampleConversionSizes(t *testing.T) {
 		t.Error("shared mono PCM", cost)
 	}
 
+	unchanged := feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormat8BitUnsigned}
+	wider := feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormat64BitLEFloat}
+	signed := feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormat8BitSigned}
+	disabled := feature.PreConvertSamples{DesiredFormat: pcm.SampleDataFormatNative}
+	for _, test := range []struct {
+		features []feature.Feature
+		want     uint64
+	}{
+		{[]feature.Feature{unchanged}, 0},
+		{[]feature.Feature{wider, unchanged, disabled}, 0},
+		{[]feature.Feature{wider, signed, disabled}, 8},
+		{[]feature.Feature{unchanged, wider}, 64},
+	} {
+		if cost := sampleConversionBytes(sample, 1, test.features); cost != test.want {
+			t.Error("effective mono conversion", test.features, cost, test.want)
+		}
+	}
+
 	sample.Flags |= itfile.SampleFlagCompressed | itfile.SampleFlag16Bit
 	if cost := sampleConversionBytes(sample, 1, nil); cost != 16 {
 		t.Error("compressed PCM", cost)
+	}
+
+	if cost := sampleConversionBytes(sample, 1, []feature.Feature{wider, signed}); cost != 16 {
+		t.Error("overridden conversion of compressed PCM", cost)
 	}
 
 	for format, want := range map[pcm.SampleDataFormat]uint64{

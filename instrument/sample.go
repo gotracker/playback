@@ -12,7 +12,7 @@ func NewPlanarSample(data []byte, frames, channels, width int, format pcm.Sample
 		return nil, io.ErrUnexpectedEOF
 	}
 
-	target := sampleFormat(format, features)
+	target := SampleFormat(format, features)
 	if channels == 2 {
 		if target == pcm.SampleDataFormatNative {
 			return pcm.DecodePlanarStereo(data, frames, width, format)
@@ -32,10 +32,10 @@ func NewPlanarSample(data []byte, frames, channels, width int, format pcm.Sample
 }
 
 func NewSample(data []byte, length int, channels int, format pcm.SampleDataFormat, features []feature.Feature) (pcm.Sample, error) {
-	return newSample(data, length, channels, format, sampleFormat(format, features))
+	return newSample(data, length, channels, format, SampleFormat(format, features))
 }
 
-func sampleFormat(format pcm.SampleDataFormat, features []feature.Feature) pcm.SampleDataFormat {
+func SampleFormat(format pcm.SampleDataFormat, features []feature.Feature) pcm.SampleDataFormat {
 	for _, feat := range features {
 		if option, ok := feat.(feature.PreConvertSamples); ok && option.Enabled {
 			format = option.DesiredFormat
