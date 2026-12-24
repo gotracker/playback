@@ -341,6 +341,31 @@ func TestMPTMQuantizedSlide(t *testing.T) {
 	}
 }
 
+func TestMPTMHostedSlideSeek(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	fields := append(mptSongFields(), mptOverlay([]byte{0x82, 0x3b, 0xfb, 2, 2, 3, 0xe7, 0, 0, 0, 0}))
+	data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var host mptQuantizedSlot
+	player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seek := player.(machine.SeekControl)
+	frames, err := seek.FramesTo(0, 1, 8000, 2)
+	if err != nil || frames != 320 || host.reads != 0 || len(host.values) != 0 || host.blocks != 0 {
+		t.Fatal("isolated length", frames, err, host.reads, host.values, host.blocks)
+	}
+
+	if err := seek.SeekTo(0, 1, 8000, 2); err != nil || host.reads != 0 || !slices.Equal(host.values, []float32{1}) {
+		t.Fatal("restored final PCS target", err, host.reads, host.values)
+	}
+}
+
 func mptTuningFields() []mptField {
 	tuning := mptBlock("CTB244RTI",
 		mptField{"0", []byte{12, 'J', 'I', '9'}}, mptField{"2", []byte{3, 0}},
@@ -478,7 +503,13 @@ func TestMPTMBaseOrders(t *testing.T) {
 }
 
 func TestMPTMArpeggio(t *testing.T) {
-	base := mptInstrumentSong(t, 60, 8000, 'J'-'@', 0x10)
+	checkMPTMArpeggio(t, 60, 8000, []period.Hertz{8000, 9000, 8000})
+	checkMPTMArpeggio(t, 61, 8004, []period.Hertz{9005, 10130, 9005})
+}
+
+func checkMPTMArpeggio(t *testing.T, key byte, rate uint32, pitches []period.Hertz) {
+	t.Helper()
+	base := mptInstrumentSong(t, key, rate, 'J'-'@', 0x10)
 	base[50] = 3
 	fields := append(mptSongFields(), mptTuningFields()...)
 	data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
@@ -494,7 +525,7 @@ func TestMPTMArpeggio(t *testing.T) {
 	channels := player.(interface {
 		GetChannelPeriod(index.Channel) (period.Hertz, error)
 	})
-	for tick, want := range []period.Hertz{8000, 9000, 8000} {
+	for tick, want := range pitches {
 		if err := player.Tick(pullOutput(8000)); err != nil {
 			t.Fatal(err)
 		}

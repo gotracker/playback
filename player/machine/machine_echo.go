@@ -284,6 +284,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Appl
 	if smooth {
 		left := m.TicksLeftOnRow() + m.repeats*(m.tempo+m.extraTicks)
 		if left > 1 {
+			if _, isolated := m.echoes.slots[slot].processor.(seekProcessor); isolated {
+				return nil
+			}
+
 			current, err := m.getChannel(ch)
 			if err != nil {
 				return err

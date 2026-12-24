@@ -192,14 +192,19 @@ func (s *Song[TPeriod]) TunedArpeggio(instrument int, key note.Semitone, delta i
 		return base, false, nil
 	}
 
-	_, mapped := s.InstrumentNoteMap[uint8(instrument)][key].Split()
+	sample, mapped := s.InstrumentNoteMap[uint8(instrument)][key].Split()
 	shifted := int(mapped) + int(delta)
 	hz, ok := any(base).(period.Hertz)
-	if !ok || shifted < 0 || shifted >= len(ratios) {
+	if !ok || sample < 0 || sample >= len(s.Instruments) || shifted < 0 || shifted >= len(ratios) {
 		return base, false, fmt.Errorf("MPTM: unsupported arpeggio key %d", shifted)
 	}
 
-	pitch := math.Round(float64(hz) * ratios[shifted] / ratios[mapped])
+	rate := float64(s.Instruments[sample].SampleRate)
+	if original, found := s.TunedPeriod(instrument, key); found && any(original) != any(base) {
+		rate = float64(hz) / ratios[mapped]
+	}
+
+	pitch := math.Round(rate * ratios[shifted])
 	if !(pitch >= 1 && pitch <= math.MaxInt32) {
 		return base, false, fmt.Errorf("MPTM: unsupported arpeggio frequency for key %d", shifted)
 	}
