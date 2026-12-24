@@ -90,6 +90,10 @@ func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) preroll(order index.Or
 	}
 
 	next := isolated.(*seekPlayer[Pitch, Global, Mix, Level, Pan]).machine
+	if player.rack != nil && next.rack == nil {
+		next.rack = singleCardRack(next.audio, next.us.Platform, next.VoiceSlots())
+	}
+
 	restore := func(target, original any) {
 		if generator, ok := target.(interface{ RestoreRandomSeed(any) }); ok {
 			generator.RestoreRandomSeed(original)
