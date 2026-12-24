@@ -198,6 +198,30 @@ func TestMPTMPatternRowLimit(t *testing.T) {
 	}
 }
 
+func TestMPTMTruncatedProperties(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	tail := mptBlock("mptm", mptSongFields()...)
+	properties := []byte("STPM..TD\x02\x00\x90\x01")
+	for size := 5; size <= len(properties); size++ {
+		module := mptModule(append(base, properties[:size]...), tail)
+		data, _, err := format.LoadFromReader("", bytes.NewReader(module))
+		if size == len(properties) {
+			if err != nil || data.GetInitialBPM() != 400 {
+				t.Fatal("saved tempo", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "MPTM") {
+			t.Error("accepted incomplete song property", size, err)
+		}
+	}
+
+	for _, properties := range []string{"XTPM.PiM\x02\x00\x01", "STPMTEST\x04\x00abc", "STP"} {
+		module := mptModule(append(base, properties...), tail)
+		if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(module)); err == nil {
+			t.Error("accepted incomplete properties", properties)
+		}
+	}
+}
+
 func TestMPTMTruncatedPattern(t *testing.T) {
 	base := mptInstrumentSong(t, 61, 8000)
 	pattern := binary.LittleEndian.Uint32(base[205:])

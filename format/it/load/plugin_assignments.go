@@ -3,6 +3,7 @@ package load
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 
@@ -108,7 +109,12 @@ func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []b
 	}
 
 	properties := io.NewSectionReader(source, int64(end), math.MaxInt64-int64(end))
-	if props.ReadUntilMPTM(properties, len(file.Instruments)) {
+	orphaned, err := props.ReadUntilMPTM(properties, len(file.Instruments))
+	if mptm && err != nil {
+		return props, fmt.Errorf("MPTM: incomplete OpenMPT properties: %w", err)
+	}
+
+	if orphaned {
 		return props, errors.New("MPTM: extension without a valid footer")
 	}
 

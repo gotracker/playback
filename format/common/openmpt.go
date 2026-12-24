@@ -3,6 +3,7 @@ package common
 import (
 	"encoding/binary"
 	"io"
+	"strings"
 
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing/sampling"
@@ -28,25 +29,36 @@ func (props *OpenMPTProperties) Read(reader io.Reader, instruments int) {
 	props.ReadUntilMPTM(reader, instruments)
 }
 
-func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int) bool {
+func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int) (bool, error) {
 	var tag [4]byte
 	started, songProperties := false, false
 	for {
-		if _, err := io.ReadFull(reader, tag[:]); err != nil {
-			return false
+		size, err := io.ReadFull(reader, tag[:])
+		if err == io.EOF {
+			return false, nil
+		}
+
+		if err != nil {
+			if !started && err == io.ErrUnexpectedEOF && !strings.HasPrefix("STPM", string(tag[:size])) && !strings.HasPrefix("XTPM", string(tag[:size])) {
+				return false, nil
+			}
+
+			return false, err
 		}
 
 		switch {
 		case string(tag[:]) == "228\x04":
 			_, err := io.ReadFull(reader, tag[:])
-			return err == nil && string(tag[:]) == "mptm"
+			return err == nil && string(tag[:]) == "mptm", err
 		case !started && string(tag[:]) == "XTPM":
 			started = true
 		case !songProperties && string(tag[:]) == "STPM":
 			started, songProperties = true, true
 			instruments = 1
-		case !started || !props.readProperty(reader, string(tag[:]), instruments, songProperties):
-			return false
+		case !started:
+			return false, nil
+		case !props.readProperty(reader, string(tag[:]), instruments, songProperties):
+			return false, io.ErrUnexpectedEOF
 		}
 	}
 }
