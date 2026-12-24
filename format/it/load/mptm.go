@@ -183,23 +183,35 @@ func checkMPTSamples(base []byte) error {
 	}
 
 	start := binary.Size(header) + int(header.OrderCount) + 4*int(header.InstrumentCount)
-	if start+4*int(header.SampleCount) > len(base) {
+	tableEnd := start + 4*(int(header.SampleCount)+int(header.PatternCount))
+	if tableEnd > len(base) {
 		return errors.New("MPTM: incomplete sample pointers")
 	}
 
-	const sampleHeaderSize = 80
-	const conversionOffset = 46
 	for sample := range int(header.SampleCount) {
 		offset := int(binary.LittleEndian.Uint32(base[start+4*sample:]))
-		if offset < start || offset > len(base)-sampleHeaderSize || string(base[offset:offset+4]) != "IMPS" {
+		if offset < tableEnd || offset >= len(base) {
 			return fmt.Errorf("MPTM: invalid sample header %d", sample+1)
 		}
 
-		switch base[offset+conversionOffset] {
+		var record itfile.Sample
+		size, err := binary.Decode(base[offset:], binary.LittleEndian, &record)
+		if err != nil || string(record.IMPS[:]) != "IMPS" {
+			return fmt.Errorf("MPTM: invalid sample header %d", sample+1)
+		}
+
+		switch record.ConvertFlags {
 		case 0x80:
 			return fmt.Errorf("MPTM: unsupported external sample %d", sample+1)
 		case 0x40:
 			return fmt.Errorf("MPTM: unsupported FM sample %d", sample+1)
+		}
+
+		if record.Flags.DoesSampleExist() && record.Length != 0 {
+			pointer := record.SamplePointer.Offset()
+			if pointer < tableEnd || pointer >= len(base) || pointer >= offset && pointer < offset+size {
+				return fmt.Errorf("MPTM: invalid sample data pointer %d at %d", sample+1, pointer)
+			}
 		}
 	}
 

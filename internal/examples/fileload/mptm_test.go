@@ -969,6 +969,33 @@ func TestMPTMLegacy(t *testing.T) {
 	}
 }
 
+func TestMPTMSamplePointer(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	sample := binary.LittleEndian.Uint32(base[197:])
+	for _, legacy := range []bool{false, true} {
+		module := mptModule(base, mptBlock("mptm", mptSongFields()...))
+		if legacy {
+			module = slices.Clone(base)
+			copy(module, "tpm.")
+			binary.LittleEndian.PutUint16(module[40:], 0x889)
+		}
+
+		for _, pointer := range []uint32{0, 1, 208, sample, uint32(len(base))} {
+			binary.LittleEndian.PutUint32(module[sample+72:], pointer)
+			if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "sample data pointer 1") {
+				t.Error("invalid sample data", legacy, pointer, err)
+			}
+		}
+
+		binary.LittleEndian.PutUint32(module[sample+48:], 0)
+		binary.LittleEndian.PutUint32(module[sample+72:], 0)
+		module[sample+18] = 1
+		if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err != nil {
+			t.Error("zero-length sample", legacy, err)
+		}
+	}
+}
+
 func TestMPTMLegacyTuning(t *testing.T) {
 	for _, signature := range []string{"tpm.", "IMPM"} {
 		for _, version := range []uint16{0x888, 0x889, 0x88a, 0x88c} {
