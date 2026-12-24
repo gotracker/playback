@@ -8,6 +8,9 @@ import (
 	"math"
 
 	"github.com/gotracker/playback/format/it/layout"
+	itPanning "github.com/gotracker/playback/format/it/panning"
+	itVolume "github.com/gotracker/playback/format/it/volume"
+	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/song"
 )
@@ -108,32 +111,37 @@ func readMPTTunings(source song.Data, fields mptFields) error {
 			continue
 		}
 
-		instrument := uint8(number + 1)
+		instrumentID := uint8(number + 1)
 		table := new([120]period.Hertz)
-		for key, mapping := range data.InstrumentNoteMap[instrument] {
+		for key, mapping := range data.InstrumentNoteMap[instrumentID] {
 			if mapping == 0 {
 				continue
 			}
 
 			sample, remap := mapping.Split()
 			if sample < 0 || sample >= len(data.Instruments) || int(remap) >= len(ratios) {
-				return fmt.Errorf("MPTM: invalid tuning key %d for instrument %d", key, instrument)
+				return fmt.Errorf("MPTM: invalid tuning key %d for instrument %d", key, instrumentID)
 			}
 
-			if data.Instruments[sample].Static.AutoVibrato.Enabled {
-				return fmt.Errorf("MPTM: tuned vibrato is unsupported for instrument %d key %d", instrument, key)
+			mapped := data.Instruments[sample]
+			if mapped.Static.AutoVibrato.Enabled {
+				return fmt.Errorf("MPTM: tuned vibrato is unsupported for instrument %d key %d", instrumentID, key)
 			}
 
-			hz := math.Round(float64(data.Instruments[sample].SampleRate) * ratios[remap])
+			if pcm, ok := mapped.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning]); ok && !pcm.PitchFiltMode && pcm.PitchFiltEnv.Enabled && len(pcm.PitchFiltEnv.Values) != 0 {
+				return fmt.Errorf("MPTM: tuned pitch envelope is unsupported for instrument %d", instrumentID)
+			}
+
+			hz := math.Round(float64(mapped.SampleRate) * ratios[remap])
 			if hz < 1 || hz > math.MaxInt32 {
-				return fmt.Errorf("MPTM: unsupported frequency for instrument %d key %d", instrument, key)
+				return fmt.Errorf("MPTM: unsupported frequency for instrument %d key %d", instrumentID, key)
 			}
 
 			table[key] = period.Hertz(hz)
 		}
 
-		data.TunedPeriods[instrument] = table
-		data.TuningRatios[instrument] = ratios
+		data.TunedPeriods[instrumentID] = table
+		data.TuningRatios[instrumentID] = ratios
 	}
 
 	return nil

@@ -56,8 +56,9 @@ playing a note. A smooth change needs a readable starting value or a previous
 parameter write. Instrument tunings can use explicit ratios, repeating groups
 or geometric scales in frequency-based playback. Notes and arpeggios use the
 assigned tuning. Portamento and vibrato commands on a tuned instrument report
-playback errors. Tuned instruments with sample auto-vibrato are rejected at
-load time. Pitched notes and sample mappings come from the IT base.
+playback errors. Tuned instruments with sample auto-vibrato or active pitch
+envelopes are rejected at load time. Enabling a tuned pitch envelope during
+playback also reports an error. Filter envelopes remain supported.
 
 The loader supports early `tpm.` versions `0x888` and `0x889` and serialized
 versions `0x88D` through `0x891`. Unsupported versions, incomplete extensions,

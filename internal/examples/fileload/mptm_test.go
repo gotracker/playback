@@ -536,6 +536,58 @@ func checkMPTMArpeggio(t *testing.T, key byte, rate uint32, pitches []period.Her
 	}
 }
 
+func TestMPTMTunedEnvelope(t *testing.T) {
+	for _, test := range []struct {
+		flags  byte
+		tuned  bool
+		enable bool
+	}{
+		{1, true, false}, {0x81, true, false}, {1, false, false},
+		{0, true, false}, {0, true, true}, {0x80, true, true},
+	} {
+		var command []byte
+		if test.enable {
+			command = []byte{'S' - '@', 0x7c}
+		}
+
+		base := mptInstrumentSong(t, 61, 8000, command...)
+		instrument := binary.LittleEndian.Uint32(base[193:])
+		envelope := instrument + 304 + 2*uint32(binary.Size(itfile.Envelope{}))
+		copy(base[envelope:], []byte{test.flags, 2, 0, 0, 0, 0, 8, 0, 0, 16, 4, 0})
+		fields := mptSongFields()
+		if test.tuned {
+			fields = append(fields, mptTuningFields()...)
+		}
+
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if test.tuned && test.flags == 1 {
+			if err == nil || !strings.Contains(err.Error(), "tuned pitch envelope") {
+				t.Error("unsupported tuned pitch envelope", err)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Fatal(test, err)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(test, err)
+		}
+
+		err = player.Tick(pullOutput(8000))
+		if test.enable && test.flags == 0 {
+			if err == nil || !strings.Contains(err.Error(), "tuned pitch envelope") {
+				t.Error("enabled tuned pitch envelope", err)
+			}
+		} else if err != nil {
+			t.Error(test, err)
+		}
+	}
+}
+
 func TestMPTMTunedVibrato(t *testing.T) {
 	fields := append(mptSongFields(), mptTuningFields()...)
 	for _, command := range []byte{'H', 'U', 0} {

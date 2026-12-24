@@ -1212,6 +1212,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelPitchEnvelopeEnable(ch index.Channel, enabled bool) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if enabled && m.hasChannelTuning(c) && c.target.Inst != nil {
+			if pcm, ok := c.target.Inst.Inst.(*instrument.PCM[TMixingVolume, TVolume, TPanning]); ok && !pcm.PitchFiltMode && len(pcm.PitchFiltEnv.Values) != 0 {
+				return errors.New("MPTM: tuned pitch envelope is unsupported")
+			}
+		}
+
 		if pitchEnv, ok := c.cv.(voice.PitchEnvelope[TPeriod]); ok {
 			on := pitchEnv.IsPitchEnvelopeEnabled()
 			traceChannelValueChangeWithComment(m, ch, "pitchEnv.enabled", on, enabled, "SetChannelPitchEnvelopeEnable")
