@@ -58,7 +58,10 @@ func (p *Pos) SetReverse(reverse bool) {
 	}
 
 	if !reverse && p.reverseLoop {
-		p.Pos += p.turnEnd - p.turnStart
+		if p.wrapped {
+			p.Pos += p.turnEnd - p.turnStart
+		}
+
 		p.SetPingPong(0, 0, false)
 	}
 
@@ -75,10 +78,14 @@ func (p *Pos) SetReverseLoop(begin, end int) {
 		return
 	}
 
+	if !p.reverseLoop || p.turnStart != begin || p.turnEnd != end {
+		p.wrapped = false
+	}
+
 	p.turnStart, p.turnEnd = begin, end
 	p.reverseLoop = true
-	p.wrapped = false
 	if p.Pos >= end {
+		p.wrapped = true
 		p.Pos = begin + (p.Pos-begin)%(end-begin)
 	}
 }
@@ -91,6 +98,7 @@ func (p *Pos) SetPingPongMode(begin, end int, it, imprecise bool) {
 	p.xmTurn = false
 	if p.reverseLoop {
 		p.reverseLoop = false
+		p.wrapped = false
 		p.turnStart, p.turnEnd = 0, 0
 	}
 
@@ -140,12 +148,12 @@ func (p Pos) pingPongCycle() (returnFrame, cycle int) {
 }
 
 func (p Pos) InterpolationPosition() (int, float32) {
-	if p.reverseLoop {
-		return p.Pos + (p.turnEnd - p.turnStart), p.Frac
-	}
-
 	if !p.wrapped {
 		return p.Pos, p.Frac
+	}
+
+	if p.reverseLoop {
+		return p.Pos + (p.turnEnd - p.turnStart), p.Frac
 	}
 
 	returnFrame, cycle := p.pingPongCycle()
@@ -219,6 +227,7 @@ func (p *Pos) Advance(amt Increment) {
 
 	length := p.turnEnd - p.turnStart
 	if p.reverseLoop {
+		p.wrapped = true
 		distance := (p.Pos - p.turnStart) % length
 		if distance < 0 {
 			distance += length

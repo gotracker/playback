@@ -207,7 +207,9 @@ func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetPos() sampling.Pos {
 	} else if forward && pos.IsReverse() && s.settings.Sample != nil {
 		pos.SetReverseLoop(normal.Begin, min(normal.End, s.settings.Sample.Length()))
 	} else {
+		reverse := pos.IsReverse()
 		pos.SetPingPong(0, 0, false)
+		pos.SetReverse(reverse)
 	}
 
 	return pos
@@ -408,9 +410,17 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) activeLoop() loop.Loop {
 		active = s.settings.SustainLoop
 	}
 
-	pos := s.unkeyed.pos
-	if normal, ok := active.(*loop.Normal); ok && pos.IsReverse() && pos.Pos < normal.Begin {
-		return nil
+	if pos := s.unkeyed.pos; pos.IsReverse() {
+		switch current := active.(type) {
+		case *loop.Normal:
+			if pos.Pos < current.Begin {
+				return nil
+			}
+		case *loop.PingPong:
+			if pos.Pos < current.Begin {
+				return nil
+			}
+		}
 	}
 
 	if !active.Enabled() {

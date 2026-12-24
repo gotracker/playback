@@ -1473,6 +1473,43 @@ func TestSamplerLerpsBetweenSamples(t *testing.T) {
 	}
 }
 
+func TestReverseLoopHistory(t *testing.T) {
+	raw := make([]byte, 80)
+	for frame := range raw {
+		raw[frame] = byte(frame + 1)
+	}
+
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	bounds := loop.Settings{Begin: 20, End: 60}
+	for _, active := range []loop.Loop{&loop.Normal{Settings: bounds}, &loop.PingPong{Settings: bounds, IT: true}} {
+		current := makePCMSampler(sample, active, nil)
+		current.settings.CubicInterpolation = true
+		current.SetPos(sampling.Pos{Pos: 20, Frac: 0.5})
+		first := current.GetPos()
+		want := current.GetSample(first).Get(0)
+		first.SetReverse(true)
+		current.SetPos(first)
+		if got := current.GetSample(current.GetPos()).Get(0); got != want {
+			t.Errorf("%T reversal introduced loop history before the first turn: %g want %g",
+				active,
+				got,
+				want)
+		}
+
+		current.SetPos(sampling.Pos{Pos: 1})
+		intro := current.GetPos()
+		intro.SetReverse(true)
+		current.SetPos(intro)
+		var tail [4]volume.Volume
+		current.SetPos(current.RenderMono(tail[:], current.GetPos(), 1))
+		if !current.SampleEnded() || tail[1] == 0 || tail[2] != 0 || tail[3] != 0 {
+			t.Errorf("%T reversal jumped into loop from intro: %v",
+				active,
+				tail)
+		}
+	}
+}
+
 func TestSamplerReverseLoop(t *testing.T) {
 	raw := make([]byte, 80)
 	for frame := range raw {
@@ -1481,16 +1518,6 @@ func TestSamplerReverseLoop(t *testing.T) {
 
 	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
 	active := &loop.Normal{Settings: loop.Settings{Begin: 20, End: 60}}
-	current := makePCMSampler(sample, active, nil)
-	intro := sampling.Pos{Pos: 1}
-	intro.SetReverse(true)
-	current.SetPos(intro)
-	var tail [4]volume.Volume
-	current.SetPos(current.RenderMono(tail[:], current.GetPos(), 1))
-	if !current.SampleEnded() || tail[1] == 0 || tail[2] != 0 || tail[3] != 0 {
-		t.Error("reverse intro held past frame zero", tail)
-	}
-
 	for _, mode := range []sampling.Mode{sampling.Cubic, sampling.SINC8LP, sampling.SINC8} {
 		current := makePCMSampler(sample, active, nil)
 		current.settings.Resampler = sampling.NewResampler(mode)
