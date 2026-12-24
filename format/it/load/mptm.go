@@ -23,30 +23,62 @@ const mptmVersionOffset = 40
 var ErrNotMPTM = errors.New("not an MPTM module")
 
 func MPTMHeader(header []byte) bool {
-	if bytes.HasPrefix(header, []byte("tpm.")) {
-		return true
-	}
-
-	if len(header) < mptmVersionOffset+2 || !bytes.HasPrefix(header, []byte("IMPM")) {
-		return false
-	}
-
-	version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
-	return version > 0x888 && version < 0x1000
+	return bytes.HasPrefix(header, []byte("tpm.")) || len(header) >= mptmVersionOffset+2 && bytes.HasPrefix(header, []byte("IMPM"))
 }
 
-func mptTailOffset(module []byte) int {
-	end := len(module) - 4
-	if end < 0x100 {
-		return -1
+func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
+	input, ok := reader.(io.ReadSeeker)
+	if !ok {
+		rest, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, -1, err
+		}
+
+		input = bytes.NewReader(rest)
 	}
 
-	offset := int(binary.LittleEndian.Uint32(module[end:]))
-	if offset < 0x100 || offset >= end || !bytes.HasPrefix(module[offset:end], []byte("228")) {
-		return -1
+	position, err := input.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, -1, err
 	}
 
-	return offset
+	end, err := input.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, -1, err
+	}
+
+	base := position - int64(len(header))
+	offset := -1
+	if end-base >= 0x100+7 {
+		if _, err := input.Seek(end-4, io.SeekStart); err != nil {
+			return nil, -1, err
+		}
+
+		var pointer uint32
+		if err := binary.Read(input, binary.LittleEndian, &pointer); err != nil {
+			return nil, -1, err
+		}
+
+		if pointer >= 0x100 && int64(pointer) <= end-base-7 {
+			if _, err := input.Seek(base+int64(pointer), io.SeekStart); err != nil {
+				return nil, -1, err
+			}
+
+			var signature [8]byte
+			length := min(int64(len(signature)), end-base-int64(pointer)-4)
+			if _, err := io.ReadFull(input, signature[:length]); err != nil {
+				return nil, -1, err
+			}
+
+			version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
+			if string(signature[:]) == "228\x04mptm" || version > 0x888 && version < 0x1000 && string(signature[:3]) == "228" {
+				offset = int(pointer)
+			}
+		}
+	}
+
+	_, err = input.Seek(position, io.SeekStart)
+	return input, offset, err
 }
 
 func MPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
@@ -64,26 +96,30 @@ func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
+	reader, offset, err := probeMPTTail(reader, header[:])
+	if err != nil {
+		return nil, fmt.Errorf("MPTM tail: %w", err)
+	}
+
+	legacy := string(header[:4]) == "tpm."
+	if !legacy && offset < 0 {
+		return nil, ErrNotMPTM
+	}
+
 	module, err := io.ReadAll(io.MultiReader(bytes.NewReader(header[:]), reader))
 	if err != nil {
 		return nil, fmt.Errorf("MPTM data: %w", err)
 	}
 
-	legacy := string(header[:4]) == "tpm."
-	if legacy && (version == 0x888 || version == 0x889) {
+	if legacy && offset < 0 && (version == 0x888 || version == 0x889) {
 		return readMPTBase(module, version, nil, features)
-	}
-
-	offset := mptTailOffset(module)
-	if !legacy && offset < 0 {
-		return nil, ErrNotMPTM
 	}
 
 	if version < 0x88d || version > 0x891 {
 		return nil, fmt.Errorf("unsupported MPTM version %#x", version)
 	}
 
-	if offset < 0 {
+	if offset < 0 || offset >= len(module)-4 {
 		return nil, errors.New("MPTM: invalid extension offset or signature")
 	}
 
@@ -319,9 +355,13 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		length := sequence.number("l", 2, -1)
 		orders := sequence.value("a")
 		restart := sequence.number("r", 2, 0)
-		speed := sequence.number("s", 4, 0)
+		speed := sequence.number("s", 4, data.InitialTempo)
 		tempo := sequence.number("t", 4, 0)
-		if length < 0 || len(orders) != 2*length || restart < 0 || restart >= max(1, length) || speed < 0 || tempo < 0 {
+		if speed < 1 || speed > 255 {
+			return fmt.Errorf("MPTM: unsupported speed %d in sequence %d", speed, number)
+		}
+
+		if length < 0 || len(orders) != 2*length || restart < 0 || restart >= max(1, length) || tempo < 0 {
 			return fmt.Errorf("MPTM: invalid sequence %d", number)
 		}
 
@@ -334,10 +374,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		}
 
 		data.RestartOrder = index.Order(restart)
-		if speed > 0 {
-			data.InitialTempo = speed
-		}
-
+		data.InitialTempo = speed
 		if tempo > 0 {
 			if tempo < song.TempoPrecision || tempo > song.MaxExtendedBPM*song.TempoPrecision {
 				return fmt.Errorf("MPTM: unsupported sequence tempo %d", tempo)

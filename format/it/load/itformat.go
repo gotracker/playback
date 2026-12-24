@@ -419,17 +419,16 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 	}
 
 	if !mptm && MPTMHeader(prefix.Bytes()) {
-		rest, err := io.ReadAll(r)
+		input, offset, err := probeMPTTail(r, prefix.Bytes())
 		if err != nil {
 			return nil, err
 		}
 
-		module := append(prefix.Bytes(), rest...)
-		if string(module[:4]) == "tpm." || mptTailOffset(module) >= 0 {
+		if string(prefix.Bytes()[:4]) == "tpm." || offset >= 0 {
 			return nil, errors.New("MPTM requires the mptm loader")
 		}
 
-		r = bytes.NewReader(rest)
+		r = input
 	}
 
 	var metadata bytes.Buffer

@@ -177,6 +177,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelPeriodDelta(ch index.Channel, d period.Delta) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if m.hasChannelTuning(c) {
+			return errors.New("MPTM: tuned vibrato is unsupported")
+		}
+
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			pd := freqMod.GetPeriodDelta()
 			traceChannelValueChangeWithComment(m, ch, "pd", pd, d, "SetChannelPeriodDelta")
@@ -569,15 +573,18 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 
 }
 
-func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) checkTunedPortamento(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) hasChannelTuning(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) bool {
 	if m.ticker.mode != LoopIT {
-		return nil
+		return false
 	}
 
-	if source, ok := m.instrumentSource(current.card).(interface{ HasTuning(int) bool }); ok {
-		if source.HasTuning(current.prev.InstrumentNumber) || !current.cv.IsDone() && source.HasTuning(current.playing.instrument) {
-			return errors.New("MPTM: tuned portamento is unsupported")
-		}
+	source, ok := m.instrumentSource(current.card).(interface{ HasTuning(int) bool })
+	return ok && (source.HasTuning(current.prev.InstrumentNumber) || source.HasTuning(current.playing.instrument) && !current.cv.IsDone())
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) checkTunedPortamento(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	if m.hasChannelTuning(current) {
+		return errors.New("MPTM: tuned portamento is unsupported")
 	}
 
 	return nil

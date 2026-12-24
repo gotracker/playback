@@ -120,6 +120,10 @@ func readMPTTunings(source song.Data, fields mptFields) error {
 				return fmt.Errorf("MPTM: invalid tuning key %d for instrument %d", key, instrument)
 			}
 
+			if data.Instruments[sample].Static.AutoVibrato.Enabled {
+				return fmt.Errorf("MPTM: tuned vibrato is unsupported for instrument %d key %d", instrument, key)
+			}
+
 			hz := math.Round(float64(data.Instruments[sample].SampleRate) * ratios[remap])
 			if hz < 1 || hz > math.MaxInt32 {
 				return fmt.Errorf("MPTM: unsupported frequency for instrument %d key %d", instrument, key)

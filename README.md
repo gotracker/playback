@@ -55,16 +55,16 @@ tempo. Extended `PC` and `PCS` cells set or slide a plugin parameter without
 playing a note. A smooth change needs a readable starting value or a previous
 parameter write. Instrument tunings can use explicit ratios, repeating groups
 or geometric scales in frequency-based playback. Notes and arpeggios use the
-assigned tuning. Portamento on a tuned instrument reports a playback error
-because tuning-specific fine steps are not supported. Pitched notes and
-sample mappings come from the IT base.
+assigned tuning. Portamento and vibrato commands on a tuned instrument report
+playback errors. Tuned instruments with sample auto-vibrato are rejected at
+load time. Pitched notes and sample mappings come from the IT base.
 
 The loader supports early `tpm.` versions `0x888` and `0x889` and serialized
 versions `0x88D` through `0x891`. Unsupported versions, incomplete extensions,
 unresolved tuning names, external or FM samples, instrument sample mappings
-above 255 and pattern-specific timing overrides report errors. Selected
-sequences are limited to 256 orders, pattern
-indices 0 through 253 and 256 rows per pattern. Unsupported extended data is
+above 255 and pattern-specific timing overrides report errors. Sequences use
+1 through 255 ticks per row. Selected sequences are limited to 256 orders,
+pattern indices 0 through 253 and 256 rows per pattern. Unsupported extended data is
 not played as a plain IT approximation.
 
 ### Playback options

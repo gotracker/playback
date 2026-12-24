@@ -102,6 +102,35 @@ func TestMPTMSequences(t *testing.T) {
 	}
 }
 
+func TestMPTMSequenceSpeed(t *testing.T) {
+	for _, speed := range []uint32{0, 1, 255, 256, math.MaxUint32} {
+		sequence := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{0, 0}},
+			mptField{"s", binary.LittleEndian.AppendUint32(nil, speed)})
+		set := mptBlock("mptSeqC", mptField{"n", []byte{1}}, mptField{"\x00", sequence})
+		module := mptModule(timingIT(t, 150), mptBlock("mptm", mptField{"mptSeqC", set}))
+		data, _, err := format.LoadFromReader("", bytes.NewReader(module))
+		if speed == 0 || speed > 255 {
+			if err == nil {
+				t.Error("accepted sequence speed", speed)
+			}
+		} else if err != nil || data.GetInitialTempo() != int(speed) {
+			t.Error("sequence speed", speed, err)
+		}
+	}
+}
+
+func TestMPTMUnsupportedVersion(t *testing.T) {
+	module := mptModule(timingIT(t, 150), mptBlock("mptm", mptField{"mptSeqC", mptSequences()}))
+	for _, version := range []uint16{0x888, 0x892, 0x1000, 0x5130} {
+		binary.LittleEndian.PutUint16(module[40:], version)
+		for _, hint := range []string{"", "it", "mptm"} {
+			if _, _, err := format.LoadFromReader(hint, bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "MPTM") {
+				t.Error("accepted unsupported MPTM version", version, hint, err)
+			}
+		}
+	}
+}
+
 func mptInstrumentSong(t *testing.T, secondNote byte, rate uint32, command ...byte) []byte {
 	t.Helper()
 	var module bytes.Buffer
@@ -472,6 +501,33 @@ func TestMPTMArpeggio(t *testing.T) {
 
 		if got, err := channels.GetChannelPeriod(0); err != nil || got != want {
 			t.Error("J10", tick, got, want, err)
+		}
+	}
+}
+
+func TestMPTMTunedVibrato(t *testing.T) {
+	fields := append(mptSongFields(), mptTuningFields()...)
+	for _, command := range []byte{'H', 'U', 0} {
+		base := mptInstrumentSong(t, 60, 8000, command-'@', 0x47)
+		if command == 0 {
+			base = mptInstrumentSong(t, 60, 8000)
+			sample := binary.LittleEndian.Uint32(base[197:])
+			base[sample+76], base[sample+77], base[sample+78] = 4, 7, 255
+		}
+
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if err == nil {
+			var player machine.MachineTicker
+			player, err = machine.NewMachine(data, settings.UserSettings{})
+			for range 2 {
+				if err == nil {
+					err = player.Tick(pullOutput(8000))
+				}
+			}
+		}
+
+		if err == nil || !strings.Contains(err.Error(), "tuned vibrato") {
+			t.Error(command, err)
 		}
 	}
 }
