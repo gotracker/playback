@@ -15,6 +15,7 @@ It's an embeddable tracked music player written in Go.
 Files from/of the following formats/trackers:
 * S3M - ScreamTracker 3
 * MOD - Protracker/Fasttracker/Startrekker (_internally up-converted to S3M_)
+* M15 / STK - 15-sample Soundtracker
 * XM - Fasttracker II
 * IT - Impulse Tracker
 
@@ -277,6 +278,8 @@ Paula reconstructs sample changes at 3,546,895 Hz. With A500 or A1200, `E00` ena
 ### Tracker formats
 
 MOD supports `1CHN` through `9CHN`, `TDZ1` through `TDZ9`, two-digit `CH` and `CN` counts up to 99, and Startrekker `FLT4`, `FLT8`, `EXO4` and `EXO8`. XM accepts up to 192 channels, stores up to 4000 patterns and loads up to 255 instruments. XM order entries are still bytes.
+
+For unsigned 15-sample Soundtracker songs, use `m15`, `stk` or automatic detection. The loader checks the short header, four-channel patterns and sample bank together. It interprets the header tempo separately from restart position and starts looped samples at their byte offset. Early `1xy` arpeggios and `2xy` slides use the original commands unless later Soundtracker effects indicate a newer dialect.
 
 Pass a reader ending at the MOD module boundary. For a module embedded in a larger file, use `format.LoadFromReader("mod", io.NewSectionReader(file, offset, length))` with the module's byte offset and length. The section supports seeking for format detection and excludes trailing data.
 

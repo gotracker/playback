@@ -59,13 +59,15 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 		}
 	}
 
+	return readPayload(reader, &file, channels, width, maxPatternBlocks/(channels/width))
+}
+
+func readPayload(reader io.Reader, file *modfile.File, channels, width, maxPatterns int) (*modfile.File, error) {
 	required := 1
 	for _, order := range file.Head.Order[:file.Head.SongLen] {
 		required = max(required, int(order)+1)
 	}
 
-	blocksPerPattern := channels / width
-	maxPatterns := maxPatternBlocks / blocksPerPattern
 	patternSize := len(modfile.Pattern{}) * channels * len(modfile.Channel{})
 	var sampleSize int
 	for _, header := range file.Head.Instrument {
@@ -146,5 +148,5 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 		}
 	}
 
-	return &file, nil
+	return file, nil
 }
