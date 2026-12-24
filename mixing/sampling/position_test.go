@@ -180,6 +180,17 @@ func TestPosRepeatedReverse(t *testing.T) {
 		frame, phase = pos.InterpolationPosition()
 		t.Fatal("repeating reverse changed the cursor", frame, phase)
 	}
+
+	pos.SetReverse(false)
+	frame, phase = pos.InterpolationPosition()
+	if pos.IsReverse() || frame != 7 || phase != 0.25 {
+		t.Fatal("turning forward lost the held phase", frame, phase)
+	}
+
+	pos.Advance(NewIncrement(0.75))
+	if pos.Pos != 3 || pos.Phase() != 0 {
+		t.Fatal("incorrect advance after turning forward", pos)
+	}
 }
 
 func TestPosReverseLoop(t *testing.T) {

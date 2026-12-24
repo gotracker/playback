@@ -62,8 +62,12 @@ func (p *Pos) SetReverse(reverse bool) {
 		p.SetPingPong(0, 0, false)
 	}
 
+	if p.lowHold != 0 {
+		p.SetPhase(p.lowHold)
+		p.lowHold = 0
+	}
+
 	p.reverse = reverse
-	p.lowHold = 0
 }
 
 func (p *Pos) SetReverseLoop(begin, end int) {
