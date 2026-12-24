@@ -5232,11 +5232,15 @@ func TestContinuationBoundaries(t *testing.T) {
 }
 
 func TestExtendedFinetune(t *testing.T) {
-	render := func(command, low byte) [][]mixing.StereoFrame {
-		return renderSequence(t, trackerSequence("it", []sequenceCell{{inst: 1, command: command, param: 0x80}, {command: 0x1b, param: low}, {}}), 12)
+	render := func(command, low byte, instrumentMode bool, depth uint8) [][]mixing.StereoFrame {
+		data := trackerSequence("it", []sequenceCell{{inst: 1, command: command, param: 0x80}, {command: 0x1b, param: low}, {}}).(*itLayout.Song[period.Linear])
+		shared := data.ChannelSettings[0].Memory.Shared
+		shared.InstrumentMode, shared.PitchWheelDepth = instrumentMode, depth
+		return renderSequence(t, data, 12)
 	}
 
-	plain, center, tuned, smooth := render(0, 0), render(0x1e, 0), render(0x1e, 0xff), render(0x1f, 0xff)
+	plain, center := render(0, 0, false, 0), render(0x1e, 0, false, 0)
+	tuned, smooth := render(0x1e, 0xff, false, 0), render(0x1f, 0xff, false, 0)
 	for tick := range plain {
 		if !slices.Equal(plain[tick], center[tick]) {
 			t.Fatal("neutral finetune changed pitch", tick)
@@ -5245,6 +5249,21 @@ func TestExtendedFinetune(t *testing.T) {
 
 	if slices.Equal(plain[5], tuned[5]) || slices.Equal(smooth[5], tuned[5]) || slices.Equal(smooth[5], plain[5]) {
 		t.Fatal("low finetune byte or smoothing did not affect PCM")
+	}
+
+	for _, command := range []byte{0x1e, 0x1f} {
+		zero := render(command, 120, true, 0)
+		doubled := render(command, 120, true, 2)
+		want := render(command, 240, false, 0)
+		if slices.Equal(want[5], plain[5]) {
+			t.Fatal("pitch control is neutral", command)
+		}
+
+		for tick := range plain {
+			if !slices.Equal(zero[tick], plain[tick]) || !slices.Equal(doubled[tick], want[tick]) {
+				t.Fatal("instrument pitch-wheel depth", command, tick)
+			}
+		}
 	}
 }
 
