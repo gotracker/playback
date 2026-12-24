@@ -584,7 +584,7 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 
 	s.NumChannels = max(lastEnabledChannel, maxPatternChannel) + 1
 	s.ChannelSettings = channels[:s.NumChannels]
-	if writer := f.Head.TrackerVersion; !wasModFile && writer >= 0x1300 && writer < 0x1320 {
+	if writer := f.Head.TrackerVersion; !wasModFile && st3 && writer >= 0x1300 && writer < 0x1320 {
 		convertPixPlayPanning(&s)
 	}
 

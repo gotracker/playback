@@ -2259,9 +2259,10 @@ func TestS3MPixPlay(t *testing.T) {
 		return ok
 	}
 
-	load := func(writer uint16, control bool, values ...byte) *s3mLayout.Song {
+	load := func(writer uint16, marker string, control bool, values ...byte) *s3mLayout.Song {
 		t.Helper()
 		header := s3mfile.ModuleHeader{SCRM: [4]byte{'S', 'C', 'R', 'M'}, Type: 16, Reserved1C: 26, OrderCount: 2, PatternCount: 1, TrackerVersion: writer, FileFormatInformation: 2, GlobalVolume: 64, InitialSpeed: 1, InitialTempo: 125, MixingVolume: 0xc0}
+		copy(header.Reserved34[:], marker)
 		var channels [32]s3mfile.ChannelSetting
 		for number := range channels {
 			channels[number] = 255
@@ -2315,7 +2316,7 @@ func TestS3MPixPlay(t *testing.T) {
 		"ST3.20":                            {0x1320, []byte{7, 0, 9, 15}},
 		"other writer":                      {0x2310, []byte{7, 0, 9, 15}},
 	} {
-		data := load(test.writer, false, test.values...)
+		data := load(test.writer, "", false, test.values...)
 		for row, value := range test.values {
 			cell := data.Patterns[0][row].(s3mLayout.Row)[0]
 			if cell.Command != 26 || byte(cell.Info) != value || !isMacro(cell) {
@@ -2325,7 +2326,14 @@ func TestS3MPixPlay(t *testing.T) {
 	}
 
 	values := []byte{0, 15, 8, 7, 9}
-	data, control := load(early, false, values...), load(early, true, values...)
+	other := load(early, "SCLUB2.0", false, values...)
+	for row := range values {
+		if !isMacro(other.Patterns[0][row].(s3mLayout.Row)[0]) {
+			t.Fatal("Sound Club is not a Scream Tracker writer", row)
+		}
+	}
+
+	data, control := load(early, "", false, values...), load(early, "", true, values...)
 	got, want := renderSequence(t, data, len(values)), renderSequence(t, control, len(values))
 	for row, value := range values {
 		cell := data.Patterns[0][row].(s3mLayout.Row)[0]
