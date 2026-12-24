@@ -5,10 +5,13 @@ import (
 	"io"
 
 	"github.com/gotracker/playback/mixing/sampling"
+	"github.com/gotracker/playback/song"
 	optional "github.com/heucuva/optional"
 )
 
 type OpenMPTProperties struct {
+	Timing               song.Timing
+	DefaultBPM           int
 	PluginSlots          []uint32
 	InstrumentResamplers []*sampling.Resampler
 	SongResampler        *sampling.Resampler
@@ -50,15 +53,20 @@ func (props *OpenMPTProperties) Read(reader io.Reader, instruments int) {
 	}
 }
 
-func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count int, song bool) bool {
+func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count int, isSong bool) bool {
 	var size [2]byte
 	if _, err := io.ReadFull(reader, size[:]); err != nil {
 		return false
 	}
 
 	width := int(binary.LittleEndian.Uint16(size[:]))
-	wanted := song && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C") ||
-		!song && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
+	if isSong && tag == "SWNG" {
+		return props.readSwing(reader, width)
+	}
+
+	wanted := isSong && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" ||
+		tag == "..MT" || tag == ".BPR" || tag == "..TD" || tag == "DTFR") ||
+		!isSong && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
 	if !wanted || (width != 1 && width != 2 && width != 4) {
 		_, err := io.CopyN(io.Discard, reader, int64(width)*int64(count))
 		return err == nil
@@ -78,6 +86,26 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		copy(raw[:], data[index*width:(index+1)*width])
 		value := binary.LittleEndian.Uint32(raw[:])
 		switch tag {
+		case "..MT":
+			if value <= song.TempoModern {
+				props.Timing.Mode = int(value)
+			}
+
+		case ".BPR":
+			if value > 0 && value <= 4096 {
+				props.Timing.RowsPerBeat = int(value)
+			}
+
+		case "..TD":
+			if value >= 32 && value <= song.MaxExtendedBPM {
+				props.DefaultBPM = int(value)
+			}
+
+		case "DTFR":
+			if value < song.TempoPrecision {
+				props.Timing.Fraction = int(value)
+			}
+
 		case ".MMP":
 			props.MixLevels.Set(value)
 		case ".APS":
@@ -96,7 +124,7 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 			}
 
 			resampler := sampling.NewResampler(sampling.Mode(value))
-			if song {
+			if isSong {
 				props.SongResampler = resampler
 			} else {
 				props.InstrumentResamplers[index] = resampler
@@ -104,5 +132,31 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		}
 	}
 
+	return true
+}
+
+func (props *OpenMPTProperties) readSwing(reader io.Reader, width int) bool {
+	const maxEntries = 4096
+	if width < 2 || width > 2+4*maxEntries {
+		_, err := io.CopyN(io.Discard, reader, int64(width))
+		return err == nil
+	}
+
+	data := make([]byte, width)
+	if _, err := io.ReadFull(reader, data); err != nil {
+		return false
+	}
+
+	count := int(binary.LittleEndian.Uint16(data))
+	if count == 0 || width != 2+4*count {
+		return true
+	}
+
+	swing := make([]uint32, count)
+	for index := range swing {
+		swing[index] = binary.LittleEndian.Uint32(data[2+4*index:])
+	}
+
+	props.Timing.SetSwing(swing)
 	return true
 }

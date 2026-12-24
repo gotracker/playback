@@ -312,6 +312,10 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 	if len(extensions) != 0 {
 		props = extensions[0]
 		s.Resampler = props.SongResampler
+		s.Timing = props.Timing
+		if props.DefaultBPM != 0 {
+			s.InitialBPM = props.DefaultBPM
+		}
 	}
 
 	for instNum, ih := range f.Instruments {

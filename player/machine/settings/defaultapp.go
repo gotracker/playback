@@ -32,7 +32,11 @@ func (defaultApp) newPlayback(data song.Data, user *UserSettings, voices int, fa
 	}
 
 	playback.Filter = hardware.newFilter(data, user)
-	if clock, ok := data.(interface{ GetTickSamples(int, int) int }); ok {
+	if source, ok := data.(interface{ GetTiming() song.Timing }); ok {
+		playback.Timing = source.GetTiming()
+	}
+
+	if clock, ok := data.(interface{ GetTickSamples(int, int) int }); ok && !playback.Timing.Extended() {
 		playback.TickSamples = clock.GetTickSamples
 	}
 

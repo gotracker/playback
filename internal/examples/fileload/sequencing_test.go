@@ -3623,6 +3623,208 @@ func TestXMExtendedZeroSpeed(t *testing.T) {
 	}
 }
 
+func timingXM(t *testing.T) []byte {
+	var module bytes.Buffer
+	header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: 1, NumPatterns: 1, NumInstruments: 1, DefaultSpeed: 2, DefaultTempo: 125, Reserved1A: 26}
+	copy(header.IDText[:], "Extended Module: ")
+	copy(header.TrackerName[:], "OpenMPT 1.32.00.11")
+	packed := []byte{0x83, 49, 1, 0x83, 49, 1, 0x9b, 49, 1, 15, 150, 0x83, 49, 1}
+	pattern := xmfile.PatternHeader{PatternHeaderLength: 9, NumRows: 4, PackedPatternDataSize: uint16(len(packed))}
+	var inst [263]byte
+	binary.LittleEndian.PutUint32(inst[:], 263)
+	inst[27], inst[29] = 1, 40
+	var sample [40]byte
+	sample[0], sample[12], sample[15] = 8, 64, 128
+	for _, part := range []any{header, pattern, packed, inst, sample, [8]byte{64}} {
+		if err := binary.Write(&module, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return module.Bytes()
+}
+
+func timingIT(t *testing.T, command byte) []byte {
+	var module bytes.Buffer
+	header := itfile.ModuleHeader{OrderCount: 1, SampleCount: 1, PatternCount: 1, TrackerVersion: 0x214, TrackerCompatVersion: 0x214, Flags: 9, InitialSpeed: 2, InitialTempo: 125, GlobalVolume: 128, MixingVolume: 128, PanningSeparation: 128}
+	copy(header.IMPM[:], "IMPM")
+	header.ChannelPan[0], header.ChannelVol[0] = 32, 64
+	packed := []byte{0x81, 3, 60, 1, 0, 1, 60, 1, 0, 0x81, 11, 60, 1, 20, command, 0, 0x81, 3, 60, 1, 0}
+	var sample [80]byte
+	copy(sample[:], "IMPS")
+	sample[17], sample[18], sample[19], sample[46], sample[48] = 64, 1, 64, 1, 8
+	binary.LittleEndian.PutUint32(sample[60:], 8363)
+	sampleOffset := uint32(binary.Size(header) + 1 + 8)
+	patternOffset := sampleOffset + uint32(len(sample))
+	binary.LittleEndian.PutUint32(sample[72:], patternOffset+8+uint32(len(packed)))
+	for _, part := range []any{header, byte(0), sampleOffset, patternOffset, sample, uint16(len(packed)), uint16(4), uint32(0), packed, [8]byte{64, 64, 64, 64, 64, 64, 64, 64}} {
+		if err := binary.Write(&module, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return module.Bytes()
+}
+
+func TestExtendedTempoOverrides(t *testing.T) {
+	for _, test := range []struct {
+		initial byte
+		slide   byte
+		extra   string
+		frames  int
+	}{
+		{255, 0x11, "", 78},
+		{125, 0x11, "STPM..TD\x02\x00\x90\x01", 49},
+		{250, 0x1f, "STPM..MT\x01\x00\x02", 226},
+		{250, 0x1f, "STPM..MT\x01\x00\x01", 30},
+	} {
+		module := timingIT(t, test.slide)
+		module[51] = test.initial
+		data, _, err := format.LoadFromReader("it", bytes.NewReader(append(module, test.extra...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := len(renderSequence(t, data, 6)[5]); got != test.frames {
+			t.Errorf("T%02X at %d BPM: got %d frames, want %d",
+				test.slide,
+				data.GetInitialBPM(),
+				got,
+				test.frames)
+		}
+	}
+
+	data, err := xmLoad.XM(bytes.NewReader(append(timingXM(t), "STPM..MT\x01\x00\x02"...)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	user := settings.UserSettings{Player: settings.PlayerFT209}
+	if got := len(renderSequenceWithSettings(t, data, 1, user)[0]); got != 160 {
+		t.Errorf("FT2.09: got %d frames, want 160", got)
+	}
+}
+
+func TestExtendedTempoChanges(t *testing.T) {
+	timing := song.Timing{Mode: song.TempoModern, RowsPerBeat: 4}
+	var clock song.TickClock
+	var frames int
+	for row := range 128 {
+		bpm := 127
+		if row == 1 {
+			bpm = 120
+		}
+
+		for range 7 {
+			frames += timing.TickFrames(48000, bpm, 7, row, &clock)
+		}
+	}
+
+	if frames != 726000 {
+		t.Fatalf("got %d frames after tempo changes, want 726000", frames)
+	}
+}
+
+func TestExtendedTempoIntegralBeat(t *testing.T) {
+	const modern = "STPM..MT\x01\x00\x02.BPR\x02\x00"
+	const uneven = "SWNG\x0e\x00\x03\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x03"
+	for rows, extra := range map[int]string{4: "\x04\x00", 3: "\x03\x00" + uneven} {
+		data, err := xmLoad.XM(bytes.NewReader(append(timingXM(t), modern+extra...)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		timing := data.(interface{ GetTiming() song.Timing }).GetTiming()
+		var clock song.TickClock
+		for beat := range 100 {
+			var frames int
+			for tick := range rows * 7 {
+				frames += timing.TickFrames(48000, 120, 7, tick/7, &clock)
+			}
+
+			if frames != 24000 {
+				t.Fatalf("%d rows: beat %d got %d frames, want 24000",
+					rows,
+					beat,
+					frames)
+			}
+		}
+	}
+}
+
+func TestExtendedTempo(t *testing.T) {
+	const modern = "STPM..MT\x01\x00\x02.BPR\x02\x00\x02\x00DTFR\x02\x00\x88\x13"
+	const swing = "SWNG\x0a\x00\x02\x00\x00\x00\x40\x01\x00\x00\xc0\x00"
+	const neutral = "SWNG\x0a\x00\x02\x00\x00\x00\x00\x01\x00\x00\x00\x01"
+	for kind, module := range map[string][]byte{"it": timingIT(t, 150), "xm": timingXM(t)} {
+		t.Run(kind, func(t *testing.T) {
+			load := func(extra string) song.Data {
+				t.Helper()
+				data, _, err := format.LoadFromReader(kind, bytes.NewReader(append(module, extra...)))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return data
+			}
+
+			for extra, want := range map[string]int{
+				"": 160, "STPM" + swing: 160, "STPM..MT\x01\x00\x01": 64,
+				"STPMDTFR\x02\x00\x88\x13": 159, modern: 956, modern + neutral: 956,
+				modern + "SWNG\x02\x00\xff\xff": 956, "STPM..TD\x02\x00\x90\x01": 50,
+			} {
+				if got := len(renderSequence(t, load(extra), 1)[0]); got != want {
+					t.Errorf("%q: got %d frames, want %d",
+						extra,
+						got,
+						want)
+				}
+			}
+
+			data := load(modern + swing)
+			for _, rate := range []int{44100, 48000} {
+				firstBeat := float64(rate) * 60 / 125.5
+				secondBeat := float64(rate) * 60 / 150
+				total := int(firstBeat + secondBeat)
+				render := func(size int) []mixing.StereoFrame {
+					t.Helper()
+					var user settings.UserSettings
+					user.Reset()
+					player, err := machine.NewMachine(data, user)
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					out := pullRenderer(t, player, rate)
+					frames := make([]mixing.StereoFrame, total)
+					for start := 0; start < total; start += size {
+						block := frames[start:min(start+size, total)]
+						if count, err := out.Render(block); err != nil || count != len(block) {
+							t.Fatal(start, count, err)
+						}
+					}
+
+					return frames
+				}
+
+				frames := render(total)
+				if !slices.Equal(frames, render(257)) {
+					t.Fatalf("%d Hz: split render changed PCM", rate)
+				}
+
+				for row, offset := range []int{0, int(firstBeat * 5 / 8), int(firstBeat), int(firstBeat + secondBeat*5/8)} {
+					if offset > 0 && fmEnergy(frames[offset-32:offset]) != 0 || fmEnergy(frames[offset:offset+1]) == 0 {
+						t.Errorf("%d Hz: row %d missing click at frame %d",
+							rate,
+							row,
+							offset)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestXMResamplingOverrides(t *testing.T) {
 	var module bytes.Buffer
 	header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: 1, NumPatterns: 1, NumInstruments: 4, DefaultSpeed: 1, DefaultTempo: 125, Reserved1A: 26}

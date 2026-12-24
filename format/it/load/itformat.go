@@ -232,6 +232,10 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	if len(extensions) != 0 {
 		props = extensions[0]
 		songData.Resampler = props.SongResampler
+		songData.Timing = props.Timing
+		if props.DefaultBPM != 0 {
+			songData.InitialBPM = props.DefaultBPM
+		}
 	}
 
 	if f.Head.Flags.IsUseInstruments() {

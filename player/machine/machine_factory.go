@@ -102,6 +102,11 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			return nil, err
 		}
 
+		m.timing = playback.Timing
+		if us.Start.BPM != 0 {
+			m.timing.Fraction = 0
+		}
+
 		if err := m.SetTempo(tempo); err != nil {
 			return nil, err
 		}
@@ -233,6 +238,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 				clear(m.pool.slots)
 				m.pastNotes = newPastNotes(len(m.virtualOutputs))
 				m.bpm, m.tempo, m.gv = m.songData.GetInitialBPM(), m.songData.GetInitialTempo(), gv
+				m.timing, m.clock = m.audio.Timing, song.TickClock{}
 				return m.initChannels()
 			}
 		}

@@ -24,6 +24,10 @@ type timeline struct {
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) signature() (int, int) {
 	beat, measure := m.us.Transport.RowsPerBeat, m.us.Transport.RowsPerMeasure
 	if beat <= 0 {
+		beat = m.timing.RowsPerBeat
+	}
+
+	if beat <= 0 {
 		beat = 4
 	}
 
