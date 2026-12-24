@@ -435,6 +435,28 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetN
 	})
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ApplyDelayCut(ch index.Channel, start, duration int) error {
+	current, err := m.getChannel(ch)
+	if err != nil {
+		return err
+	}
+
+	tick := m.ticker.current.Tick
+	cycle := m.tempo + m.extraTicks
+	if current.noteAttack && start > 0 && start < cycle && m.repeats > 0 && tick%cycle == start {
+		if err := m.SetChannelNoteAction(ch, note.ActionRetrigger, tick+cycle); err != nil {
+			return err
+		}
+		current.target.Pos.Set(sampling.Pos{})
+	}
+
+	if tick == start+duration && !current.noteAttack {
+		return m.ChannelStop(ch)
+	}
+
+	return nil
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelNoteAction(ch index.Channel, na note.Action, tick int) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
 		at := ActionTick{Action: na, Tick: tick}

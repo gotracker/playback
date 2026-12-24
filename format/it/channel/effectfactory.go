@@ -32,16 +32,23 @@ func (e VolEff[TPeriod]) TraceData() string {
 }
 
 func (e VolEff[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], tick int) error {
-	if delay, ok := e.eff.(NoteDelay[TPeriod]); ok && len(e.Effects) == 2 {
+	if delay, ok := e.eff.(interface{ startTick() int }); ok && len(e.Effects) == 2 {
 		start := delay.startTick()
-		if tick < start {
-			return nil
+		combined, delayCut := delay.(DelayCut[TPeriod])
+		if clock, ok := m.(interface{ TicksLeftOnRow() int }); delayCut && ok && start >= tick+clock.TicksLeftOnRow() {
+			tick = m.GetPosition().Tick
 		}
 
 		if command, ok := e.Effects[0].(interface {
 			Tick(index.Channel, machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning], int) error
-		}); ok {
-			return command.Tick(ch, m, tick-start)
+		}); ok && tick >= start {
+			if err := command.Tick(ch, m, tick-start); err != nil {
+				return err
+			}
+		}
+
+		if delayCut {
+			return combined.Tick(ch, m, tick)
 		}
 
 		return nil
@@ -193,6 +200,8 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 		}
 
 		return SmoothMIDI[TPeriod](data.EffectParameter)
+	case '@' + 0x1d:
+		return DelayCut[TPeriod](data.EffectParameter)
 	case '@' + 0x1e, '@' + 0x1f:
 		return microTuning[TPeriod]{command: data.Effect, param: data.EffectParameter}
 	default:

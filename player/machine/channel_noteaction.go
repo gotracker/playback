@@ -174,6 +174,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 					key := min(byte(mapped), 127)
 					m.echoes.slots[c.pluginSlot].SendMIDI([3]byte{0x90 | midi, key, velocity})
 					if velocity != 0 {
+						c.noteAttack = true
 						c.pluginOff = [3]byte{0x80 | midi, key, 0}
 					}
 				}
