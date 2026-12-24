@@ -317,13 +317,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Appl
 
 func (processor *echoSlot) parameter(parameter int) (float32, bool) {
 	if processor.processor == nil {
-		params := processor.settings
-		values := [...]float32{params.WetDryMix, params.Feedback, params.LeftDelay, params.RightDelay, params.PanDelay}
-		if parameter < 0 || parameter >= len(values) {
-			return 0, false
-		}
-
-		return values[parameter], true
+		return processor.settings.GetParameter(parameter)
 	}
 
 	if source, ok := processor.processor.(interface{ GetParameter(int) (float32, bool) }); ok {

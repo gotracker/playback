@@ -94,13 +94,23 @@ func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []b
 		}
 	}
 
+	if mptm {
+		var last [1]byte
+		if _, err := source.ReadAt(last[:], int64(end)-1); err != nil {
+			return props, errors.New("MPTM: incomplete IT record")
+		}
+	}
+
 	if len(records) != 0 {
 		if err := checkMPTSampleRanges(file, records); err != nil {
 			return props, err
 		}
 	}
 
-	props.Read(io.NewSectionReader(source, int64(end), math.MaxInt64-int64(end)), len(file.Instruments))
+	properties := io.NewSectionReader(source, int64(end), math.MaxInt64-int64(end))
+	if props.ReadUntilMPTM(properties, len(file.Instruments)) {
+		return props, errors.New("MPTM: extension without a valid footer")
+	}
 
 	return props, nil
 }

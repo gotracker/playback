@@ -119,6 +119,22 @@ func TestMPTMOpenMPTWriter(t *testing.T) {
 	}
 }
 
+func TestMPTMTruncatedPayload(t *testing.T) {
+	module, err := os.ReadFile("testdata/openmpt-sequences.mptm")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tail := int(binary.LittleEndian.Uint32(module[len(module)-4:]))
+	for _, size := range []int{tail + 8, tail + 40, len(module) - 4, len(module) - 1} {
+		for _, hint := range []string{"", "it", "mptm"} {
+			if _, _, err := format.LoadFromReader(hint, bytes.NewReader(module[:size])); err == nil || !strings.Contains(err.Error(), "MPTM") {
+				t.Error("truncated extension", size, hint, err)
+			}
+		}
+	}
+}
+
 func TestMPTMSequences(t *testing.T) {
 	base := timingIT(t, 150)
 	tail := mptBlock("mptm", mptField{"mptSeqC", mptSequences()})
@@ -152,6 +168,20 @@ func TestMPTMSequences(t *testing.T) {
 	for size := 0; size < len(tail); size++ {
 		if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, tail[:size]))); err == nil {
 			t.Fatal("accepted truncated map", size)
+		}
+	}
+}
+
+func TestMPTMTruncatedPattern(t *testing.T) {
+	base := mptInstrumentSong(t, 61, 8000)
+	pattern := binary.LittleEndian.Uint32(base[205:])
+	packed := slices.Clone(base[pattern : pattern+16])
+	binary.LittleEndian.PutUint32(base[205:], uint32(len(base)))
+	for _, length := range []uint16{7, 8} {
+		binary.LittleEndian.PutUint16(packed, length)
+		module := mptModule(append(base, packed[:15]...), mptBlock("mptm", mptSongFields()...))
+		if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(module)); err == nil {
+			t.Error("accepted truncated packed pattern", length)
 		}
 	}
 }
@@ -449,6 +479,57 @@ func TestMPTMQuantizedSlide(t *testing.T) {
 
 	if host.reads != 1 || !slices.Equal(host.values, []float32{1.0 / 6, 2.0 / 6, 0.5, 4.0 / 6, 5.0 / 6, 1}) {
 		t.Error("quantized slide", host.reads, host.values)
+	}
+}
+
+func TestMPTMEchoSlide(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	instrument := binary.LittleEndian.Uint32(base[193:])
+	base[instrument+25] = 0
+	params := instrument - 24
+	binary.LittleEndian.PutUint32(base[params+12:], 0)
+	binary.LittleEndian.PutUint32(base[params+16:], 0)
+	binary.LittleEndian.PutUint32(base[params+20:], math.Float32bits(0.6))
+	load := func(fields []mptField) machine.MachineTicker {
+		t.Helper()
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return player
+	}
+
+	for _, live := range []bool{false, true} {
+		control := load(mptSongFields())
+		player := load(append(mptSongFields(), mptOverlay([]byte{0x82, 11, 0xfb, 1, 4, 0, 0, 0, 0})))
+		if live && !player.(machine.PluginControl).SetPluginParameter(1, 4, 0.7) {
+			t.Fatal("missing Echo pan delay")
+		}
+
+		got, want := pullOutput(8000), pullOutput(8000)
+		for tick, pan := range []float32{1, 0} {
+			if !control.(machine.PluginControl).SetPluginParameter(1, 4, pan) {
+				t.Fatal("missing control pan delay")
+			}
+
+			if err := control.Tick(want); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := player.Tick(got); err != nil {
+				t.Fatal(err)
+			}
+
+			if fmEnergy(want.Stereo.Frames) == 0 || !slices.Equal(got.Stereo.Frames, want.Stereo.Frames) {
+				t.Error("Echo pan delay", live, tick, pan)
+			}
+		}
 	}
 }
 
@@ -1248,7 +1329,7 @@ func TestMPTMPipe(t *testing.T) {
 }
 
 func TestMPTMDetection(t *testing.T) {
-	plain := append(timingIT(t, 150), "STPM..TD\x02\x00\x90\x01"...)
+	plain := append(timingIT(t, 150), "STPMTEST\x08\x00228\x04mptm..TD\x02\x00\x90\x01"...)
 	if data, loader, err := format.LoadFromReader("", bytes.NewReader(plain)); err != nil || loader != it.IT || data.GetInitialBPM() != 400 {
 		t.Fatal("ordinary IT with tempo extension", err)
 	}

@@ -25,34 +25,28 @@ type OpenMPTProperties struct {
 }
 
 func (props *OpenMPTProperties) Read(reader io.Reader, instruments int) {
+	props.ReadUntilMPTM(reader, instruments)
+}
+
+func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int) bool {
 	var tag [4]byte
-	if _, err := io.ReadFull(reader, tag[:]); err != nil {
-		return
-	}
-
-	if string(tag[:]) == "XTPM" {
-		for {
-			if _, err := io.ReadFull(reader, tag[:]); err != nil {
-				return
-			}
-
-			if string(tag[:]) == "STPM" {
-				break
-			}
-
-			if !props.readProperty(reader, string(tag[:]), instruments, false) {
-				return
-			}
-		}
-	}
-
-	if string(tag[:]) != "STPM" {
-		return
-	}
-
+	started, songProperties := false, false
 	for {
-		if _, err := io.ReadFull(reader, tag[:]); err != nil || !props.readProperty(reader, string(tag[:]), 1, true) {
-			return
+		if _, err := io.ReadFull(reader, tag[:]); err != nil {
+			return false
+		}
+
+		switch {
+		case string(tag[:]) == "228\x04":
+			_, err := io.ReadFull(reader, tag[:])
+			return err == nil && string(tag[:]) == "mptm"
+		case !started && string(tag[:]) == "XTPM":
+			started = true
+		case !songProperties && string(tag[:]) == "STPM":
+			started, songProperties = true, true
+			instruments = 1
+		case !started || !props.readProperty(reader, string(tag[:]), instruments, songProperties):
+			return false
 		}
 	}
 }

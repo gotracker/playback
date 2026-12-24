@@ -46,7 +46,7 @@ func moduleHeaderToHeader(fh *itfile.ModuleHeader, linearSlides bool) (*layout.H
 	return &head, nil
 }
 
-func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels int) (song.Pattern, int, error) {
+func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels int, mptm bool) (song.Pattern, int, error) {
 	pat := make(song.Pattern, pkt.Rows)
 
 	channelMem := make([]itfile.ChannelData, channels)
@@ -63,6 +63,10 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 			}
 			pos += sz
 			if chn == nil {
+				if mptm && sz == 0 {
+					return nil, 0, errors.New("MPTM: missing packed pattern row terminator")
+				}
+
 				break channelLoop
 			}
 
@@ -87,7 +91,12 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 	return pat, int(maxCh), nil
 }
 
-func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *channel.MacroTable, extensions ...common.OpenMPTProperties) (song.Data, error) {
+type itExtensions struct {
+	properties common.OpenMPTProperties
+	mptm       bool
+}
+
+func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *channel.MacroTable, extensions ...itExtensions) (song.Data, error) {
 	linearSlides := common.ResolveLinearSlides(f.Head.Flags.IsLinearSlides(), features)
 	version := savedVersion(f)
 	if linearSlides {
@@ -115,7 +124,7 @@ func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *cha
 	return convertItFileToTypedSong[period.Hertz](f, features, false, macros, extensions...)
 }
 
-func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool, macros *channel.MacroTable, extensions ...common.OpenMPTProperties) (*layout.Song[TPeriod], error) {
+func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool, macros *channel.MacroTable, extensions ...itExtensions) (*layout.Song[TPeriod], error) {
 	h, err := moduleHeaderToHeader(&f.Head, linearFrequencySlides)
 	if err != nil {
 		return nil, err
@@ -204,8 +213,9 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	var props common.OpenMPTProperties
+	var mptm bool
 	if len(extensions) != 0 {
-		props = extensions[0]
+		props, mptm = extensions[0].properties, extensions[0].mptm
 		songData.Resampler = props.SongResampler
 		songData.Timing = props.Timing
 		if props.DefaultBPM != 0 {
@@ -271,7 +281,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 
 	lastEnabledChannel := 0
 	for patNum, pkt := range f.Patterns {
-		p, maxCh, err := convertItPattern[TPeriod](pkt, len(f.Head.ChannelVol))
+		p, maxCh, err := convertItPattern[TPeriod](pkt, len(f.Head.ChannelVol), mptm)
 		if err != nil {
 			return nil, err
 		}
@@ -491,7 +501,7 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 		}
 	}
 
-	data, err := convertItFileToSong(file, features, macros, props)
+	data, err := convertItFileToSong(file, features, macros, itExtensions{properties: props, mptm: mptm})
 	if err != nil {
 		return nil, 0, err
 	}
