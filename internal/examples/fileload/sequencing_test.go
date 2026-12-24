@@ -4972,6 +4972,10 @@ func TestSoundtrackerLaterEffects(t *testing.T) {
 	copy(raw[headerSize:], []byte{1, 0xac, 0x10, 0x37, 0, 0, 0x0f, 0x32})
 	copy(raw[headerSize+rowSize:], []byte{0, 0, 0x0c, 0xc1, 0, 0, 0x0e, 0x61, 0, 0, 0x0d, 0x10})
 	copy(raw[headerSize+patternSize:], []byte{0, 0, 1, 0x37, 0, 0, 2, 0x30, 0, 0, 0x0e, 0x10})
+	for step := range 8 {
+		copy(raw[headerSize+patternSize+(step+1)*rowSize:], []byte{0, 0, 0x0e, byte((step + 1) % 2)})
+	}
+
 	raw = append(raw, bytes.Repeat([]byte{0x40}, 10)...)
 	loaded, _, err := format.LoadFromReader("m15", bytes.NewReader(raw))
 	if err != nil {
@@ -4979,6 +4983,17 @@ func TestSoundtrackerLaterEffects(t *testing.T) {
 	}
 
 	data := loaded.(*s3mLayout.Song)
+	if !data.Amiga {
+		t.Error("Soundtracker filter changes disabled Amiga playback")
+	}
+
+	quiet := slices.Clone(raw)
+	quiet[45], quiet[headerSize+2], quiet[headerSize+3] = 0, 0x1c, 0x40
+	withVolume, _, err := format.LoadFromReader("", bytes.NewReader(quiet))
+	if err != nil || fmEnergy(renderSequence(t, withVolume, 1)[0]) == 0 {
+		t.Errorf("C40 should make a zero-volume instrument audible: %v", err)
+	}
+
 	for _, test := range []struct {
 		pattern, row int
 		want         []uint16

@@ -58,18 +58,11 @@ func ReadSoundtracker(reader io.Reader) (*modfile.File, int, error) {
 		}
 	}
 
-	var audible bool
 	for _, sample := range header.Instruments {
 		length, start, loop := sample.Len.Value(), sample.LoopStart.Value()/2, sample.LoopEnd.Value()
 		if !validName(sample.Name[:]) || sample.Volume > 64 || sample.FineTune != 0 || start > length || loop > 2 && start+loop > length {
 			return nil, 0, invalid
 		}
-
-		audible = audible || length > 2 && sample.Volume != 0
-	}
-
-	if !audible {
-		return nil, 0, invalid
 	}
 
 	file.Head.Name, file.Head.SongLen, file.Head.Order = header.Name, header.Length, header.Orders

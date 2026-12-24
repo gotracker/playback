@@ -38,6 +38,7 @@ func Soundtracker(reader io.Reader, features []feature.Feature) (song.Data, erro
 	}
 
 	data.InitialBPM = bpm
+	data.Amiga = true
 	data.Instruments = data.Instruments[:15]
 	return data, nil
 }
