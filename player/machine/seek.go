@@ -1,0 +1,110 @@
+package machine
+
+import (
+	"errors"
+
+	"github.com/gotracker/playback/index"
+	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/plugin"
+	"github.com/gotracker/playback/song"
+)
+
+var ErrUnreachable = errors.New("seek target is unreachable")
+var ErrSeekLimit = errors.New("seek tick limit exceeded")
+
+type SeekControl interface {
+	FramesTo(order index.Order, row index.Row, rate, maxTicks int) (int64, error)
+	SeekTo(order index.Order, row index.Row, rate, maxTicks int) error
+}
+
+type seekPlayer[Pitch Period, Global, Mix, Level Volume, Pan Panning] struct {
+	*machine[Pitch, Global, Mix, Level, Pan]
+	source   song.Data
+	original settings.UserSettings
+}
+
+func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) FramesTo(order index.Order, row index.Row, rate, maxTicks int) (int64, error) {
+	next, frames, err := player.preroll(order, row, rate, maxTicks)
+	if err != nil {
+		return 0, err
+	}
+
+	return frames, next.Close()
+}
+
+func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) SeekTo(order index.Order, row index.Row, rate, maxTicks int) error {
+	next, _, err := player.preroll(order, row, rate, maxTicks)
+	if err != nil {
+		return err
+	}
+
+	if err := next.restoreHosts(player.us); err != nil {
+		next.Close()
+		return err
+	}
+
+	previous := player.machine
+	next.us = previous.us
+	previous.us.Transport.Observer, previous.us.Transport.QueuedFrames = nil, nil
+	next.echoes.timeline.position.Transition = plugin.Seek
+	player.machine = next
+	return previous.Close()
+}
+
+func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) preroll(order index.Order, row index.Row, rate, maxTicks int) (*machine[Pitch, Global, Mix, Level, Pan], int64, error) {
+	if rate <= 0 || maxTicks <= 0 || player.echoes.timeline.closed {
+		return nil, 0, errors.New("seek requires an open player, positive sample rate and tick limit")
+	}
+
+	if int(order) >= len(player.source.GetOrderList()) {
+		return nil, 0, ErrUnreachable
+	}
+
+	user := player.original
+	user.Start.Order.Reset()
+	user.Start.Row.Reset()
+	user.Transport.Observer, user.Transport.QueuedFrames = seekProcessor(nil), nil
+	user.Tracer, user.MissingPlugin, user.VST2Host = nil, nil, nil
+	user.SlotHost = &player.echoes
+	isolated, err := NewMachine(player.source, user)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	next := isolated.(*seekPlayer[Pitch, Global, Mix, Level, Pan]).machine
+	next.FollowTempo(player.echoes.timeline.external)
+	out := sampler.NewSampler(rate, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{}
+	var frames int64
+	for ticks := 0; ; ticks++ {
+		if err = advancePosition(&next.ticker, next); err != nil {
+			break
+		}
+
+		next.ticker.initial = true
+		position := next.GetPosition()
+		if position.Order == order && position.Row == row && position.Tick == 0 {
+			return next, frames, nil
+		}
+
+		if ticks == maxTicks {
+			err = ErrSeekLimit
+			break
+		}
+
+		if err = next.Tick(out); err != nil {
+			break
+		}
+
+		frames += int64(len(out.Stereo.Frames))
+	}
+
+	next.Close()
+	if errors.Is(err, song.ErrStopSong) {
+		err = ErrUnreachable
+	}
+
+	return nil, 0, err
+}

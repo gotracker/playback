@@ -1787,6 +1787,132 @@ func (host *hostedInstrument) Process(inputs, outputs [][]float32, frames, rate 
 	return nil
 }
 
+type seekRecorder struct {
+	instances []*seekRecorder
+	values    []float32
+	messages  [][3]byte
+	blocks    int
+	transport []plugin.Transport
+}
+
+func (host *seekRecorder) SetTransport(position plugin.Transport) {
+	host.transport = append(host.transport, position)
+}
+
+func (host *seekRecorder) OpenSlot(number uint32, _ *filter.SavedPlugin, _ *filter.SlotMix) (plugin.Processor, bool, error) {
+	if number != 1 {
+		return nil, false, nil
+	}
+
+	processor := &seekRecorder{}
+	host.instances = append(host.instances, processor)
+	return processor, true, nil
+}
+
+func (host *seekRecorder) PendingFrames() int { return 0 }
+
+func (host *seekRecorder) Process(input, output []mixing.StereoFrame, _ plugin.Context) {
+	host.blocks++
+	copy(output, input)
+}
+
+func (host *seekRecorder) SendMIDI(message [3]byte) {
+	host.messages = append(host.messages, message)
+}
+
+func (host *seekRecorder) SetParameter(parameter int, value float32) bool {
+	if parameter != 2 {
+		return false
+	}
+
+	host.values = append(host.values, value)
+	return true
+}
+
+func TestStatefulSeekTransport(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{{inst: 1}, {}, {}})
+	var observer seekRecorder
+	user := settings.UserSettings{Transport: settings.TransportSettings{Observer: &observer}}
+	player, err := machine.NewMachine(data, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seek := player.(machine.SeekControl)
+	if err := seek.SeekTo(0, 1, 8000, 6); err != nil || len(observer.transport) != 0 {
+		t.Fatal(err, observer.transport)
+	}
+
+	if err := player.Tick(pullOutput(8000)); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(observer.transport) != 1 || observer.transport[0].Frame != 960 || observer.transport[0].Transition != plugin.Seek {
+		t.Fatal(observer.transport)
+	}
+}
+
+func TestStatefulSeekAutomation(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{
+		{inst: 1, command: 26, param: 10}, {command: 28, param: 40}, {command: 26, param: 70}, {},
+	}).(*layout.Song[period.Linear])
+	data.InitialTempo = 3
+	data.ChannelPlugins = []uint32{1}
+	var table filter.MacroTable
+	copy(table.Parameterized[0][:], "F0F082zB007z")
+	data.ChannelSettings[0].Memory.Shared.Macros = &table
+	var host seekRecorder
+	player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const rate = 8000
+	out := pullOutput(rate)
+	for range 6 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	live := host.instances[0]
+	if !slices.Equal(live.values, []float32{10.0 / 127, 20.0 / 127, 30.0 / 127, 40.0 / 127}) || len(live.messages) != 4 {
+		t.Fatal(live.values, live.messages)
+	}
+
+	seek := player.(machine.SeekControl)
+	if frames, err := seek.FramesTo(0, 2, rate, 6); err != nil || frames != 960 {
+		t.Fatal(frames, err)
+	}
+
+	if len(host.instances) != 1 || len(live.values) != 4 || len(live.messages) != 4 || live.blocks != 6 {
+		t.Fatal("query touched the live host", live)
+	}
+
+	if err := seek.SeekTo(0, 2, rate, 6); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(host.instances) != 2 {
+		t.Fatal("expected one fresh processor")
+	}
+
+	restored := host.instances[1]
+	if !slices.Equal(restored.values, []float32{40.0 / 127}) || len(restored.messages) != 0 || restored.blocks != 0 {
+		t.Fatal("replayed historical events", restored)
+	}
+
+	for range 3 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !slices.Equal(restored.values, []float32{40.0 / 127, 70.0 / 127}) || !slices.Equal(restored.messages, [][3]byte{{0xb0, 7, 70}}) {
+		t.Fatal("target must execute once", restored)
+	}
+}
+
 type hostedMIDISlot struct {
 	hostedInstrument
 	messages []plugin.MIDIEvent

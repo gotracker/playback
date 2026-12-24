@@ -1953,6 +1953,100 @@ func TestITWaveformSelection(t *testing.T) {
 	}
 }
 
+func TestStatefulSeekFlow(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{{command: 19, param: 0xb0}, {command: 19, param: 0xb1}, {command: 2, param: 2}}).(*itLayout.Song[period.Linear])
+	data.InitialTempo = 1
+	data.OrderList = []index.Pattern{0, 1, 1}
+	data.Patterns = append(data.Patterns, song.Pattern{itLayout.Row[period.Linear]{{}}})
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seek := player.(machine.SeekControl)
+	if frames, err := seek.FramesTo(2, 0, 8000, 5); err != nil || frames != 800 {
+		t.Fatal(frames, err)
+	}
+
+	if _, err := seek.FramesTo(2, 0, 8000, 4); !errors.Is(err, machine.ErrSeekLimit) {
+		t.Fatal("tick limit", err)
+	}
+
+	if err := seek.SeekTo(1, 0, 8000, 20); !errors.Is(err, machine.ErrUnreachable) {
+		t.Fatal("skipped order", err)
+	}
+}
+
+func TestStatefulSeek(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{
+		{inst: 1, command: 20, param: 150},
+		{command: 5, param: 2},
+		{command: 5},
+		{command: 5},
+		{},
+	}).(*itLayout.Song[period.Linear])
+	cell := &data.Patterns[0][3].(itLayout.Row[period.Linear])[0]
+	cell.What |= itfile.ChannelDataFlagNote
+	cell.Note = 65
+	newPlayer := func() machine.MachineTicker {
+		t.Helper()
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return player
+	}
+
+	const rate = 48000
+	control, player := newPlayer(), newPlayer()
+	seek, ok := player.(interface {
+		SeekTo(index.Order, index.Row, int, int) error
+		FramesTo(index.Order, index.Row, int, int) (int64, error)
+		GetPosition() machine.Position
+	})
+	if !ok {
+		t.Fatal("player does not support state-aware seeking")
+	}
+
+	want, got := pullOutput(rate), pullOutput(rate)
+	for tick := range 25 {
+		if tick == 12 || tick == 18 {
+			row := index.Row(tick / 6)
+			before := seek.GetPosition()
+			if frames, err := seek.FramesTo(0, row, rate, 32); err != nil || frames != int64(tick*800) || seek.GetPosition() != before {
+				t.Fatal(frames, err, seek.GetPosition(), before)
+			}
+
+			if err := seek.SeekTo(0, row, rate, 32); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if tick == 19 && (seek.SeekTo(0, 8, rate, 2) == nil || seek.SeekTo(9, 0, rate, 32) == nil) {
+			t.Fatal("accepted unreachable seek")
+		}
+
+		if err := control.Tick(want); err != nil {
+			t.Fatal(err)
+		}
+
+		if tick < 12 {
+			continue
+		}
+
+		if err := player.Tick(got); err != nil {
+			t.Fatal(err)
+		}
+
+		if position := seek.GetPosition(); int(position.Row) != tick/6 || position.Tick != tick%6 || fmEnergy(got.Stereo.Frames) == 0 || !slices.Equal(want.Stereo.Frames, got.Stereo.Frames) {
+			t.Fatalf("tick %d: seek at %+v differs from continuous playback",
+				tick,
+				position)
+		}
+	}
+}
+
 func TestXMFilterMacroAudio(t *testing.T) {
 	attack := func(command byte) []mixing.StereoFrame {
 		data := xmSequence([]sequenceCell{{inst: 1, command: command, param: 20}, {command: command, param: 127}, {inst: 1}, {}})

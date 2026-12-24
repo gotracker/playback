@@ -338,13 +338,46 @@ The caller must also suspend ticking while paused. Drain stereo or premix tails
 before ending the transport and closing the machine. During a drain, `Draining`
 is true and PPQ advances by audio frames at the last tempo, not by tracker ticks.
 
+### Seeking with playback state
+
+`Start.Order`, `Start.Row` and `TransportControl.SeekBeat` select a position quickly
+without reconstructing earlier notes. For state-aware seeking, pause ticking and
+use the `machine.SeekControl` implemented by `machine.NewMachine`:
+
+```go
+seek := player.(machine.SeekControl)
+frames, err := seek.FramesTo(order, row, sampleRate, maxTicks)
+if err != nil {
+	return err
+}
+if err := seek.SeekTo(order, row, sampleRate, maxTicks); err != nil {
+	return err
+}
+```
+
+`FramesTo` is an optional query. Both calls render privately from the song start
+to the first visit to the zero-based order and row, following jumps and loops.
+Supply the playback sample rate and a positive tick budget. `machine.ErrSeekLimit`
+means the search exhausted the budget; `machine.ErrUnreachable` means playback
+ended without reaching the target or the order was outside the song. A failed
+search leaves the current player in place. Cost is proportional to audio skipped.
+
+`SeekTo` replaces the playback state inside the same machine. Discard queued
+audio and start a fresh pull renderer if buffering output. The next `Tick` plays
+the first target tick once. Pre-roll rebuilds voices, sample positions, effect
+memory, tempo and built-in processing using stereo output. It does not recreate
+host-side mixing, external notes or third-party DSP history. Queries do not open
+hosted processors or send MIDI. For a committed seek the host must supply fresh
+independent processors; Playback restores the last supported parameter values,
+not historical MIDI, SysEx or parameters that generate MIDI messages.
+
 ## Bugs
 
 ### Known bugs and limitations
 
 | Tags | Notes |
 |------|-------|
-| `it` | Hardware clock scheduling, device I/O and note cleanup belong to the host. GoTracker offers optional Windows routes. Seeking selects a row without replaying prior instrument and effect state. |
+| `it` | Hardware clock scheduling, device I/O and note cleanup belong to the host. GoTracker offers optional Windows routes. |
 | `it` | **DMO Compressor:** At 48 kHz, every pre-delay setting from 0 to 4 ms produces the same two-frame delay. |
 | `it` | **DMO WavesReverb:** At high sample rates such as 96 kHz, some reflections arrive earlier than their nominal delays suggest. The delay indices wrap at 4096 frames for comb filters and 1024 frames for all-pass filters. |
 

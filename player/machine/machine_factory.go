@@ -16,7 +16,7 @@ import (
 
 type factory struct {
 	accepts func(any) bool
-	create  func(song.Data, settings.UserSettings, any, settings.Playback) (MachineTicker, error)
+	create  func(song.Data, settings.UserSettings, any, settings.Playback, song.Data, settings.UserSettings) (MachineTicker, error)
 }
 
 var factoryRegistry []factory
@@ -44,7 +44,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 		return ok
 	}
 
-	entry.create = func(songData song.Data, us settings.UserSettings, value any, playback settings.Playback) (MachineTicker, error) {
+	entry.create = func(songData song.Data, us settings.UserSettings, value any, playback settings.Playback, source song.Data, original settings.UserSettings) (MachineTicker, error) {
 		var m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 		m.arpeggios = pitchOps
 		m.audio = playback
@@ -243,7 +243,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			}
 		}
 
-		return &m, nil
+		return &seekPlayer[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]{machine: &m, source: source, original: original}, nil
 	}
 
 	factoryRegistry = append(factoryRegistry, entry)
