@@ -302,6 +302,42 @@ func TestMPTMReferencedPatterns(t *testing.T) {
 	}
 }
 
+func TestMPTMSharedRestart(t *testing.T) {
+	base := append(mptInstrumentSong(t, 60, 8000), "STPM..PR\x02\x00\x01\x00"...)
+	orders := []byte{0, 0, 1, 0}
+	fields := []mptField{{"l", []byte{2, 0}}, {"a", orders}}
+	first := mptBlock("mptSeq", append(fields, mptField{"r", []byte{0, 0}})...)
+	second := mptBlock("mptSeq", fields...)
+	set := mptBlock("mptSeqC", mptField{"n", []byte{2}}, mptField{"c", []byte{1}},
+		mptField{"\x00", first}, mptField{"\x01", second})
+	module := mptModule(base, mptBlock("mptm", mptField{"mptSeqC", set}))
+	legacy := mptModule(base, mptBlock("mptm", mptField{"2", append([]byte{2, 0}, orders...)}))
+	binary.LittleEndian.PutUint16(legacy[40:], 0x88e)
+	for _, test := range []struct {
+		module   []byte
+		selected int
+		want     index.Order
+	}{{module, -1, 1}, {module, 0, 0}, {module, 1, 1}, {legacy, -1, 1}} {
+		data, _, err := format.LoadFromReader("", bytes.NewReader(test.module))
+		if test.selected >= 0 {
+			data, _, err = format.LoadFromReader("mptm", bytes.NewReader(test.module), itFeature.Sequence{Index: test.selected})
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := data.(interface{ GetRestartOrder() index.Order }).GetRestartOrder(); got != test.want {
+			t.Error("restart order", test.selected, got, test.want)
+		}
+	}
+
+	base[len(base)-1] = 1
+	if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", mptField{"mptSeqC", set})))); err == nil {
+		t.Error("accepted an unrepresentable shared restart")
+	}
+}
+
 func TestMPTMDirectoryOrder(t *testing.T) {
 	sequence := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{1, 0}})
 	directory := sequence[len(sequence)-12:]

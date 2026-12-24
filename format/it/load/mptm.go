@@ -476,6 +476,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		return setMPTOrders(data, int(binary.LittleEndian.Uint16(orders)), orders[2:])
 	}
 
+	sharedRestart := int(data.RestartOrder)
 	for number := range count {
 		sequence, err := readMPTFields(set.value(string([]byte{byte(number)})), "mptSeq")
 		if err != nil {
@@ -484,7 +485,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 
 		length := sequence.number("l", 2, -1)
 		orders := sequence.value("a")
-		restart := sequence.number("r", 2, 0)
+		restart := sequence.number("r", 2, sharedRestart)
 		speed := sequence.number("s", 4, data.InitialTempo)
 		tempo := sequence.number("t", 4, 0)
 		if speed < 1 || speed > 255 {
@@ -496,6 +497,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		}
 
 		candidate := *data
+		candidate.RestartOrder = index.Order(restart)
 		if err := setMPTOrders(&candidate, length, orders); err != nil {
 			return fmt.Errorf("MPTM sequence %d: %w", number, err)
 		}
@@ -505,7 +507,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		}
 
 		data.OrderList = candidate.OrderList
-		data.RestartOrder = index.Order(restart)
+		data.RestartOrder = candidate.RestartOrder
 		data.InitialTempo = speed
 		if tempo > 0 {
 			if tempo < song.TempoPrecision || tempo > song.MaxExtendedBPM*song.TempoPrecision {
@@ -548,6 +550,10 @@ func setMPTOrders[TPeriod period.Period](data *layout.Song[TPeriod], count int, 
 func validateMPTOrders[TPeriod period.Period](data *layout.Song[TPeriod]) error {
 	if len(data.OrderList) == 0 || len(data.OrderList) > 256 {
 		return fmt.Errorf("MPTM: unsupported order count %d", len(data.OrderList))
+	}
+
+	if int(data.RestartOrder) >= len(data.OrderList) {
+		return fmt.Errorf("MPTM: restart order %d outside order list", data.RestartOrder)
 	}
 
 	for order, pattern := range data.OrderList {

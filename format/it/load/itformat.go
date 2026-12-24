@@ -225,6 +225,11 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	if len(extensions) != 0 {
 		props, mptm = extensions[0].properties, extensions[0].mptm
 		if mptm {
+			if props.RestartOrder > 255 {
+				return nil, fmt.Errorf("MPTM: unsupported shared restart order %d", props.RestartOrder)
+			}
+
+			songData.RestartOrder = index.Order(props.RestartOrder)
 			remaining := uint64(mptSampleLimit)
 			convSettings.sampleBudget = &remaining
 		}

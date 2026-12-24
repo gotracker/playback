@@ -14,6 +14,7 @@ import (
 type OpenMPTProperties struct {
 	Timing               song.Timing
 	DefaultBPM           int
+	RestartOrder         uint32
 	Macros               *filter.MacroTable
 	FilterPlugins        map[int]filter.Info
 	ChannelPlugins       []uint32
@@ -74,7 +75,7 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		return props.readSwing(reader, width)
 	}
 
-	wanted := isSong && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" ||
+	wanted := isSong && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" || tag == "..PR" ||
 		tag == "..MT" || tag == ".BPR" || tag == "..TD" || tag == "DTFR") ||
 		!isSong && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
 	if !wanted || (width != 1 && width != 2 && width != 4) {
@@ -120,6 +121,8 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 			props.MixLevels.Set(value)
 		case ".APS":
 			props.SamplePreAmp.Set(value)
+		case "..PR":
+			props.RestartOrder = value
 		case "...C":
 			props.Channels = uint16(value)
 		case ".PiM":
