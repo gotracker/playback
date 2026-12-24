@@ -1953,6 +1953,29 @@ func TestITWaveformSelection(t *testing.T) {
 	}
 }
 
+func TestXMFilterMacroAudio(t *testing.T) {
+	render := func(command byte, macro string) [][]mixing.StereoFrame {
+		data := xmSequence([]sequenceCell{{inst: 1, command: command, param: 20}, {inst: 1}, {}})
+		if macro != "" {
+			var table filter.MacroTable
+			copy(table.Parameterized[0][:], macro)
+			data.ChannelSettings[0].Memory.Shared.Macros = &table
+		}
+
+		return renderSequence(t, data, 8)
+	}
+
+	plain := render(0, "")
+	low := render(0x23, "")
+	embedded := render(0x23, "F0F000z")
+	high := render(0x23, "F0F00210F0F000z")
+	for _, tick := range []int{0, 6} {
+		if fmEnergy(low[tick]) == 0 || slices.Equal(plain[tick], low[tick]) || !slices.Equal(low[tick], embedded[tick]) || slices.Equal(low[tick], high[tick]) {
+			t.Errorf("tick %d: cutoff or mode did not reach XM audio", tick)
+		}
+	}
+}
+
 func TestXMMIDIMacros(t *testing.T) {
 	var table filter.MacroTable
 	copy(table.Parameterized[1][:], "B007z")

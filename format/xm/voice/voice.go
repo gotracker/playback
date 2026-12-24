@@ -235,10 +235,44 @@ func (v *xmVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, xmVolume.X
 	if err != nil {
 		return fmt.Errorf("filter factory(%q) error: %w", info.Name, err)
 	}
-	v.voiceFilter = f
+	if _, macro := v.voiceFilter.(*filter.ResonantFilter); !macro || f != nil {
+		v.voiceFilter = f
+	}
 
 	v.Reset()
 	return nil
+}
+
+func (v *xmVoice[TPeriod]) PrepareFilterAttack(local bool) {
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.ResetHistory()
+		if local {
+			stage.Suspend()
+		}
+	}
+}
+
+func (v *xmVoice[TPeriod]) SetITFilterMode(highpass, extended bool) {
+	if stage, ok := v.voiceFilter.(*filter.ResonantFilter); ok {
+		stage.SetHighpass(highpass)
+		return
+	}
+
+	v.voiceFilter = filter.NewITResonantFilter(0, 0, extended, highpass)
+}
+
+func (v *xmVoice[TPeriod]) SetITFilter(cutoff, resonance uint8, extended, trigger bool) {
+	stage, ok := v.voiceFilter.(*filter.ResonantFilter)
+	if !ok {
+		v.voiceFilter = filter.NewITResonantFilter(cutoff, resonance, extended, false)
+		stage, _ = v.voiceFilter.(*filter.ResonantFilter)
+	} else {
+		stage.ApplyControls(filter.ITResonantFilterParams{Cutoff: cutoff, Resonance: resonance, ExtendedFilterRange: extended})
+	}
+
+	if stage != nil {
+		stage.SetEnvelopeModifier(256, trigger)
+	}
 }
 
 func (v *xmVoice[TPeriod]) Reset() error {
