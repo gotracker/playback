@@ -492,7 +492,13 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 			return fmt.Errorf("MPTM: unsupported speed %d in sequence %d", speed, number)
 		}
 
-		if length < 0 || len(orders) != 2*length || restart < 0 || restart >= max(1, length) || tempo < 0 {
+		if tempo != 0 && (tempo < song.TempoPrecision || tempo > song.MaxExtendedBPM*song.TempoPrecision) {
+			return fmt.Errorf("MPTM: unsupported sequence tempo %d in sequence %d",
+				tempo,
+				number)
+		}
+
+		if length < 0 || len(orders) != 2*length || restart < 0 || restart >= max(1, length) {
 			return fmt.Errorf("MPTM: invalid sequence %d", number)
 		}
 
@@ -510,10 +516,6 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		data.RestartOrder = candidate.RestartOrder
 		data.InitialTempo = speed
 		if tempo > 0 {
-			if tempo < song.TempoPrecision || tempo > song.MaxExtendedBPM*song.TempoPrecision {
-				return fmt.Errorf("MPTM: unsupported sequence tempo %d", tempo)
-			}
-
 			data.InitialBPM = tempo / song.TempoPrecision
 			data.Timing.Fraction = tempo % song.TempoPrecision
 		}

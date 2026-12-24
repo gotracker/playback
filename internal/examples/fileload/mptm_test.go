@@ -361,6 +361,38 @@ func TestMPTMDirectoryOrder(t *testing.T) {
 	}
 }
 
+func TestMPTMSequenceTempo(t *testing.T) {
+	const maximum = song.MaxExtendedBPM * song.TempoPrecision
+	const baseBPM = 125
+	base := mptInstrumentSong(t, 60, 8000)
+	first := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{0, 0}})
+	for _, tempo := range []uint32{0, song.TempoPrecision - 1, song.TempoPrecision, maximum, maximum + 1} {
+		second := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{1, 0}},
+			mptField{"t", binary.LittleEndian.AppendUint32(nil, tempo)})
+		set := mptBlock("mptSeqC", mptField{"n", []byte{2}}, mptField{"c", []byte{0}},
+			mptField{"\x00", first}, mptField{"\x01", second})
+		module := mptModule(base, mptBlock("mptm", mptField{"mptSeqC", set}))
+		saved, _, savedErr := format.LoadFromReader("", bytes.NewReader(module))
+		selected, _, selectedErr := format.LoadFromReader("mptm", bytes.NewReader(module), itFeature.Sequence{Index: 1})
+		if tempo == song.TempoPrecision-1 || tempo == maximum+1 {
+			if savedErr == nil || selectedErr == nil {
+				t.Error("invalid stored tempo", tempo, savedErr, selectedErr)
+			}
+
+			continue
+		}
+
+		want := baseBPM
+		if tempo != 0 {
+			want = int(tempo) / song.TempoPrecision
+		}
+
+		if savedErr != nil || selectedErr != nil || saved.GetInitialBPM() != baseBPM || selected.GetInitialBPM() != want {
+			t.Error("valid sequence tempo", tempo, savedErr, selectedErr)
+		}
+	}
+}
+
 func TestMPTMSequenceSpeed(t *testing.T) {
 	for _, speed := range []uint32{0, 1, 255, 256, math.MaxUint32} {
 		sequence := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{0, 0}},
