@@ -285,6 +285,8 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	sharedMem := channel.SharedMemory{
+		InstrumentMode:             f.Head.Flags.IsUseInstruments(),
+		PitchWheelDepth:            f.Head.PitchWheelDepth,
 		Macros:                     macros,
 		ExtendedFilterRange:        convSettings.extendedFilterRange,
 		CompatibleGxx:              f.Head.Flags.IsEFGLinking(),

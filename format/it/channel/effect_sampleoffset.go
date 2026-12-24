@@ -25,6 +25,10 @@ func (e SampleOffset[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPer
 		return err
 	}
 
+	if position, extended := machine.ExtendedParameter(m, ch, int(e), 2); extended {
+		return m.SetChannelPos(ch, sampling.Pos{Pos: position})
+	}
+
 	xx := mem.SampleOffset(DataEffect(e))
 
 	pos := sampling.Pos{Pos: mem.HighOffset + int(xx)*0x100}

@@ -20,9 +20,12 @@ func (e RowJump[TPeriod]) String() string {
 func (e RowJump[TPeriod]) RowEnd(ch index.Channel, m machine.Machine[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]) error {
 	xy := DataEffect(e)
 	x, y := xy>>4, xy&0x0f
-	row := index.Row(x*10 + y)
+	row, _ := machine.ExtendedParameter(m, ch, int(x*10+y), 1)
+	if row > int(^index.Row(0)) {
+		return nil
+	}
 
-	return m.SetRow(row, true)
+	return m.SetRow(index.Row(row), true)
 }
 
 func (e RowJump[TPeriod]) TraceData() string {

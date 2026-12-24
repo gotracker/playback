@@ -3,6 +3,7 @@ package voice
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 
 	"github.com/gotracker/playback/filter"
@@ -84,6 +85,8 @@ type itVoice[TPeriod Period] struct {
 	finalVol    volume.Volume
 	finalPeriod TPeriod
 	pitchRatio  float64
+	microTuning int
+	tuningRatio float64
 	vibrato     bool
 	finalPan    panning.Position
 	surround    bool
@@ -415,8 +418,14 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 	return nil
 }
 
+func (v *itVoice[TPeriod]) SetMicroTuning(target, depth, ticks int) {
+	v.microTuning += (target - v.microTuning) / max(ticks, 1)
+	v.tuningRatio = math.Exp2(float64(v.microTuning*depth) / (12 * 32768))
+}
+
 func (v *itVoice[TPeriod]) Reset() error {
 	v.KeyModulator.Release()
+	v.microTuning, v.tuningRatio = 0, 0
 	v.stopped = false
 	return errors.Join(
 		v.amp.Reset(),
@@ -565,6 +574,8 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		surround:                v.surround,
 		finalPeriod:             v.finalPeriod,
 		pitchRatio:              v.pitchRatio,
+		microTuning:             v.microTuning,
+		tuningRatio:             v.tuningRatio,
 		freq:                    v.freq.Clone(),
 		autoVibrato:             v.autoVibrato.CloneWithFactory(dst.vibratoFactory),
 		pan:                     v.pan.Clone(),
@@ -640,6 +651,9 @@ func (v *itVoice[TPeriod]) updateFinal() error {
 	}
 
 	v.pitchRatio *= envelopeRatio
+	if v.tuningRatio != 0 {
+		v.pitchRatio *= v.tuningRatio
+	}
 
 	// panning
 	v.updateFinalPan()

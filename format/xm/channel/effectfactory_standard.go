@@ -98,6 +98,8 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, cd Data[TPeriod])
 		}
 
 		return MIDIMacro[TPeriod]{command: cd.Effect, param: byte(cd.EffectParameter)}
+	case 0x26:
+		return nil
 	}
 
 	return UnhandledCommand[TPeriod]{Command: cd.Effect, Info: cd.EffectParameter}

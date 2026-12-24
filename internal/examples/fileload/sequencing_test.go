@@ -5091,6 +5091,161 @@ func TestPreviousNoteOffset(t *testing.T) {
 	}
 }
 
+func TestExtendedTempoAndFlow(t *testing.T) {
+	for _, format := range []string{"it", "xm"} {
+		tempo, high, jump, stop, extra := byte(20), byte(1), byte(2), byte(3), byte(0x1b)
+		if format == "xm" {
+			tempo, high, jump, stop, extra = 15, 0x21, 11, 13, 0x26
+		}
+
+		data := trackerSequence(format, []sequenceCell{{command: tempo, param: high}, {inst: 1, command: extra, param: 0x90}, {inst: 2, command: extra, param: 3}, {}})
+		frames := renderSequence(t, data, 18)
+		for tick, block := range frames {
+			if len(block) != 50 || (fmEnergy(block) > 0) != (tick >= 6) {
+				t.Error(format, "400 BPM or note onset", tick, len(block), fmEnergy(block))
+				break
+			}
+		}
+
+		for _, command := range []byte{jump, stop} {
+			for _, upper := range []byte{0, 1} {
+				data := trackerSequence(format, []sequenceCell{{command: command, param: upper}, {command: extra, param: 2}, {}, {}})
+				destination := song.Pattern{nil, nil, nil}
+				switch current := data.(type) {
+				case *itLayout.Song[period.Linear]:
+					current.InitialTempo = 1
+					current.OrderList = []index.Pattern{0, 1, 1}
+					for row := range destination {
+						destination[row] = itLayout.Row[period.Linear]{{}}
+					}
+					current.Patterns = []song.Pattern{current.Patterns[0], destination}
+				case *xmLayout.Song[period.Linear]:
+					current.InitialTempo = 1
+					current.OrderList = []index.Pattern{0, 1, 1}
+					for row := range destination {
+						destination[row] = xmLayout.Row[period.Linear]{{}}
+					}
+					current.Patterns = []song.Pattern{current.Patterns[0], destination}
+				}
+
+				var user settings.UserSettings
+				user.Reset()
+				player, err := machine.NewMachine(data, user)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				for range 2 {
+					if err := player.Advance(); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				want := machine.Position{Order: 2}
+				if upper != 0 {
+					want = machine.Position{Row: 1}
+				} else if command == stop {
+					want = machine.Position{Order: 1, Row: 2}
+				}
+
+				if got := player.(interface{ GetPosition() machine.Position }).GetPosition(); got != want {
+					t.Error(format, command, upper, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestContinuationBoundaries(t *testing.T) {
+	for _, format := range []string{"it", "xm"} {
+		tempo, extra := byte(20), byte(0x1b)
+		if format == "xm" {
+			tempo, extra = 15, 0x26
+		}
+
+		for _, split := range []bool{false, true} {
+			data := trackerSequence(format, []sequenceCell{{command: tempo, param: 125}, {command: extra, param: 1}, {}})
+			switch current := data.(type) {
+			case *itLayout.Song[period.Linear]:
+				pattern := current.Patterns[0]
+				if split {
+					current.OrderList = []index.Pattern{0, 1}
+					current.Patterns = []song.Pattern{pattern[:1], pattern[1:]}
+				} else {
+					pattern[1] = append(itLayout.Row[period.Linear]{{}}, pattern[1].(itLayout.Row[period.Linear])...)
+				}
+			case *xmLayout.Song[period.Linear]:
+				pattern := current.Patterns[0]
+				if split {
+					current.OrderList = []index.Pattern{0, 1}
+					current.Patterns = []song.Pattern{pattern[:1], pattern[1:]}
+				} else {
+					pattern[1] = append(xmLayout.Row[period.Linear]{{}}, pattern[1].(xmLayout.Row[period.Linear])...)
+				}
+			}
+
+			for tick, block := range renderSequence(t, data, 12) {
+				if len(block) != 160 {
+					t.Fatal(format, split, tick, len(block))
+				}
+			}
+		}
+	}
+}
+
+func TestExtendedFinetune(t *testing.T) {
+	render := func(command, low byte) [][]mixing.StereoFrame {
+		return renderSequence(t, trackerSequence("it", []sequenceCell{{inst: 1, command: command, param: 0x80}, {command: 0x1b, param: low}, {}}), 12)
+	}
+
+	plain, center, tuned, smooth := render(0, 0), render(0x1e, 0), render(0x1e, 0xff), render(0x1f, 0xff)
+	for tick := range plain {
+		if !slices.Equal(plain[tick], center[tick]) {
+			t.Fatal("neutral finetune changed pitch", tick)
+		}
+	}
+
+	if slices.Equal(plain[5], tuned[5]) || slices.Equal(smooth[5], tuned[5]) || slices.Equal(smooth[5], plain[5]) {
+		t.Fatal("low finetune byte or smoothing did not affect PCM")
+	}
+}
+
+func TestExtendedOffset(t *testing.T) {
+	for _, format := range []string{"it", "xm"} {
+		offset, continuation, special := byte(15), byte(0x1b), byte(19)
+		if format == "xm" {
+			offset, continuation, special = 9, 0x26, 0x21
+		}
+
+		for _, position := range []int{0x123, 0x10223} {
+			rows := []sequenceCell{{command: special, param: 0xa2}, {inst: 1, command: offset, param: 1}}
+			if position > 0xffff {
+				rows = append(rows, sequenceCell{command: continuation, param: 2})
+			}
+
+			rows = append(rows, sequenceCell{command: continuation, param: 0x23}, sequenceCell{})
+			data := trackerSequence(format, rows)
+			raw := make([]byte, position+512)
+			raw[position] = 64
+			sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+			switch current := data.(type) {
+			case *itLayout.Song[period.Linear]:
+				current.Instruments[0].Inst = &instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning]{Sample: sample}
+			case *xmLayout.Song[period.Linear]:
+				current.Instruments[0].Inst = &instrument.PCM[xmVolume.XmVolume, xmVolume.XmVolume, xmPan.Panning]{Sample: sample}
+			}
+
+			frames := renderSequence(t, data, 7)[6]
+			if frames[0][0] <= 0 {
+				t.Errorf("%s missed first sample at %#x: %v",
+					format,
+					position,
+					frames[0])
+			}
+		}
+	}
+}
+
 func TestTrackerOffsetBounds(t *testing.T) {
 	for _, param := range []byte{1, 2, 3} {
 		for _, format := range []string{"xm", "s3m", "mod", "it"} {

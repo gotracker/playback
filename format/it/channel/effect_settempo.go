@@ -8,6 +8,7 @@ import (
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
+	"github.com/gotracker/playback/song"
 )
 
 // SetTempo defines a set tempo effect
@@ -23,13 +24,14 @@ func (e SetTempo[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itV
 		return err
 	}
 
-	param := mem.tempo.Coalesce(DataEffect(e))
+	param, _ := machine.ExtendedParameter(m, ch, int(e), 1)
+	param = mem.tempo.Coalesce(min(param, song.MaxExtendedBPM))
 	if param >= 0x20 {
 		if tick == 0 {
-			return m.SetBPM(int(param))
+			return m.SetBPM(param)
 		}
 	} else if tick != 0 && param&0xf != 0 {
-		delta := int(param & 0xf)
+		delta := param & 0xf
 		if param < 0x10 {
 			delta = -delta
 		}

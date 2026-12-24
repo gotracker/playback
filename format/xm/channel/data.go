@@ -142,6 +142,10 @@ func (d Data[TPeriod]) String() string {
 	return strings.Join(pieces, " ")
 }
 
+func (d Data[TPeriod]) ParameterContinuation() (byte, bool) {
+	return byte(d.EffectParameter), d.What.HasEffect() && d.Effect == 0x26
+}
+
 func (d Data[TPeriod]) ShortString() string {
 	if d.HasNote() {
 		return d.getNoteString(d.GetNote())

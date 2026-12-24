@@ -182,12 +182,16 @@ func standardEffectFactory[TPeriod period.Period](mem *Memory, data Data[TPeriod
 		}
 
 		return MIDIMacro[TPeriod](data.EffectParameter)
+	case '@' + 0x1b:
+		return nil
 	case '@' + 28:
 		if mem.Shared != nil && mem.Shared.NoFilterMacros {
 			return nil
 		}
 
 		return SmoothMIDI[TPeriod](data.EffectParameter)
+	case '@' + 0x1e, '@' + 0x1f:
+		return microTuning[TPeriod]{command: data.Effect, param: data.EffectParameter}
 	default:
 	}
 	return UnhandledCommand[TPeriod]{Command: data.Effect, Info: data.EffectParameter}
