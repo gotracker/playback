@@ -538,6 +538,63 @@ func TestMPTMOriginalTuning(t *testing.T) {
 	}
 }
 
+func TestMPTMTuningEncoding(t *testing.T) {
+	const utfName = "caf\xc3\xa9"
+	for _, test := range []struct {
+		name, reference               string
+		saved, root, collection, item bool
+		invalid                       bool
+	}{
+		{utfName, "caf\x82", false, false, false, true, false},
+		{utfName, "caf\xe9", true, false, true, false, false},
+		{utfName, utfName, true, true, false, false, false},
+		{"caf\xe9", "caf\xe9", true, true, false, false, true},
+	} {
+		base := mptInstrumentSong(t, 61, 8000)
+		if test.saved {
+			base = append(base, "STPMVWSL\x04\x00\x00\x00\x32\x01"...)
+		}
+
+		name := append([]byte{byte(len(test.name) << 2)}, test.name...)
+		items := []mptField{{"0", name}, {"2", []byte{0, 0}}, {"RTI1", []byte{1, 0}},
+			{"RTI0", binary.LittleEndian.AppendUint32([]byte{4}, math.Float32bits(1.125))}}
+		flag := mptField{"UTF8", []byte{1}}
+		if test.item {
+			items = append(items, flag)
+		}
+
+		collection := []mptField{{"2", mptBlock("CTB244RTI", items...)}}
+		if test.collection {
+			collection = append(collection, flag)
+		}
+
+		assignments := append([]byte{1, 0, byte(len(test.reference))}, test.reference...)
+		assignments = append(assignments, 7, 0, 7, 0)
+		fields := append(mptSongFields(), mptField{"0", mptBlock("TC", collection...)}, mptField{"1", assignments})
+		if test.root {
+			fields = append(fields, mptField{"UTF8Tuning", []byte{1}})
+		}
+
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if test.invalid {
+			if err == nil || !strings.Contains(err.Error(), "UTF-8") {
+				t.Error("invalid UTF-8", err)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Error(test, err)
+			continue
+		}
+
+		if pitch, found := data.(*layout.Song[period.Hertz]).TunedPeriod(1, 61); !found || pitch != 9000 {
+			t.Error(test, pitch, found)
+		}
+	}
+}
+
 func TestMPTMTuningReferences(t *testing.T) {
 	base := mptInstrumentSong(t, 61, 8000)
 	assignments := []byte("\x02\x00\x03old\x03\x00\x03JI9\x07\x00\x07\x00")
@@ -629,12 +686,16 @@ func TestMPTMHeldArpeggio(t *testing.T) {
 	instrument := binary.LittleEndian.Uint32(base[193:])
 	base[instrument+65+2*61] = 0
 	rows := []byte{0x81, 3, 60, 1, 0, 0x81, 1, 61, 0, 0x81, 8, 'J' - '@', 0x10, 0}
+	base = mptSecondPattern(base, 3, rows)
+	checkMPTMArpeggioSong(t, base, []period.Hertz{8000, 8000, 8000, 8000, 8000, 8000, 8000, 9000, 8000})
+}
+
+func mptSecondPattern(base []byte, count uint16, rows []byte) []byte {
 	binary.LittleEndian.PutUint32(base[205:], uint32(len(base)))
 	base = binary.LittleEndian.AppendUint16(base, uint16(len(rows)))
-	base = binary.LittleEndian.AppendUint16(base, 3)
+	base = binary.LittleEndian.AppendUint16(base, count)
 	base = binary.LittleEndian.AppendUint32(base, 0)
-	base = append(base, rows...)
-	checkMPTMArpeggioSong(t, base, []period.Hertz{8000, 8000, 8000, 8000, 8000, 8000, 8000, 9000, 8000})
+	return append(base, rows...)
 }
 
 func checkMPTMArpeggioSong(t *testing.T, base []byte, pitches []period.Hertz) {
@@ -713,6 +774,32 @@ func TestMPTMTunedEnvelope(t *testing.T) {
 			}
 		} else if err != nil {
 			t.Error(test, err)
+		}
+	}
+}
+
+func TestMPTMFinishedTuning(t *testing.T) {
+	fields := append(mptSongFields(), mptTuningFields()...)
+	for _, command := range []byte{'E', 'F', 'G', 'H', 'U'} {
+		base := mptInstrumentSong(t, 60, 8000)
+		sample := binary.LittleEndian.Uint32(base[197:])
+		base[sample+18] = 1
+		base = mptSecondPattern(base, 3, []byte{0x81, 3, 60, 1, 0, 0x81, 8, command - '@', 0x47, 0, 0})
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for tick := range 4 {
+			if err := player.Tick(pullOutput(8000)); err != nil {
+				t.Error("finished tuned sample", string(command), tick, err)
+				break
+			}
 		}
 	}
 }

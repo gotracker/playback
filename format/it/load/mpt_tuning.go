@@ -6,22 +6,51 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"unicode/utf8"
 
 	"github.com/gotracker/playback/format/it/layout"
 	itPanning "github.com/gotracker/playback/format/it/panning"
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/period"
+	"golang.org/x/text/encoding/charmap"
 )
 
 const mptMiddleC = 60
 
-func readMPTTunings[TPeriod period.Period](source *layout.Song[TPeriod], fields mptFields) error {
+func mptTuningName(raw []byte, useUTF8 bool, saved uint32) (string, error) {
+	if useUTF8 {
+		if !utf8.Valid(raw) {
+			return "", errors.New("MPTM: invalid UTF-8 tuning name")
+		}
+
+		return string(raw), nil
+	}
+
+	charset := charmap.CodePage437
+	if saved != 0 {
+		charset = charmap.Windows1252
+	}
+
+	return charset.NewDecoder().String(string(raw))
+}
+
+func readMPTTunings[TPeriod period.Period](source *layout.Song[TPeriod], fields mptFields, saved uint32) error {
+	rootUTF8 := fields.number("UTF8Tuning", 1, 0)
+	if rootUTF8 < 0 {
+		return errors.New("MPTM: invalid tuning encoding flag")
+	}
+
 	collection := make(map[string]*[120]float64)
 	if raw := fields.value("0"); raw != nil {
 		tunings, err := readMPTFields(raw, "TC")
 		if err != nil {
 			return err
+		}
+
+		collectionUTF8 := tunings.number("UTF8", 1, 0)
+		if collectionUTF8 < 0 {
+			return errors.New("MPTM: invalid collection encoding flag")
 		}
 
 		for _, entry := range tunings["2"] {
@@ -35,7 +64,16 @@ func readMPTTunings[TPeriod period.Period](source *layout.Song[TPeriod], fields 
 				return errors.New("MPTM: invalid tuning name")
 			}
 
-			name := text.String()
+			itemUTF8 := items.number("UTF8", 1, 0)
+			if itemUTF8 < 0 {
+				return errors.New("MPTM: invalid tuning name encoding flag")
+			}
+
+			name, err := mptTuningName(text.Bytes(), rootUTF8 != 0 || collectionUTF8 != 0 || itemUTF8 != 0, saved)
+			if err != nil {
+				return err
+			}
+
 			if collection[name] != nil {
 				return fmt.Errorf("MPTM: duplicate tuning %q", name)
 			}
@@ -67,7 +105,11 @@ func readMPTTunings[TPeriod period.Period](source *layout.Song[TPeriod], fields 
 			return errors.New("MPTM: incomplete tuning reference")
 		}
 
-		name := string(input.Next(int(length)))
+		name, err := mptTuningName(input.Next(int(length)), rootUTF8 != 0, saved)
+		if err != nil {
+			return err
+		}
+
 		id := binary.LittleEndian.Uint16(input.Next(2))
 		if _, exists := byID[id]; exists {
 			return fmt.Errorf("MPTM: duplicate tuning ID %d", id)

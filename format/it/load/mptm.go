@@ -155,16 +155,16 @@ func readMPTBase(module []byte, version uint16, fields mptFields, features []fea
 	}
 
 	copy(module, "IMPM")
-	data, err := readITBase(bytes.NewReader(module), features, true)
+	data, saved, err := readITBase(bytes.NewReader(module), features, true)
 	if err != nil {
 		return nil, fmt.Errorf("MPTM base: %w", err)
 	}
 
 	switch base := data.(type) {
 	case *layout.Song[period.Hertz]:
-		err = applyMPTM(base, version, fields, features)
+		err = applyMPTM(base, version, saved, fields, features)
 	case *layout.Song[period.Amiga]:
-		err = applyMPTM(base, version, fields, features)
+		err = applyMPTM(base, version, saved, fields, features)
 	default:
 		return nil, fmt.Errorf("MPTM: unsupported IT song %T", data)
 	}
@@ -297,9 +297,9 @@ func normalizeMPTOrders(base []byte, fields mptFields) error {
 	return nil
 }
 
-func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16, fields mptFields, features []feature.Feature) error {
+func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16, saved uint32, fields mptFields, features []feature.Feature) error {
 	if fields.value("0") != nil || fields.value("1") != nil {
-		if err := readMPTTunings(data, fields); err != nil {
+		if err := readMPTTunings(data, fields, saved); err != nil {
 			return err
 		}
 	}

@@ -579,7 +579,15 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) hasC
 	}
 
 	source, ok := m.instrumentSource(current.card).(interface{ HasTuning(int) bool })
-	return ok && (source.HasTuning(current.prev.InstrumentNumber) || source.HasTuning(current.playing.instrument) && !current.cv.IsDone())
+	if !ok {
+		return false
+	}
+
+	if action, pending := current.newNote.ActionTick.Get(); pending && action.Action == note.ActionRetrigger && source.HasTuning(current.prev.InstrumentNumber) {
+		return true
+	}
+
+	return source.HasTuning(current.playing.instrument) && !current.cv.IsDone()
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) checkTunedPortamento(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {

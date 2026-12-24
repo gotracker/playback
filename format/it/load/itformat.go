@@ -398,10 +398,11 @@ func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod
 }
 
 func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
-	return readITBase(r, features, false)
+	data, _, err := readITBase(r, features, false)
+	return data, err
 }
 
-func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, error) {
+func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, uint32, error) {
 	var source io.ReaderAt
 	if input, ok := r.(interface {
 		io.ReaderAt
@@ -415,17 +416,17 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 	var prefix bytes.Buffer
 	head, err := itfile.ReadModuleHeader(io.TeeReader(r, &prefix))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if !mptm && MPTMHeader(prefix.Bytes()) {
 		input, offset, err := probeMPTTail(r, prefix.Bytes())
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		if string(prefix.Bytes()[:4]) == "tpm." || offset >= 0 {
-			return nil, errors.New("MPTM requires the mptm loader")
+			return nil, 0, errors.New("MPTM requires the mptm loader")
 		}
 
 		r = input
@@ -435,7 +436,7 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 	start := prefix.Len() + int(head.OrderCount) + 4*(int(head.InstrumentCount)+int(head.SampleCount)+int(head.PatternCount))
 	pointerStart := prefix.Len() + int(head.OrderCount)
 	if _, err := io.CopyN(&prefix, r, int64(start-prefix.Len())); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	end := start + 8<<20
@@ -459,7 +460,7 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 
 	file, err := itfile.Read(stream)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if source == nil {
@@ -468,7 +469,7 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 
 	if mptm {
 		if err := checkMPTKeyboards(file, source); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 
@@ -488,7 +489,7 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 
 	data, err := convertItFileToSong(file, features, macros, props)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if provider, ok := data.(interface {
@@ -500,7 +501,7 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 		}
 	}
 
-	return data, nil
+	return data, savedVersion(file), nil
 }
 
 func readSlotMix(file *itfile.File, data []byte, midi bool, plugins map[int]filter.Info) {
