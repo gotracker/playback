@@ -24,8 +24,14 @@ func (e SetTempo[TPeriod]) Tick(ch index.Channel, m machine.Machine[TPeriod, itV
 		return err
 	}
 
-	param, _ := machine.ExtendedParameter(m, ch, int(e), 1)
-	param = mem.tempo.Coalesce(min(param, song.MaxExtendedBPM))
+	param, extended := machine.ExtendedParameter(m, ch, int(e), 1)
+	if extended {
+		param = min(max(param, 32), song.MaxExtendedBPM)
+	} else if mem.Shared != nil && mem.Shared.NoTempoSlides && param < 0x20 {
+		return nil
+	}
+
+	param = mem.tempo.Coalesce(param)
 	if param >= 0x20 {
 		if tick == 0 {
 			return m.SetBPM(param)

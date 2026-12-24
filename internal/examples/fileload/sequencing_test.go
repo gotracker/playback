@@ -5091,6 +5091,44 @@ func TestPreviousNoteOffset(t *testing.T) {
 	}
 }
 
+func TestExtendedParameterMemory(t *testing.T) {
+	for _, format := range []string{"it", "xm"} {
+		offset, extra := byte(15), byte(0x1b)
+		if format == "xm" {
+			offset, extra = 9, 0x26
+		}
+
+		rows := []sequenceCell{{inst: 1, command: offset, param: 2}, {inst: 1, command: offset, param: 1}, {command: extra, param: 0x23}, {inst: 1, command: offset}, {}}
+		got := renderSequence(t, trackerSequence(format, rows), 19)[18]
+		rows[3].param = 1
+		want := renderSequence(t, trackerSequence(format, rows), 19)[18]
+		if fmEnergy(want) == 0 || !slices.Equal(got, want) {
+			t.Error(format, "ordinary zero offset did not recall 01")
+		}
+	}
+
+	for _, test := range []struct {
+		high, low byte
+		noSlides  bool
+		frames    int
+	}{
+		{0, 0, false, 625},
+		{0, 1, false, 625},
+		{1, 0x90, true, 50},
+		{1, 0x90, false, 50},
+		{0xff, 0xff, false, 20},
+	} {
+		data := trackerSequence("it", []sequenceCell{{command: 20, param: test.high}, {command: 0x1b, param: test.low}, {command: 20}, {}}).(*itLayout.Song[period.Linear])
+		data.ChannelSettings[0].Memory.Shared.NoTempoSlides = test.noSlides
+		for tick, block := range renderSequence(t, data, 18) {
+			if len(block) != test.frames {
+				t.Error(test, tick, len(block))
+				break
+			}
+		}
+	}
+}
+
 func TestExtendedTempoAndFlow(t *testing.T) {
 	for _, format := range []string{"it", "xm"} {
 		tempo, high, jump, stop, extra := byte(20), byte(1), byte(2), byte(3), byte(0x1b)

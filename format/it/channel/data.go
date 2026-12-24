@@ -169,7 +169,7 @@ func (d Data[TPeriod]) ToInstructions(m machine.Machine[TPeriod, itVolume.FineVo
 		return nil, err
 	}
 
-	if e := EffectFactory[TPeriod](mem, d); e != nil {
+	if e := effectFactory(mem, d); e != nil {
 		instructions = append(instructions, e)
 	}
 
