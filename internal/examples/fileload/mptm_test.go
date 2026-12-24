@@ -102,6 +102,35 @@ func TestMPTMSequences(t *testing.T) {
 	}
 }
 
+func TestMPTMReferencedPatterns(t *testing.T) {
+	base := mptInstrumentSong(t, 61, 8000)
+	pattern := binary.LittleEndian.Uint32(base[205:])
+	fields := mptSongFields()
+	load := func() error {
+		_, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		return err
+	}
+
+	binary.LittleEndian.PutUint16(base[pattern+2:], 0)
+	if err := load(); err == nil {
+		t.Error("accepted zero-row pattern")
+	}
+
+	binary.LittleEndian.PutUint32(base[205:], 0)
+	if err := load(); err != nil {
+		t.Fatal("blank 64-row pattern", err)
+	}
+
+	sequence := func(pattern byte) []byte {
+		return mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{pattern, 0}})
+	}
+	fields[0].data = mptBlock("mptSeqC", mptField{"n", []byte{2}}, mptField{"c", []byte{1}},
+		mptField{"\x00", sequence(3)}, mptField{"\x01", sequence(1)})
+	if err := load(); err == nil {
+		t.Error("accepted absent pattern in stored sequence")
+	}
+}
+
 func TestMPTMSequenceSpeed(t *testing.T) {
 	for _, speed := range []uint32{0, 1, 255, 256, math.MaxUint32} {
 		sequence := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{0, 0}},
@@ -452,6 +481,25 @@ func TestMPTMWideSampleMap(t *testing.T) {
 	}
 }
 
+func TestMPTMOriginalTuning(t *testing.T) {
+	const original = "->MPT_ORIGINAL_IT<-"
+	name := append([]byte{byte(len(original) << 2)}, original...)
+	tuning := mptBlock("CTB244RTI", mptField{"0", name}, mptField{"2", []byte{0, 0}},
+		mptField{"RTI0", binary.LittleEndian.AppendUint32([]byte{4}, math.Float32bits(1.5))}, mptField{"RTI1", []byte{0, 0}})
+	assignments := append([]byte{1, 0, byte(len(original))}, original...)
+	assignments = append(assignments, 1, 0, 1, 0)
+	fields := append(mptSongFields(), mptField{"0", mptBlock("TC", mptField{"2", tuning})}, mptField{"1", assignments})
+	base := mptInstrumentSong(t, 60, 8000)
+	data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if data.(*layout.Song[period.Hertz]).HasTuning(1) {
+		t.Error("collection overrode original IT marker")
+	}
+}
+
 func TestMPTMUnusedTuning(t *testing.T) {
 	base := mptInstrumentSong(t, 60, 8000)
 	fields := append(mptSongFields(), mptTuningFields()[0])
@@ -747,6 +795,22 @@ func TestMPTMLegacy(t *testing.T) {
 			data, loader, err := format.LoadFromReader(hint, bytes.NewReader(module))
 			if err != nil || loader != it.MPTM || !slices.Equal(data.GetOrderList(), []index.Pattern{0}) || fmEnergy(renderSequence(t, data, 1)[0]) == 0 {
 				t.Error(hint, len(module), err)
+			}
+		}
+	}
+}
+
+func TestMPTMLegacyTuning(t *testing.T) {
+	for _, signature := range []string{"tpm.", "IMPM"} {
+		for _, version := range []uint16{0x888, 0x889, 0x88a, 0x88c} {
+			for _, tail := range [][]byte{[]byte("HSCT\x01\x00\x00\x00"), mptBlock("TC")} {
+				base := timingIT(t, 150)
+				copy(base, signature)
+				module := mptModule(base, tail)
+				binary.LittleEndian.PutUint16(module[40:], version)
+				if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil || !strings.Contains(err.Error(), "MPTM") {
+					t.Error(signature, version, string(tail[:4]), err)
+				}
 			}
 		}
 	}

@@ -77,17 +77,20 @@ func readMPTTunings(source song.Data, fields mptFields) error {
 			return fmt.Errorf("MPTM: duplicate tuning ID %d", id)
 		}
 
+		if name == "->MPT_ORIGINAL_IT<-" {
+			byID[id] = nil
+			continue
+		}
+
 		ratios := collection[name]
 		if ratios == nil {
-			switch name {
-			case "->MPT_ORIGINAL_IT<-":
-			case "12TET", "12TET [[fs15 1.17.02.49]]":
-				ratios = new([120]float64)
-				for key := range ratios {
-					ratios[key] = math.Exp2(float64(key-mptMiddleC) / 12)
-				}
-			default:
+			if name != "12TET" && name != "12TET [[fs15 1.17.02.49]]" {
 				return fmt.Errorf("MPTM: unresolved tuning %q", name)
+			}
+
+			ratios = new([120]float64)
+			for key := range ratios {
+				ratios[key] = math.Exp2(float64(key-mptMiddleC) / 12)
 			}
 		}
 

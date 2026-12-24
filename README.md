@@ -60,13 +60,14 @@ playback errors. Tuned instruments with sample auto-vibrato or active pitch
 envelopes are rejected at load time. Enabling a tuned pitch envelope during
 playback also reports an error. Filter envelopes remain supported.
 
-The loader supports early `tpm.` versions `0x888` and `0x889` and serialized
-versions `0x88D` through `0x891`. Unsupported versions, incomplete extensions,
+The loader supports early `tpm.` versions `0x888` and `0x889` without legacy
+tuning blocks and serialized versions `0x88D` through `0x891`. All stored
+sequences must refer to valid patterns. Unsupported versions, incomplete extensions,
 unresolved tuning names, external or FM samples, instrument sample mappings
 above 255 and pattern-specific timing overrides report errors. Sequences use
-1 through 255 ticks per row. Selected sequences are limited to 256 orders,
-pattern indices 0 through 253 and 256 rows per pattern. Unsupported extended data is
-not played as a plain IT approximation.
+1 through 255 ticks per row and are limited to 256 orders, pattern indices
+0 through 253 and 256 rows per pattern. Unsupported extended data is not
+played as a plain IT approximation.
 
 ### Playback options
 

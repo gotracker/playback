@@ -71,6 +71,10 @@ func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 			}
 
 			version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
+			if version >= 0x888 && version < 0x88d && (string(signature[:4]) == "HSCT" || string(signature[:6]) == "228\x02TC") {
+				return nil, -1, errors.New("MPTM: unsupported legacy tuning collection")
+			}
+
 			if string(signature[:]) == "228\x04mptm" || version > 0x888 && version < 0x1000 && string(signature[:3]) == "228" {
 				offset = int(pointer)
 			}
@@ -365,14 +369,16 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 			return fmt.Errorf("MPTM: invalid sequence %d", number)
 		}
 
+		candidate := *data
+		if err := setMPTOrders(&candidate, length, orders); err != nil {
+			return fmt.Errorf("MPTM sequence %d: %w", number, err)
+		}
+
 		if number != selected {
 			continue
 		}
 
-		if err := setMPTOrders(data, length, orders); err != nil {
-			return err
-		}
-
+		data.OrderList = candidate.OrderList
 		data.RestartOrder = index.Order(restart)
 		data.InitialTempo = speed
 		if tempo > 0 {
@@ -423,7 +429,7 @@ func validateMPTOrders[TPeriod period.Period](data *layout.Song[TPeriod]) error 
 			continue
 		}
 
-		if int(pattern) >= len(data.Patterns) || len(data.Patterns[pattern]) > 256 {
+		if int(pattern) >= len(data.Patterns) || len(data.Patterns[pattern]) == 0 || len(data.Patterns[pattern]) > 256 {
 			return fmt.Errorf("MPTM: unsupported pattern %d at order %d", pattern, order)
 		}
 	}
