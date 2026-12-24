@@ -32,6 +32,7 @@ type Pos struct {
 	NearestAtUnity bool
 	TrackLoopStep  bool
 	reverse        bool
+	reverseLoop    bool
 	wrapped        bool
 	lowHold        uint32
 }
@@ -52,8 +53,25 @@ func (p Pos) UseNearest() bool {
 func (p Pos) IsReverse() bool { return p.reverse }
 
 func (p *Pos) SetReverse(reverse bool) {
+	if !reverse && p.reverseLoop {
+		p.SetPingPong(0, 0, false)
+	}
+
 	p.reverse = reverse
 	p.lowHold = 0
+}
+
+func (p *Pos) SetReverseLoop(begin, end int) {
+	if !p.reverse || begin < 0 || end <= begin || p.Pos < begin {
+		return
+	}
+
+	p.turnStart, p.turnEnd = begin, end
+	p.reverseLoop = true
+	p.wrapped = false
+	if p.Pos >= end {
+		p.Pos = begin + (p.Pos-begin)%(end-begin)
+	}
 }
 
 func (p *Pos) SetPingPong(begin, end int, it bool) {
@@ -62,6 +80,11 @@ func (p *Pos) SetPingPong(begin, end int, it bool) {
 
 func (p *Pos) SetPingPongMode(begin, end int, it, imprecise bool) {
 	p.xmTurn = false
+	if p.reverseLoop {
+		p.reverseLoop = false
+		p.turnStart, p.turnEnd = 0, 0
+	}
+
 	if begin != p.turnStart || end != p.turnEnd || it != p.itTurn || imprecise != p.imprecise {
 		p.turnStart, p.turnEnd, p.itTurn, p.reverse = begin, end, it, false
 		p.imprecise = imprecise
@@ -182,6 +205,16 @@ func (p *Pos) Advance(amt Increment) {
 	}
 
 	length := p.turnEnd - p.turnStart
+	if p.reverseLoop {
+		distance := (p.Pos - p.turnStart) % length
+		if distance < 0 {
+			distance += length
+		}
+
+		p.Pos = p.turnStart + distance
+		return
+	}
+
 	if length == 1 {
 		p.Pos = p.turnStart
 		p.SetPhase(0)

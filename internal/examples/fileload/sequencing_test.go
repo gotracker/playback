@@ -5091,6 +5091,137 @@ func TestPreviousNoteOffset(t *testing.T) {
 	}
 }
 
+func TestITSampleDirection(t *testing.T) {
+	const samplesPerTick = 160
+	raw := make([]byte, 4*samplesPerTick)
+	for frame := range raw {
+		raw[frame] = byte(1 + frame%113)
+	}
+
+	makeSong := func(sample []byte, rows []sequenceCell) *itLayout.Song[period.Linear] {
+		data := trackerSequence("it", rows).(*itLayout.Song[period.Linear])
+		data.InitialTempo = 1
+		data.Instruments[0].SampleRate = 8000
+		data.Instruments[0].Inst = &instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning]{Sample: pcm.NewSample(sample, len(sample), 1, pcm.SampleDataFormat8BitSigned)}
+		return data
+	}
+
+	forward := []sequenceCell{{inst: 1}, {}, {}, {}, {}, {}}
+	plain := renderSequence(t, makeSong(raw, forward), 6)
+	reversed := slices.Clone(raw)
+	slices.Reverse(reversed)
+	want := renderSequence(t, makeSong(reversed, forward), 6)
+	if plain[0][0] == want[0][0] || len(plain[0]) != samplesPerTick {
+		t.Fatal("asymmetric sample or tick length", plain[0][0], want[0][0], len(plain[0]))
+	}
+
+	backward := slices.Clone(forward)
+	backward[0] = sequenceCell{inst: 1, command: 19, param: 0x9f}
+	got := renderSequence(t, makeSong(raw, backward), 6)
+	for tick := range want {
+		if !slices.Equal(got[tick], want[tick]) {
+			t.Fatal("reverse onset or boundary", tick, got[tick][0], want[tick][0])
+		}
+	}
+
+	turn := slices.Clone(forward)
+	turn[1] = sequenceCell{command: 19, param: 0x9f}
+	turn[2] = sequenceCell{command: 19, param: 0x9e}
+	got = renderSequence(t, makeSong(raw, turn), 4)
+	for tick, block := range got {
+		for frame, actual := range block {
+			cursor := tick*samplesPerTick + frame
+			if tick == 1 {
+				cursor = samplesPerTick - frame
+			} else if tick >= 2 {
+				cursor -= 2 * samplesPerTick
+			}
+
+			if expected := plain[cursor/samplesPerTick][cursor%samplesPerTick]; actual != expected {
+				t.Fatal("live direction", tick, frame, actual, expected)
+			}
+		}
+	}
+}
+
+func TestITSampleDirectionLoop(t *testing.T) {
+	const begin, end, framesPerTick, total = 2, 9, 160, 640
+	raw := []byte{9, 13, 20, 47, 84, 31, 99, 54, 16, 34, 58}
+	control := make([]byte, total+1)
+	cursor := end - 1
+	for frame := range total {
+		control[frame] = raw[cursor]
+		if frame/framesPerTick == 1 {
+			cursor++
+		} else {
+			cursor--
+		}
+
+		if cursor < begin {
+			cursor = end - 1
+		} else if cursor >= end {
+			cursor = begin
+		}
+	}
+
+	render := func(shared bool, blockSize int) []mixing.StereoFrame {
+		t.Helper()
+		rows := []sequenceCell{{inst: 1}, {}, {}, {}, {}}
+		if shared {
+			rows[0].command, rows[0].param = 19, 0x9f
+			rows[1] = sequenceCell{command: 19, param: 0x9e}
+			rows[2] = sequenceCell{command: 19, param: 0x9f}
+		}
+
+		data := trackerSequence("it", rows).(*itLayout.Song[period.Linear])
+		data.InitialTempo = 1
+		data.ChannelSettings = append(data.ChannelSettings, data.ChannelSettings[0])
+		data.ChannelSettings[1].OutputChannelNum = 1
+		data.ChannelSettings[0].InitialPanning, data.ChannelSettings[1].InitialPanning = 0, 255
+		second := itChannel.Data[period.Linear]{What: itfile.ChannelDataFlagNote | itfile.ChannelDataFlagInstrument, Note: 60, Instrument: 1}
+		if !shared {
+			second.Instrument = 2
+		}
+		data.Patterns[0][0] = append(data.Patterns[0][0].(itLayout.Row[period.Linear]), second)
+		for number, inst := range data.Instruments[:2] {
+			inst.SampleRate = 8000
+			sample := raw
+			var active loop.Loop = &loop.Normal{Settings: loop.Settings{Begin: begin, End: end}}
+			if !shared && number == 0 {
+				sample, active = control, nil
+			}
+			inst.Inst = &instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning]{Sample: pcm.NewSample(sample, len(sample), 1, pcm.SampleDataFormat8BitSigned), Loop: active}
+		}
+
+		var user settings.UserSettings
+		user.Reset()
+		player, err := machine.NewMachine(data, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullRenderer(t, player, 8000)
+		frames := make([]mixing.StereoFrame, total)
+		for start := 0; start < total; start += blockSize {
+			block := frames[start:min(start+blockSize, total)]
+			if count, err := out.Render(block); err != nil || count != len(block) {
+				t.Fatal(start, count, err)
+			}
+		}
+
+		return frames
+	}
+
+	want := render(false, total)
+	for _, size := range []int{total, 37} {
+		for frame, got := range render(true, size) {
+			if got != want[frame] {
+				t.Fatal("shared loop direction", size, frame, got, want[frame])
+			}
+		}
+	}
+}
+
 func TestExtendedParameterMemory(t *testing.T) {
 	for _, format := range []string{"it", "xm"} {
 		offset, extra := byte(15), byte(0x1b)

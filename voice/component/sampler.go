@@ -200,10 +200,12 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetPos(pos sampling.Pos) {
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetPos() sampling.Pos {
 	pos := s.unkeyed.pos
 	active := s.activeLoop()
-	_, forward := active.(*loop.Normal)
+	normal, forward := active.(*loop.Normal)
 	pos.TrackLoopStep = forward && s.settings.IntegerLinear
 	if bounce, ok := active.(*loop.PingPong); ok {
 		pos.SetPingPongMode(bounce.Begin, bounce.End, bounce.IT, bounce.Imprecise)
+	} else if forward && pos.IsReverse() && s.settings.Sample != nil {
+		pos.SetReverseLoop(normal.Begin, min(normal.End, s.settings.Sample.Length()))
 	} else {
 		pos.SetPingPong(0, 0, false)
 	}

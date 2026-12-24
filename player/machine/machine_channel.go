@@ -954,9 +954,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	}
 
 	_, end, looping := sample.PlaybackBounds()
-	if reverse && pos.Pos == 0 && pos.Phase() == 0 && end > 0 && (hasNote || !looping) {
+	if reverse && pos.Pos == 0 && pos.Phase() == 0 && end > 0 && (hasNote || !looping && m.ticker.mode != LoopIT) {
 		pos.Pos = end - 1
-		pos.SetPhase(^uint32(0))
+		if m.ticker.mode != LoopIT {
+			pos.SetPhase(^uint32(0))
+		}
 	}
 
 	pos.SetReverse(reverse)

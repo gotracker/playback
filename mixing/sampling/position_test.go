@@ -165,6 +165,26 @@ func TestPingPongOvershootPhase(t *testing.T) {
 	}
 }
 
+func TestPosReverseLoop(t *testing.T) {
+	pos := Pos{Pos: 12, Frac: 0.25}
+	pos.SetReverse(true)
+	pos.SetReverseLoop(2, 7)
+	if pos.Pos != 2 || pos.Frac != 0.25 {
+		t.Fatal("unfolded position", pos)
+	}
+
+	pos.Advance(NewIncrement(10.5))
+	if pos.Pos != 6 || pos.Frac != 0.75 || !pos.IsReverse() {
+		t.Fatal("fractional reverse wrap", pos)
+	}
+
+	pos.SetReverse(false)
+	pos.Advance(NewIncrement(0.5))
+	if pos.Pos != 7 || pos.Frac != 0.25 || pos.IsReverse() {
+		t.Fatal("forward cursor after reverse wrap", pos)
+	}
+}
+
 func TestPosReverse(t *testing.T) {
 	current := Pos{Pos: 4}
 	for _, step := range []struct {
