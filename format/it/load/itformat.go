@@ -478,6 +478,14 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 	}
 
 	props := itProperties(file, source, start, metadata.Bytes(), macros != nil)
+	if mptm && props.Channels == 0 {
+		for channel, pan := range file.Head.ChannelPan {
+			if pan != 0xff {
+				props.Channels = uint16(channel + 1)
+			}
+		}
+	}
+
 	data, err := convertItFileToSong(file, features, macros, props)
 	if err != nil {
 		return nil, err

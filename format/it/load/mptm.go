@@ -160,12 +160,6 @@ func readMPTBase(module []byte, version uint16, fields mptFields, features []fea
 		return nil, fmt.Errorf("MPTM base: %w", err)
 	}
 
-	if fields.value("0") != nil || fields.value("1") != nil {
-		if err := readMPTTunings(data, fields); err != nil {
-			return nil, err
-		}
-	}
-
 	switch base := data.(type) {
 	case *layout.Song[period.Hertz]:
 		err = applyMPTM(base, version, fields, features)
@@ -304,6 +298,12 @@ func normalizeMPTOrders(base []byte, fields mptFields) error {
 }
 
 func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16, fields mptFields, features []feature.Feature) error {
+	if fields.value("0") != nil || fields.value("1") != nil {
+		if err := readMPTTunings(data, fields); err != nil {
+			return err
+		}
+	}
+
 	if patterns := fields.value("mptPc"); patterns != nil {
 		if err := readMPTPatterns(data, patterns); err != nil {
 			return err

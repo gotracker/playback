@@ -174,6 +174,10 @@ func mptInstrumentSong(t *testing.T, secondNote byte, rate uint32, command ...by
 
 	header := itfile.ModuleHeader{OrderCount: 1, InstrumentCount: 1, SampleCount: 1, PatternCount: 2, Flags: 13, InitialSpeed: 2, InitialTempo: 125, GlobalVolume: 128, MixingVolume: 128, PanningSeparation: 128}
 	copy(header.IMPM[:], "IMPM")
+	for channel := range header.ChannelPan {
+		header.ChannelPan[channel] = 0xff
+	}
+
 	header.ChannelPan[0], header.ChannelPan[1] = 32, 32
 	header.ChannelVol[0], header.ChannelVol[1] = 64, 64
 	write(header, byte(0))
@@ -278,6 +282,30 @@ func TestMPTMPattern(t *testing.T) {
 
 	if values := host.instances[1].values; !slices.Equal(values, []float32{1, 0.5, 0}) {
 		t.Error("simultaneous hosted slide", values)
+	}
+}
+
+func TestMPTMOverlayChannel(t *testing.T) {
+	base := mptInstrumentSong(t, 61, 8000)
+	base[64+2], base[128+2] = 32, 64
+	fields := append(mptSongFields(), mptOverlay([]byte{0x83, 3, 0xfc, 1, 0, 0, 0, 0}))
+	data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if data.GetNumChannels() != 3 {
+		t.Fatal("overlay-only channel", data.GetNumChannels())
+	}
+
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	output := pullOutput(8000)
+	if err := player.Tick(output); err != nil || fmEnergy(output.Stereo.Frames) == 0 {
+		t.Error("missing automation", err)
 	}
 }
 
@@ -498,6 +526,41 @@ func TestMPTMOriginalTuning(t *testing.T) {
 	if data.(*layout.Song[period.Hertz]).HasTuning(1) {
 		t.Error("collection overrode original IT marker")
 	}
+
+	base = append(base, "STPMVWSL\x04\x00\x00\x00\x20\x01"...)
+	data, _, err = format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+	if err != nil {
+		t.Fatal("original IT assignment in legacy pitch mode", err)
+	}
+
+	if data.(*layout.Song[period.Amiga]).HasTuning(1) {
+		t.Error("original IT assignment changed Amiga playback")
+	}
+}
+
+func TestMPTMTuningReferences(t *testing.T) {
+	base := mptInstrumentSong(t, 61, 8000)
+	assignments := []byte("\x02\x00\x03old\x03\x00\x03JI9\x07\x00\x07\x00")
+	fields := append(mptSongFields(), mptTuningFields()[0], mptField{"1", assignments})
+	load := func() error {
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if err == nil {
+			if pitch, found := data.(*layout.Song[period.Hertz]).TunedPeriod(1, 61); !found || pitch != 9000 {
+				t.Error("assigned tuning", found, pitch)
+			}
+		}
+
+		return err
+	}
+
+	if err := load(); err != nil {
+		t.Error("unused name", err)
+	}
+
+	assignments[len(assignments)-2] = 3
+	if err := load(); err == nil || !strings.Contains(err.Error(), "unresolved tuning") {
+		t.Error("unresolved assigned name", err)
+	}
 }
 
 func TestMPTMUnusedTuning(t *testing.T) {
@@ -558,6 +621,24 @@ func TestMPTMArpeggio(t *testing.T) {
 func checkMPTMArpeggio(t *testing.T, key byte, rate uint32, pitches []period.Hertz) {
 	t.Helper()
 	base := mptInstrumentSong(t, key, rate, 'J'-'@', 0x10)
+	checkMPTMArpeggioSong(t, base, pitches)
+}
+
+func TestMPTMHeldArpeggio(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	instrument := binary.LittleEndian.Uint32(base[193:])
+	base[instrument+65+2*61] = 0
+	rows := []byte{0x81, 3, 60, 1, 0, 0x81, 1, 61, 0, 0x81, 8, 'J' - '@', 0x10, 0}
+	binary.LittleEndian.PutUint32(base[205:], uint32(len(base)))
+	base = binary.LittleEndian.AppendUint16(base, uint16(len(rows)))
+	base = binary.LittleEndian.AppendUint16(base, 3)
+	base = binary.LittleEndian.AppendUint32(base, 0)
+	base = append(base, rows...)
+	checkMPTMArpeggioSong(t, base, []period.Hertz{8000, 8000, 8000, 8000, 8000, 8000, 8000, 9000, 8000})
+}
+
+func checkMPTMArpeggioSong(t *testing.T, base []byte, pitches []period.Hertz) {
+	t.Helper()
 	base[50] = 3
 	fields := append(mptSongFields(), mptTuningFields()...)
 	data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))

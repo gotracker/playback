@@ -898,7 +898,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 					if source, ok := m.instrumentSource(c.card).(interface {
 						TunedArpeggio(int, note.Semitone, int8, TPeriod) (TPeriod, bool, error)
 					}); ok {
-						pitch, found, err := source.TunedArpeggio(c.prev.InstrumentNumber, c.prev.Semitone, delta, tp)
+						pitch, found, err := source.TunedArpeggio(c.playing.instrument, c.playing.key, delta, tp)
 						if err != nil {
 							return err
 						}

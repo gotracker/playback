@@ -12,12 +12,11 @@ import (
 	itVolume "github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/period"
-	"github.com/gotracker/playback/song"
 )
 
 const mptMiddleC = 60
 
-func readMPTTunings(source song.Data, fields mptFields) error {
+func readMPTTunings[TPeriod period.Period](source *layout.Song[TPeriod], fields mptFields) error {
 	collection := make(map[string]*[120]float64)
 	if raw := fields.value("0"); raw != nil {
 		tunings, err := readMPTFields(raw, "TC")
@@ -53,18 +52,15 @@ func readMPTTunings(source song.Data, fields mptFields) error {
 		return nil
 	}
 
-	data, ok := source.(*layout.Song[period.Hertz])
-	if !ok {
-		return errors.New("MPTM: tunings require frequency-based playback")
-	}
-
+	const maxTuningNames = 500
+	instruments := len(source.InstrumentNoteMap)
 	input := bytes.NewBuffer(assignments)
 	var count uint16
-	if err := binary.Read(input, binary.LittleEndian, &count); err != nil || count == 0 || int(count) > len(data.InstrumentNoteMap) {
+	if err := binary.Read(input, binary.LittleEndian, &count); err != nil || count == 0 || count > maxTuningNames {
 		return errors.New("MPTM: missing or invalid instrument tuning map")
 	}
 
-	byID := make(map[uint16]*[120]float64, count)
+	byID := make(map[uint16]string, count)
 	for range count {
 		length, err := input.ReadByte()
 		if err != nil || length == 0 || input.Len() < int(length)+2 {
@@ -77,8 +73,21 @@ func readMPTTunings(source song.Data, fields mptFields) error {
 			return fmt.Errorf("MPTM: duplicate tuning ID %d", id)
 		}
 
+		byID[id] = name
+	}
+
+	if input.Len() != 2*instruments {
+		return errors.New("MPTM: incomplete instrument tuning assignments")
+	}
+
+	for number := range instruments {
+		id := binary.LittleEndian.Uint16(input.Next(2))
+		name, ok := byID[id]
+		if !ok {
+			return fmt.Errorf("MPTM: unassigned tuning ID %d", id)
+		}
+
 		if name == "->MPT_ORIGINAL_IT<-" {
-			byID[id] = nil
 			continue
 		}
 
@@ -92,26 +101,18 @@ func readMPTTunings(source song.Data, fields mptFields) error {
 			for key := range ratios {
 				ratios[key] = math.Exp2(float64(key-mptMiddleC) / 12)
 			}
+
+			collection[name] = ratios
 		}
 
-		byID[id] = ratios
-	}
-
-	if input.Len() != 2*len(data.InstrumentNoteMap) {
-		return errors.New("MPTM: incomplete instrument tuning assignments")
-	}
-
-	data.TunedPeriods = make(map[uint8]*[120]period.Hertz)
-	data.TuningRatios = make(map[uint8]*[120]float64)
-	for number := range len(data.InstrumentNoteMap) {
-		id := binary.LittleEndian.Uint16(input.Next(2))
-		ratios, ok := byID[id]
+		data, ok := any(source).(*layout.Song[period.Hertz])
 		if !ok {
-			return fmt.Errorf("MPTM: unassigned tuning ID %d", id)
+			return errors.New("MPTM: tunings require frequency-based playback")
 		}
 
-		if ratios == nil {
-			continue
+		if data.TunedPeriods == nil {
+			data.TunedPeriods = make(map[uint8]*[120]period.Hertz)
+			data.TuningRatios = make(map[uint8]*[120]float64)
 		}
 
 		instrumentID := uint8(number + 1)
