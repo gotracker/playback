@@ -102,9 +102,8 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 			}
 
 		case "DTFR":
-			const precision = 10000
-			if value < precision {
-				props.Timing.Fraction = float64(value) / precision
+			if value < song.TempoPrecision {
+				props.Timing.Fraction = int(value)
 			}
 
 		case ".MMP":

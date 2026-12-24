@@ -238,7 +238,7 @@ func RegisterMachine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 				clear(m.pool.slots)
 				m.pastNotes = newPastNotes(len(m.virtualOutputs))
 				m.bpm, m.tempo, m.gv = m.songData.GetInitialBPM(), m.songData.GetInitialTempo(), gv
-				m.timing, m.residual = m.audio.Timing, 0
+				m.timing, m.clock = m.audio.Timing, song.TickClock{}
 				return m.initChannels()
 			}
 		}

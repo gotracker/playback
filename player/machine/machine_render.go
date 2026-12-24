@@ -217,7 +217,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) prep
 	} else if tickSamples := m.audio.TickSamples; tickSamples != nil {
 		samples = tickSamples(s.SampleRate, m.bpm)
 	} else if m.audio.Timing.Extended() {
-		samples = m.timing.TickFrames(s.SampleRate, m.bpm, m.tempo, int(m.ticker.current.Row), &m.residual)
+		samples = m.timing.TickFrames(s.SampleRate, m.bpm, m.tempo, int(m.ticker.current.Row), &m.clock)
 		tickDuration = time.Duration(float64(time.Second) * float64(samples) / float64(s.SampleRate))
 	}
 

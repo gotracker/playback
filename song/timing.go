@@ -6,11 +6,14 @@ const (
 	TempoModern
 )
 
-const MaxExtendedBPM = 1000
+const (
+	MaxExtendedBPM = 1000
+	TempoPrecision = 10000
+)
 
 type Timing struct {
 	Mode        int
-	Fraction    float64
+	Fraction    int
 	RowsPerBeat int
 	Swing       []float64
 }
@@ -19,11 +22,12 @@ func (timing Timing) Extended() bool {
 	return timing.Mode != TempoClassic || timing.Fraction != 0
 }
 
-func (timing Timing) TickFrames(rate, bpm, speed, row int, residual *float64) int {
-	tempo := float64(bpm) + timing.Fraction
+func (timing Timing) TickFrames(rate, bpm, speed, row int, clock *TickClock) int {
+	tempo := float64(bpm*TempoPrecision + timing.Fraction)
+	units := float64(rate) * TempoPrecision
 	switch timing.Mode {
 	case TempoAlternative:
-		return max(1, int(float64(rate)/tempo))
+		return max(1, int(units/tempo))
 
 	case TempoModern:
 		rows := timing.RowsPerBeat
@@ -31,17 +35,14 @@ func (timing Timing) TickFrames(rate, bpm, speed, row int, residual *float64) in
 			rows = 4
 		}
 
-		frames := float64(rate) * 60 / (tempo * float64(max(1, speed)) * float64(rows))
+		units *= 60
 		if len(timing.Swing) != 0 {
-			frames *= timing.Swing[row%len(timing.Swing)]
+			units *= timing.Swing[row%len(timing.Swing)]
 		}
 
-		frames += *residual
-		count := max(1, int(frames))
-		*residual = max(0, frames-float64(count))
-		return count
+		return clock.frames(units, tempo*float64(max(1, speed))*float64(rows))
 
 	default:
-		return max(1, int(float64(rate)*2.5/tempo))
+		return max(1, int(units*2.5/tempo))
 	}
 }

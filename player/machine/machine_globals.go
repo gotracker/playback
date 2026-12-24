@@ -11,10 +11,10 @@ import (
 )
 
 type globals[TGlobalVolume Volume] struct {
-	bpm      int
-	tempo    int
-	timing   song.Timing
-	residual float64
+	bpm    int
+	tempo  int
+	timing song.Timing
+	clock  song.TickClock
 
 	gv    TGlobalVolume // global volume
 	mv    volume.Volume // mixing volume
@@ -64,7 +64,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Slid
 
 	const legacyLimit = 255
 	limit := legacyLimit
-	if m.bpm > legacyLimit || m.songData != nil && m.songData.GetInitialBPM() > legacyLimit {
+	if m.audio.Timing.Extended() || m.bpm > legacyLimit || m.songData != nil && m.songData.GetInitialBPM() > legacyLimit {
 		limit = song.MaxExtendedBPM
 	}
 

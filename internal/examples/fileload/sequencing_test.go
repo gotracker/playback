@@ -3667,16 +3667,18 @@ func timingIT(t *testing.T, command byte) []byte {
 }
 
 func TestExtendedTempoOverrides(t *testing.T) {
-	const slideUp = 0x11
 	for _, test := range []struct {
 		initial byte
+		slide   byte
 		extra   string
 		frames  int
 	}{
-		{255, "", 78},
-		{125, "STPM..TD\x02\x00\x90\x01", 49},
+		{255, 0x11, "", 78},
+		{125, 0x11, "STPM..TD\x02\x00\x90\x01", 49},
+		{250, 0x1f, "STPM..MT\x01\x00\x02", 226},
+		{250, 0x1f, "STPM..MT\x01\x00\x01", 30},
 	} {
-		module := timingIT(t, slideUp)
+		module := timingIT(t, test.slide)
 		module[51] = test.initial
 		data, _, err := format.LoadFromReader("it", bytes.NewReader(append(module, test.extra...)))
 		if err != nil {
@@ -3684,7 +3686,8 @@ func TestExtendedTempoOverrides(t *testing.T) {
 		}
 
 		if got := len(renderSequence(t, data, 6)[5]); got != test.frames {
-			t.Errorf("T11 at %d BPM: got %d frames, want %d",
+			t.Errorf("T%02X at %d BPM: got %d frames, want %d",
+				test.slide,
 				data.GetInitialBPM(),
 				got,
 				test.frames)
@@ -3699,6 +3702,23 @@ func TestExtendedTempoOverrides(t *testing.T) {
 	user := settings.UserSettings{Player: settings.PlayerFT209}
 	if got := len(renderSequenceWithSettings(t, data, 1, user)[0]); got != 160 {
 		t.Errorf("FT2.09: got %d frames, want 160", got)
+	}
+}
+
+func TestExtendedTempoIntegralBeat(t *testing.T) {
+	timing := song.Timing{Mode: song.TempoModern, RowsPerBeat: 4}
+	var clock song.TickClock
+	for beat := range 100 {
+		var frames int
+		for tick := range 28 {
+			frames += timing.TickFrames(48000, 120, 7, tick/7, &clock)
+		}
+
+		if frames != 24000 {
+			t.Fatalf("beat %d got %d frames, want 24000",
+				beat,
+				frames)
+		}
 	}
 }
 
