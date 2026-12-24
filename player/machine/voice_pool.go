@@ -213,7 +213,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Voic
 		return VoiceHandle{}, false
 	}
 
-	return VoiceHandle{Slot: slot, Generation: output.Generation()}, true
+	return VoiceHandle{Slot: slot, Generation: m.voiceGenerationBase + output.Generation()}, true
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ApplyVoiceAction(handle VoiceHandle, action note.Action) bool {

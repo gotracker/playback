@@ -131,6 +131,8 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	ticker ticker
 	age    int
 
+	voiceGenerationBase uint64
+
 	noteAction   func(index.Channel) (bool, error)
 	channelTick  func(index.Channel) (bool, error)
 	channelStart func(index.Channel) (bool, error)

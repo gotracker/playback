@@ -1829,6 +1829,54 @@ func (host *seekRecorder) SetParameter(parameter int, value float32) bool {
 	return true
 }
 
+func TestStatefulSeekVoices(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{{inst: 1}, {}, {inst: 1}, {inst: 1}, {inst: 1}}).(*layout.Song[period.Linear])
+	data.InitialTempo = 1
+	data.Instruments[0].Static.VolumeVariation, data.Instruments[0].Static.PanVariation = 80, 48
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seek, voices := player.(machine.SeekControl), player.(machine.VoiceController)
+	out := pullOutput(8000)
+	tick := func() []mixing.StereoFrame {
+		t.Helper()
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		return slices.Clone(out.Stereo.Frames)
+	}
+
+	tick()
+	first, ok := voices.VoiceAt(0)
+	if !ok {
+		t.Fatal("missing foreground voice")
+	}
+
+	want := [][]mixing.StereoFrame{tick(), tick(), tick(), tick()}
+	for range 2 {
+		if err := seek.SeekTo(0, 1, 8000, 1); err != nil {
+			t.Fatal(err)
+		}
+
+		for number, expected := range want {
+			if !slices.Equal(tick(), expected) {
+				t.Errorf("instrument swing changed on row %d", number+1)
+			}
+		}
+	}
+
+	if err := seek.SeekTo(0, 1, 8000, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	if voices.ApplyVoiceAction(first, note.ActionCut) {
+		t.Fatal("stale handle cut a reconstructed note")
+	}
+}
+
 func TestStatefulSeekTransport(t *testing.T) {
 	data := trackerSequence("it", []sequenceCell{{inst: 1}, {}, {}})
 	var observer seekRecorder
@@ -1849,6 +1897,26 @@ func TestStatefulSeekTransport(t *testing.T) {
 
 	if len(observer.transport) != 1 || observer.transport[0].Frame != 960 || observer.transport[0].Transition != plugin.Seek {
 		t.Fatal(observer.transport)
+	}
+
+	boundary := trackerSequence("it", []sequenceCell{{inst: 1}, {}, {}}).(*layout.Song[period.Linear])
+	boundary.OrderList = []index.Pattern{0, 0}
+	boundary.Patterns[0] = boundary.Patterns[0][:3]
+	player, err = machine.NewMachine(boundary, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := player.(machine.SeekControl).SeekTo(1, 0, 8000, 18); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := player.Tick(pullOutput(8000)); err != nil {
+		t.Fatal(err)
+	}
+
+	if current := observer.transport[len(observer.transport)-1]; current.PPQ != 4 || current.Bar != 4 || current.Transition != plugin.Seek {
+		t.Fatal(current)
 	}
 }
 

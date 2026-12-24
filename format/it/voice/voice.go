@@ -45,6 +45,7 @@ type itVoice[TPeriod Period] struct {
 	panSwing                types.PanDelta
 	panEnabled              bool
 	random                  rand.PCG
+	initialRandom           rand.PCG
 	fadeOnEnvelopeEnd       bool
 
 	component.KeyModulator
@@ -110,6 +111,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 		random:                  *rand.NewPCG(rand.Uint64(), rand.Uint64()),
 	}
 
+	v.initialRandom = v.random
 	v.bindCallbacks()
 
 	v.amp.Setup(component.AmpModulatorSettings[itVolume.FineVolume, itVolume.Volume]{
@@ -131,6 +133,12 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 	v.vol0Opt.Setup(config.Vol0Optimization)
 
 	return v
+}
+
+func (v *itVoice[TPeriod]) RestoreSwingSeed(source any) {
+	if original, ok := source.(*itVoice[TPeriod]); ok {
+		v.initialRandom, v.random = original.initialRandom, original.initialRandom
+	}
 }
 
 func (v *itVoice[TPeriod]) bindCallbacks() {

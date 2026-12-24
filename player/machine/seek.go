@@ -7,7 +7,6 @@ import (
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/sampler"
-	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
 )
 
@@ -48,7 +47,13 @@ func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) SeekTo(order index.Ord
 	previous := player.machine
 	next.us = previous.us
 	previous.us.Transport.Observer, previous.us.Transport.QueuedFrames = nil, nil
-	next.echoes.timeline.position.Transition = plugin.Seek
+	var highest uint64
+	for slot := range previous.VoiceSlots() {
+		highest = max(highest, previous.voiceChannel(slot).Generation())
+	}
+
+	next.voiceGenerationBase = previous.voiceGenerationBase + highest + 1
+	next.echoes.timeline.seekPending = true
 	player.machine = next
 	return previous.Close()
 }
@@ -74,6 +79,12 @@ func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) preroll(order index.Or
 	}
 
 	next := isolated.(*seekPlayer[Pitch, Global, Mix, Level, Pan]).machine
+	for number := range next.channels {
+		if swing, ok := next.channels[number].cv.(interface{ RestoreSwingSeed(any) }); ok {
+			swing.RestoreSwingSeed(player.channels[number].cv)
+		}
+	}
+
 	next.FollowTempo(player.echoes.timeline.external)
 	out := sampler.NewSampler(rate, 2, 1, nil)
 	out.Stereo = &mixing.StereoMixer{}
