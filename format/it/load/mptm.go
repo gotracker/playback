@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 
@@ -212,6 +213,28 @@ func checkMPTSamples(base []byte) error {
 			if pointer < tableEnd || pointer >= len(base) || pointer >= offset && pointer < offset+size {
 				return fmt.Errorf("MPTM: invalid sample data pointer %d at %d", sample+1, pointer)
 			}
+		}
+	}
+
+	return nil
+}
+
+func checkMPTSampleRanges(file *itfile.File, records []itRecord) error {
+	sort.Slice(records, func(left, right int) bool { return records[left].start < records[right].start })
+	for index := 1; index < len(records); index++ {
+		records[index].end = max(records[index].end, records[index-1].end)
+	}
+
+	for number, sample := range file.Samples {
+		if len(sample.Data) == 0 {
+			continue
+		}
+
+		start := sample.Header.SamplePointer.Offset()
+		end := start + len(sample.Data)
+		next := sort.Search(len(records), func(index int) bool { return records[index].start >= end })
+		if next > 0 && records[next-1].end > start {
+			return fmt.Errorf("MPTM: sample %d overlaps an IT record", number+1)
 		}
 	}
 

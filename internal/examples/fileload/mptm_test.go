@@ -1127,6 +1127,39 @@ func TestMPTMSamplePointer(t *testing.T) {
 	}
 }
 
+func TestMPTMSampleOverlap(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	sample := binary.LittleEndian.Uint32(base[197:])
+	pattern := binary.LittleEndian.Uint32(base[201:])
+	load := func() error {
+		module := mptModule(base, mptBlock("mptm", mptSongFields()...))
+		_, _, err := format.LoadFromReader("mptm", bytes.NewReader(module))
+		return err
+	}
+
+	for _, pointer := range []uint32{209, 225, sample - 1, sample + 80, pattern + 8, binary.LittleEndian.Uint32(base[193:]) + 1} {
+		binary.LittleEndian.PutUint32(base[sample+72:], pointer)
+		if err := load(); err == nil || !strings.Contains(err.Error(), "sample 1 overlaps") {
+			t.Error("accepted overlapping PCM", pointer, err)
+		}
+	}
+
+	base = slices.Insert(base, int(sample), make([]byte, 64)...)
+	for _, offset := range []int{197, 201, 205} {
+		binary.LittleEndian.PutUint32(base[offset:], binary.LittleEndian.Uint32(base[offset:])+64)
+	}
+
+	binary.LittleEndian.PutUint32(base[sample+64+72:], sample)
+	if err := load(); err != nil {
+		t.Fatal("payload ends at header", err)
+	}
+
+	binary.LittleEndian.PutUint32(base[sample+64+72:], sample+1)
+	if err := load(); err == nil || !strings.Contains(err.Error(), "sample 1 overlaps") {
+		t.Error("one-byte overlap", err)
+	}
+}
+
 func TestMPTMLegacyTuning(t *testing.T) {
 	for _, signature := range []string{"tpm.", "IMPM"} {
 		for _, version := range []uint16{0x888, 0x889, 0x88a, 0x88c} {

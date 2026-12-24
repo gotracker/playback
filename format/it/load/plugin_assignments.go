@@ -2,6 +2,7 @@ package load
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
 
@@ -9,7 +10,9 @@ import (
 	"github.com/gotracker/playback/format/common"
 )
 
-func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []byte, midi bool) common.OpenMPTProperties {
+type itRecord struct{ start, end int }
+
+func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []byte, midi, mptm bool) (common.OpenMPTProperties, error) {
 	props := common.OpenMPTProperties{PluginSlots: make([]uint32, len(file.Instruments))}
 	end := start
 	if file.Head.SpecialFlags.IsHistoryIncluded() && len(metadata) >= 2 {
@@ -26,8 +29,17 @@ func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []b
 		end += entry.Length()
 	}
 
+	var records []itRecord
+	addRecord := func(begin, limit int) {
+		end = max(end, limit)
+		if mptm && len(file.Samples) != 0 {
+			records = append(records, itRecord{begin, limit})
+		}
+	}
+	addRecord(0, end)
 	if file.Head.SpecialFlags.IsMessageAttached() && file.Head.MessageLength != 0 {
-		end = max(end, file.Head.MessageOffset.Offset()+int(file.Head.MessageLength))
+		pos := file.Head.MessageOffset.Offset()
+		addRecord(pos, pos+int(file.Head.MessageLength))
 	}
 
 	for idx, item := range file.Instruments {
@@ -46,7 +58,11 @@ func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []b
 				size := int(binary.LittleEndian.Uint32(modular[4:]))
 				pos += 8
 				if size < 0 || size > math.MaxInt-pos {
-					return props
+					if mptm {
+						return props, errors.New("MPTM: invalid instrument extension length")
+					}
+
+					return props, nil
 				}
 
 				if size >= 5 && n == len(modular) && string(modular[8:12]) == "GULP" {
@@ -61,11 +77,12 @@ func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []b
 			}
 		}
 
-		end = max(end, pos)
+		addRecord(file.InstrumentPointers[idx].Offset(), pos)
 	}
 
 	for idx, sample := range file.Samples {
-		end = max(end, file.SamplePointers[idx].Offset()+binary.Size(sample.Header))
+		pos := file.SamplePointers[idx].Offset()
+		addRecord(pos, pos+binary.Size(sample.Header))
 		if len(sample.Data) != 0 {
 			end = max(end, sample.Header.SamplePointer.Offset()+len(sample.Data))
 		}
@@ -73,11 +90,17 @@ func itProperties(file *itfile.File, source io.ReaderAt, start int, metadata []b
 
 	for index, ptr := range file.PatternPointers {
 		if pos := ptr.Offset(); pos > 0 {
-			end = max(end, pos+8+int(file.Patterns[index].Length))
+			addRecord(pos, pos+8+int(file.Patterns[index].Length))
+		}
+	}
+
+	if len(records) != 0 {
+		if err := checkMPTSampleRanges(file, records); err != nil {
+			return props, err
 		}
 	}
 
 	props.Read(io.NewSectionReader(source, int64(end), math.MaxInt64-int64(end)), len(file.Instruments))
 
-	return props
+	return props, nil
 }

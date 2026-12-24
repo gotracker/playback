@@ -478,7 +478,11 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 		macros = embeddedMacros(file, start, metadata.Bytes())
 	}
 
-	props := itProperties(file, source, start, metadata.Bytes(), macros != nil)
+	props, err := itProperties(file, source, start, metadata.Bytes(), macros != nil, mptm)
+	if err != nil {
+		return nil, 0, err
+	}
+
 	if mptm && props.Channels == 0 {
 		for channel, pan := range file.Head.ChannelPan {
 			if pan != 0xff {
