@@ -62,7 +62,17 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Slid
 		return nil
 	}
 
-	bpm := min(max(m.bpm+add, 32), 255)
+	const legacyLimit = 255
+	limit := legacyLimit
+	if m.bpm > legacyLimit || m.songData != nil && m.songData.GetInitialBPM() > legacyLimit {
+		limit = song.MaxExtendedBPM
+	}
+
+	next := m.bpm + add
+	bpm := min(max(next, 32), limit)
+	if next < 32 || next >= limit {
+		m.timing.Fraction = 0
+	}
 
 	traceValueChangeWithComment(m, "bpm", m.bpm, bpm, "SlideBPM")
 	m.bpm = bpm

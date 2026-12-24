@@ -18,6 +18,7 @@ type Playback struct {
 	Renderer         render.VoiceRenderer
 	ChannelPan       func(int) panning.Position
 	TickSamples      func(rate, bpm int) int
+	Timing           song.Timing
 	NewOPL3Slots     func(component.OPLRegisters) *component.OPL3Slots
 	Gains            GainPolicy
 }

@@ -6,11 +6,17 @@ const (
 	TempoModern
 )
 
+const MaxExtendedBPM = 1000
+
 type Timing struct {
 	Mode        int
 	Fraction    float64
 	RowsPerBeat int
 	Swing       []float64
+}
+
+func (timing Timing) Extended() bool {
+	return timing.Mode != TempoClassic || timing.Fraction != 0
 }
 
 func (timing Timing) TickFrames(rate, bpm, speed, row int, residual *float64) int {

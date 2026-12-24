@@ -53,20 +53,20 @@ func (props *OpenMPTProperties) Read(reader io.Reader, instruments int) {
 	}
 }
 
-func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count int, song bool) bool {
+func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count int, isSong bool) bool {
 	var size [2]byte
 	if _, err := io.ReadFull(reader, size[:]); err != nil {
 		return false
 	}
 
 	width := int(binary.LittleEndian.Uint16(size[:]))
-	if song && tag == "SWNG" {
+	if isSong && tag == "SWNG" {
 		return props.readSwing(reader, width)
 	}
 
-	wanted := song && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" ||
+	wanted := isSong && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" ||
 		tag == "..MT" || tag == ".BPR" || tag == "..TD" || tag == "DTFR") ||
-		!song && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
+		!isSong && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
 	if !wanted || (width != 1 && width != 2 && width != 4) {
 		_, err := io.CopyN(io.Discard, reader, int64(width)*int64(count))
 		return err == nil
@@ -87,7 +87,7 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		value := binary.LittleEndian.Uint32(raw[:])
 		switch tag {
 		case "..MT":
-			if value <= 2 {
+			if value <= song.TempoModern {
 				props.Timing.Mode = int(value)
 			}
 
@@ -97,7 +97,7 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 			}
 
 		case "..TD":
-			if value >= 32 && value <= 1000 {
+			if value >= 32 && value <= song.MaxExtendedBPM {
 				props.DefaultBPM = int(value)
 			}
 
@@ -125,7 +125,7 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 			}
 
 			resampler := sampling.NewResampler(sampling.Mode(value))
-			if song {
+			if isSong {
 				props.SongResampler = resampler
 			} else {
 				props.InstrumentResamplers[index] = resampler

@@ -3644,12 +3644,12 @@ func timingXM(t *testing.T) []byte {
 	return module.Bytes()
 }
 
-func timingIT(t *testing.T) []byte {
+func timingIT(t *testing.T, command byte) []byte {
 	var module bytes.Buffer
 	header := itfile.ModuleHeader{OrderCount: 1, SampleCount: 1, PatternCount: 1, TrackerVersion: 0x214, TrackerCompatVersion: 0x214, Flags: 9, InitialSpeed: 2, InitialTempo: 125, GlobalVolume: 128, MixingVolume: 128, PanningSeparation: 128}
 	copy(header.IMPM[:], "IMPM")
 	header.ChannelPan[0], header.ChannelVol[0] = 32, 64
-	packed := []byte{0x81, 3, 60, 1, 0, 1, 60, 1, 0, 0x81, 11, 60, 1, 20, 150, 0, 0x81, 3, 60, 1, 0}
+	packed := []byte{0x81, 3, 60, 1, 0, 1, 60, 1, 0, 0x81, 11, 60, 1, 20, command, 0, 0x81, 3, 60, 1, 0}
 	var sample [80]byte
 	copy(sample[:], "IMPS")
 	sample[17], sample[18], sample[19], sample[46], sample[48] = 64, 1, 64, 1, 8
@@ -3666,11 +3666,47 @@ func timingIT(t *testing.T) []byte {
 	return module.Bytes()
 }
 
+func TestExtendedTempoOverrides(t *testing.T) {
+	const slideUp = 0x11
+	for _, test := range []struct {
+		initial byte
+		extra   string
+		frames  int
+	}{
+		{255, "", 78},
+		{125, "STPM..TD\x02\x00\x90\x01", 49},
+	} {
+		module := timingIT(t, slideUp)
+		module[51] = test.initial
+		data, _, err := format.LoadFromReader("it", bytes.NewReader(append(module, test.extra...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := len(renderSequence(t, data, 6)[5]); got != test.frames {
+			t.Errorf("T11 at %d BPM: got %d frames, want %d",
+				data.GetInitialBPM(),
+				got,
+				test.frames)
+		}
+	}
+
+	data, err := xmLoad.XM(bytes.NewReader(append(timingXM(t), "STPM..MT\x01\x00\x02"...)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	user := settings.UserSettings{Player: settings.PlayerFT209}
+	if got := len(renderSequenceWithSettings(t, data, 1, user)[0]); got != 160 {
+		t.Errorf("FT2.09: got %d frames, want 160", got)
+	}
+}
+
 func TestExtendedTempo(t *testing.T) {
 	const modern = "STPM..MT\x01\x00\x02.BPR\x02\x00\x02\x00DTFR\x02\x00\x88\x13"
 	const swing = "SWNG\x0a\x00\x02\x00\x00\x00\x40\x01\x00\x00\xc0\x00"
 	const neutral = "SWNG\x0a\x00\x02\x00\x00\x00\x00\x01\x00\x00\x00\x01"
-	for kind, module := range map[string][]byte{"it": timingIT(t), "xm": timingXM(t)} {
+	for kind, module := range map[string][]byte{"it": timingIT(t, 150), "xm": timingXM(t)} {
 		t.Run(kind, func(t *testing.T) {
 			load := func(extra string) song.Data {
 				t.Helper()
