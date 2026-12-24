@@ -6,12 +6,16 @@ import (
 	"errors"
 	"io"
 
+	itblock "github.com/gotracker/goaudiofile/music/tracked/it/block"
 	xmfile "github.com/gotracker/goaudiofile/music/tracked/xm"
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/format/common"
 )
 
-func readXMProperties(reader io.Reader, instruments int) common.OpenMPTProperties {
+func readXMProperties(reader io.Reader, file *xmfile.File) common.OpenMPTProperties {
 	var props common.OpenMPTProperties
+	instruments := len(file.Instruments)
+	version, _ := openMPTVersion(string(file.Head.TrackerName[:]))
 	var tag [4]byte
 	for {
 		if _, err := io.ReadFull(reader, tag[:]); err != nil {
@@ -19,6 +23,7 @@ func readXMProperties(reader io.Reader, instruments int) common.OpenMPTPropertie
 		}
 
 		if string(tag[:]) == "XTPM" || string(tag[:]) == "STPM" {
+			props.PluginSlots = make([]uint32, instruments)
 			props.Read(io.MultiReader(bytes.NewReader(tag[:]), reader), instruments)
 			break
 		}
@@ -28,12 +33,63 @@ func readXMProperties(reader io.Reader, instruments int) common.OpenMPTPropertie
 			break
 		}
 
-		if _, err := io.CopyN(io.Discard, reader, int64(size)); err != nil {
+		const maxSlotSize = 64 << 20
+		chunk := &io.LimitedReader{R: reader, N: int64(size)}
+		if string(tag[:]) == "CHFX" && size%4 == 0 {
+			channels := make([]uint32, min(uint32(file.Head.NumChannels), size/4))
+			if err := binary.Read(chunk, binary.LittleEndian, channels); err != nil {
+				break
+			}
+
+			for index, slot := range channels {
+				if slot > 250 {
+					channels[index] = 0
+				}
+			}
+
+			props.ChannelPlugins = channels
+		} else if slot, ok := common.PluginSlot(tag); ok && size >= 132 && size <= maxSlotSize {
+			payload, err := io.ReadAll(chunk)
+			if err != nil || chunk.N != 0 {
+				break
+			}
+
+			if info, valid := xmPlugin(payload, version); valid {
+				if props.FilterPlugins == nil {
+					props.FilterPlugins = make(map[int]filter.Info)
+				}
+
+				props.FilterPlugins[slot] = info
+			}
+		}
+
+		if _, err := io.CopyN(io.Discard, reader, chunk.N); err != nil {
 			break
 		}
 	}
 
 	return props
+}
+
+func xmPlugin(payload []byte, version uint32) (filter.Info, bool) {
+	const headerSize = 132
+	length := binary.LittleEndian.Uint32(payload[128:])
+	if length > uint32(len(payload)-headerSize) {
+		return filter.Info{}, false
+	}
+
+	var slot itblock.FX
+	copy(slot.PluginType[:], payload[:4])
+	copy(slot.UniqueID[:], payload[4:8])
+	slot.RoutingFlags, slot.MixMode, slot.GainFactor = payload[8], payload[9], itblock.FXGainFactor(payload[10])
+	slot.OutputRouting = binary.LittleEndian.Uint32(payload[12:])
+	copy(slot.Reserved10[:], payload[16:32])
+	copy(slot.UserPluginName[:], payload[32:64])
+	copy(slot.LibraryName[:], payload[64:128])
+	slot.Data = payload[headerSize : headerSize+length]
+	info := common.PluginInfo(&slot, version)
+	info.Slot.DryRatio = common.SlotMixState(payload[headerSize+length:], info.Saved)
+	return info, true
 }
 
 func readXMFile(reader io.Reader) (*xmfile.File, error) {

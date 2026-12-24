@@ -3825,6 +3825,147 @@ func TestExtendedTempo(t *testing.T) {
 	}
 }
 
+func TestXMPluginOnlyInstrument(t *testing.T) {
+	var module bytes.Buffer
+	header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: 1, NumPatterns: 1, NumInstruments: 2, DefaultSpeed: 1, DefaultTempo: 125, Reserved1A: 26, Flags: 1}
+	copy(header.IDText[:], "Extended Module: ")
+	pattern := xmfile.PatternHeader{PatternHeaderLength: 9, NumRows: 1, PackedPatternDataSize: 3}
+	var empty [29]byte
+	empty[0] = byte(len(empty))
+	for _, part := range []any{header, pattern, []byte{0x83, 49, 1}, empty, empty} {
+		if err := binary.Write(&module, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	module.WriteString("XTPM.PiM\x01\x00\x05\x00STPM")
+	data, err := xmLoad.XM(&module, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := data.(*xmLayout.Song[period.Linear])
+	first := loaded.Instruments[0]
+	if first == nil || first.Static.PluginSlot != 5 || first.InstrumentNumber() != 1 || loaded.Instruments[1] != nil {
+		t.Fatal("expected only instrument 1 to own slot 5")
+	}
+
+	if _, ok := first.Inst.(instrument.Plugin); !ok || fmEnergy(renderSequence(t, data, 1)[0]) != 0 {
+		t.Fatal("missing plugin-only slot must not start a PCM voice")
+	}
+}
+
+func TestXMPluginSlots(t *testing.T) {
+	var module, slots bytes.Buffer
+	write := func(out *bytes.Buffer, parts ...any) {
+		t.Helper()
+		for _, part := range parts {
+			if err := binary.Write(out, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: 2, NumPatterns: 1, NumInstruments: 2, DefaultSpeed: 1, DefaultTempo: 125, Reserved1A: 26, Flags: 1}
+	copy(header.IDText[:], "Extended Module: ")
+	copy(header.TrackerName[:], "OpenMPT 1.32.00.11")
+	packed := append([]byte{0x83, 49, 1, 0x83, 49, 2}, bytes.Repeat([]byte{0x80}, 14)...)
+	write(&module, header, xmfile.PatternHeader{PatternHeaderLength: 9, NumRows: 8, PackedPatternDataSize: uint16(len(packed))}, packed)
+	for _, pan := range []byte{0, 255} {
+		var inst [263]byte
+		binary.LittleEndian.PutUint32(inst[:], 263)
+		inst[27], inst[29] = 1, 40
+		var sample [40]byte
+		sample[0], sample[12], sample[15] = 64, 64, pan
+		write(&module, inst, sample, [64]byte{64, 0, 0, 0, 192})
+	}
+
+	write(&slots, []byte("CHFX"), uint32(12), [3]uint32{2, 0, 5})
+	for index, tag := range []string{"FX01", "FX04"} {
+		var route [120]byte
+		if index == 0 {
+			route[4] = 0x84
+		}
+
+		delay := []float32{39.05 / 1999, 59.05 / 1999}[index]
+		write(&slots, []byte(tag), uint32(168), []byte("OMXD"), uint32(0xef3e932c), route, uint32(24), [6]float32{0, 1, 0.5, delay, delay, 1}, uint32(8), []byte("PROG"), int32(3))
+	}
+
+	var it bytes.Buffer
+	head := itfile.ModuleHeader{TrackerVersion: 0x214, TrackerCompatVersion: 0x214}
+	copy(head.IMPM[:], "IMPM")
+	write(&it, head, slots.Bytes())
+	control, _, err := format.LoadFromReader("it", bytes.NewReader(it.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type provider interface {
+		GetFilterPlugins() (map[int]filter.Info, []uint32)
+	}
+
+	load := func(extra []byte) *xmLayout.Song[period.Linear] {
+		t.Helper()
+		data, err := xmLoad.XM(io.MultiReader(bytes.NewReader(module.Bytes()), bytes.NewReader(extra)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return data.(*xmLayout.Song[period.Linear])
+	}
+
+	const metadata = "text\x04\x00\x00\x00STPM"
+	const properties = "XTPM.PiM\x01\x00\x02\x00...R\x01\x00\x04\x00STPMRSMP\x01\x00\x03...C\x02\x00\x09\x00"
+	extra := append([]byte(metadata), slots.Bytes()...)
+	data := load(append(extra, properties...))
+	routes, ok := any(data).(provider)
+	if !ok {
+		t.Fatal("XM did not expose its plugin slots")
+	}
+
+	plugins, channels := routes.GetFilterPlugins()
+	if data.GetNumChannels() != 2 || !slices.Equal(channels, []uint32{2, 0}) || len(plugins) != 2 || plugins[1].Slot.Output != 0x84 || plugins[4].Saved == nil || plugins[4].Saved.Program != 3 {
+		t.Fatal(data.GetNumChannels(), channels, plugins)
+	}
+
+	if data.Instruments[0].Static.PluginSlot != 2 || data.Instruments[0].Static.Resampler.Mode() != sampling.SINC8 || data.Resampler.Mode() != sampling.SINC8LP {
+		t.Fatal("lost following instrument or song properties")
+	}
+
+	plain := load(nil)
+	dry := renderSequence(t, plain, 7)
+	wet := renderSequence(t, data, 7)
+	if fmEnergy(wet[0]) == 0 || fmEnergy(dry[5]) != 0 {
+		t.Fatal("expected immediate dry channel", wet[0][0], dry[0][0], dry[5][0])
+	}
+
+	if fmEnergy(wet[5]) == 0 || fmEnergy(wet[2]) != 0 || fmEnergy(wet[3]) != 0 {
+		t.Fatal("expected 100 ms two-slot return", wet[0][0], wet[2][0], wet[3][0], wet[5][0], plugins)
+	}
+
+	itPlugins, itRoutes := control.(provider).GetFilterPlugins()
+	if !slices.Equal(channels, itRoutes[:2]) || len(itPlugins) != len(plugins) {
+		t.Fatal(itRoutes, itPlugins)
+	}
+
+	for number, info := range itPlugins {
+		plugins[number] = info
+	}
+
+	for tick, frames := range renderSequence(t, data, 7) {
+		if !slices.Equal(wet[tick], frames) {
+			t.Fatalf("XM and IT slot chains differ at tick %d", tick)
+		}
+	}
+
+	missing := bytes.ReplaceAll(extra, []byte("OMXD"), []byte("????"))
+	for tick, frames := range renderSequence(t, load(missing), 7) {
+		if !slices.Equal(dry[tick], frames) {
+			t.Fatalf("unavailable slot changed dry tick %d", tick)
+		}
+	}
+}
+
 func TestXMResamplingOverrides(t *testing.T) {
 	var module bytes.Buffer
 	header := xmfile.ModuleHeader{VersionNumber: 0x104, HeaderSize: 276, SongLength: 1, NumChannels: 1, NumPatterns: 1, NumInstruments: 4, DefaultSpeed: 1, DefaultTempo: 125, Reserved1A: 26}

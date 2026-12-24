@@ -312,6 +312,7 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 	if len(extensions) != 0 {
 		props = extensions[0]
 		s.Resampler = props.SongResampler
+		s.FilterPlugins, s.ChannelPlugins = props.FilterPlugins, props.ChannelPlugins
 		s.Timing = props.Timing
 		if props.DefaultBPM != 0 {
 			s.InitialBPM = props.DefaultBPM
@@ -324,6 +325,18 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 			return nil, err
 		}
 
+		if len(samples) == 0 && instNum < len(props.PluginSlots) && props.PluginSlots[instNum] != 0 {
+			samples = append(samples, &instrument.Instrument[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
+				Inst:       instrument.Plugin{},
+				SampleRate: xmSystem.DefaultC4SampleRate,
+				Static: instrument.StaticValues[TPeriod, xmVolume.XmVolume, xmVolume.XmVolume, xmPanning.Panning]{
+					PC:     ms.PeriodConverter,
+					Name:   ih.GetName(),
+					Volume: xmVolume.DefaultXmVolume,
+				},
+			})
+		}
+
 		var keyboard xmLayout.SemitoneSamples
 		for key := range keyboard {
 			keyboard[key] = instNum
@@ -331,6 +344,10 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 
 		for slot, sample := range samples {
 			sample.Static.ID = xmChannel.SampleID{InstID: uint8(instNum + 1), SampID: uint8(slot)}
+			if instNum < len(props.PluginSlots) {
+				sample.Static.PluginSlot = props.PluginSlots[instNum]
+			}
+
 			if instNum < len(props.InstrumentResamplers) {
 				sample.Static.Resampler = props.InstrumentResamplers[instNum]
 			}
@@ -401,5 +418,5 @@ func readXM(r io.Reader, features []feature.Feature) (song.Data, error) {
 		return nil, err
 	}
 
-	return convertXmFileToSong(f, features, readXMProperties(r, len(f.Instruments)))
+	return convertXmFileToSong(f, features, readXMProperties(r, f))
 }
