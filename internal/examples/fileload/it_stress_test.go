@@ -960,6 +960,92 @@ func TestITDelayWithoutNoteContinues(t *testing.T) {
 	}
 }
 
+func TestITDelayCut(t *testing.T) {
+	for _, test := range []struct {
+		param byte
+		delay byte
+		want  string
+	}{
+		{0x23, 0, "..+++.++++++"},
+		{0x03, 0, "+++...++++++"},
+		{0x20, 0, "..++++++++++"},
+		{0x00, 0, "++++++++++++"},
+		{0x47, 0, "....++++++++"},
+		{0x72, 0, "......++++++"},
+		{0x47, 0xe1, "....+++++++.++++++"},
+		{0x23, 0xe1, "..+++...++++++++++"},
+		{0x43, 0x62, "....+++.++++++"},
+	} {
+		data := trackerSequence("it", []sequenceCell{{inst: 1, command: 0x1d, param: test.param}, {inst: 2}, {}}).(*layout.Song[period.Linear])
+		if test.delay != 0 {
+			data.ChannelSettings = append(data.ChannelSettings, data.ChannelSettings[0])
+			data.ChannelSettings[1].OutputChannelNum = 1
+			delay := channel.Data[period.Linear]{What: itfile.ChannelDataFlagCommand, Effect: 19, EffectParameter: channel.DataEffect(test.delay)}
+			data.Patterns[0][0] = append(data.Patterns[0][0].(layout.Row[period.Linear]), delay)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		voices := player.(interface {
+			VoiceAt(int) (machine.VoiceHandle, bool)
+		})
+		out := pullOutput(8000)
+		for tick, gate := range test.want {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(test, tick, err)
+			}
+
+			_, playing := voices.VoiceAt(0)
+			audible := fmEnergy(out.Stereo.Frames) > 0
+			if playing != (gate == '+') || audible != playing {
+				t.Errorf("1D %02X delay %02X tick %d: playing=%t audible=%t want %s",
+					test.param,
+					test.delay,
+					tick,
+					playing,
+					audible,
+					test.want)
+				break
+			}
+		}
+	}
+}
+
+func TestITDelayCutLive(t *testing.T) {
+	for _, param := range []byte{0x20, 0x02} {
+		data := trackerSequence("it", []sequenceCell{{inst: 1}, {command: 0x1d, param: param}, {}})
+		control := trackerSequence("it", []sequenceCell{{inst: 1}, {command: 19, param: 0xc2}, {}})
+		got, want := renderSequence(t, data, 12), renderSequence(t, control, 12)
+		for tick := range want {
+			if !slices.Equal(got[tick], want[tick]) {
+				t.Error("existing note differs from SC2", param, tick)
+				break
+			}
+		}
+	}
+
+	play := func(command, param byte) [][]mixing.StereoFrame {
+		data := trackerSequence("it", []sequenceCell{{inst: 1, command: command, param: param}, {}}).(*layout.Song[period.Linear])
+		cell := &data.Patterns[0][0].(layout.Row[period.Linear])[0]
+		cell.What |= itfile.ChannelDataFlagVolPan
+		cell.VolPan = 96
+		return renderSequence(t, data, 6)
+	}
+
+	got, want := play(0x1d, 0x23), play(19, 0xd2)
+	for tick := range 5 {
+		if !slices.Equal(got[tick], want[tick]) {
+			t.Fatal("volume slide differs from SD2", tick)
+		}
+	}
+	if fmEnergy(got[5]) != 0 || fmEnergy(want[5]) == 0 {
+		t.Fatal("combined volume slide did not retain cut timing")
+	}
+}
+
 func TestITNoteTiming(t *testing.T) {
 	for _, test := range []struct {
 		command byte
