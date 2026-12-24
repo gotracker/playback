@@ -339,7 +339,7 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 		if source, ok := c.cv.(interface {
 			SetITFilter(uint8, uint8, bool, bool)
 		}); ok {
-			source.SetITFilter(cutoff, resonance, extended, c.filterAttack)
+			source.SetITFilter(cutoff, resonance, extended, c.noteAttack)
 		}
 
 		return nil
@@ -954,9 +954,16 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 	}
 
 	_, end, looping := sample.PlaybackBounds()
-	if reverse && pos.Pos == 0 && pos.Phase() == 0 && end > 0 && (hasNote || !looping) {
+	startAtEnd := hasNote || !looping
+	if m.ticker.mode == LoopIT {
+		startAtEnd = current.noteAttack
+	}
+
+	if reverse && pos.Pos == 0 && pos.Phase() == 0 && end > 0 && startAtEnd {
 		pos.Pos = end - 1
-		pos.SetPhase(^uint32(0))
+		if m.ticker.mode != LoopIT {
+			pos.SetPhase(^uint32(0))
+		}
 	}
 
 	pos.SetReverse(reverse)

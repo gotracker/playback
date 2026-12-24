@@ -98,7 +98,7 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rele
 }
 
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNoteAction(ch index.Channel, m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
-	c.filterAttack = false
+	c.noteAttack = false
 	na, set := c.target.ActionTick.Get()
 	if !set {
 		// assume continue
@@ -199,8 +199,8 @@ func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoNo
 		}
 
 		m.actualOutputs[ch].BeginNote()
+		c.noteAttack = true
 		if source, ok := c.cv.(interface{ PrepareFilterAttack(bool) }); ok {
-			c.filterAttack = true
 			source.PrepareFilterAttack(m.localFilters)
 		}
 

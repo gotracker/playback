@@ -200,12 +200,16 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) SetPos(pos sampling.Pos) {
 func (s Sampler[TPeriod, TMixingVolume, TVolume]) GetPos() sampling.Pos {
 	pos := s.unkeyed.pos
 	active := s.activeLoop()
-	_, forward := active.(*loop.Normal)
+	normal, forward := active.(*loop.Normal)
 	pos.TrackLoopStep = forward && s.settings.IntegerLinear
 	if bounce, ok := active.(*loop.PingPong); ok {
 		pos.SetPingPongMode(bounce.Begin, bounce.End, bounce.IT, bounce.Imprecise)
+	} else if forward && pos.IsReverse() && s.settings.Sample != nil {
+		pos.SetReverseLoop(normal.Begin, min(normal.End, s.settings.Sample.Length()))
 	} else {
+		reverse := pos.IsReverse()
 		pos.SetPingPong(0, 0, false)
+		pos.SetReverse(reverse)
 	}
 
 	return pos
@@ -229,6 +233,13 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Attack() {
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) Release() {
 	if s.keyOn && s.keyed.loopsEnabled && s.settings.SustainLoop.Enabled() && s.settings.Sample != nil {
 		pos := &s.unkeyed.pos
+		if sustain, ok := s.settings.SustainLoop.(*loop.Normal); ok && pos.IsReverse() {
+			if whole, ok := s.settings.WholeLoop.(*loop.Normal); ok && sustain.Begin == whole.Begin && sustain.End == whole.End {
+				s.slimKeyModulator.Release()
+				return
+			}
+		}
+
 		pos.SetPingPong(0, 0, false)
 		length := s.settings.Sample.Length()
 		active := s.settings.SustainLoop
@@ -296,7 +307,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 	mode := s.settings.Resampler.Mode()
 	if s.keyed.wrappedStart && active == s.settings.WholeLoop && pos.Pos >= 0 && pos.Pos < loop.LookaheadFrames && pos.Pos < active.Length()-loop.LookaheadFrames {
 		pos.Pos += active.Length()
-	} else if _, ok := active.(*loop.PingPong); ok && (s.settings.CubicInterpolation || mode >= sampling.SINC8LP) {
+	} else if s.settings.CubicInterpolation || mode >= sampling.SINC8LP {
 		pos.Pos, pos.Frac = pos.InterpolationPosition()
 	}
 
@@ -401,15 +412,29 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) activeLoop() loop.Loop {
 		return nil
 	}
 
+	active := s.settings.WholeLoop
 	if s.keyOn && s.settings.SustainLoop.Enabled() {
-		return s.settings.SustainLoop
+		active = s.settings.SustainLoop
 	}
 
-	if s.settings.WholeLoop.Enabled() {
-		return s.settings.WholeLoop
+	if pos := s.unkeyed.pos; pos.IsReverse() {
+		switch current := active.(type) {
+		case *loop.Normal:
+			if pos.Pos < current.Begin {
+				return nil
+			}
+		case *loop.PingPong:
+			if pos.Pos < current.Begin {
+				return nil
+			}
+		}
 	}
 
-	return nil
+	if !active.Enabled() {
+		return nil
+	}
+
+	return active
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos, length int) volume.Matrix {

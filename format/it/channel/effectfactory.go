@@ -302,8 +302,8 @@ func soundControlEffect[TPeriod period.Period](data Data[TPeriod]) EffectIT {
 	case 0xB: // Quad Surround
 	case 0xC, 0xD: // Global/Local Filters
 		return filterPolicy[TPeriod](data.EffectParameter)
-	case 0xE: // Play Forward
-	case 0xF: // Play Backward
+	case 0xE, 0xF:
+		return sampleDirection[TPeriod](data.EffectParameter)
 	}
 	return UnhandledCommand[TPeriod]{Command: data.Effect, Info: data.EffectParameter}
 }

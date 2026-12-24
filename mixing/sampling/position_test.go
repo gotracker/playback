@@ -165,6 +165,54 @@ func TestPingPongOvershootPhase(t *testing.T) {
 	}
 }
 
+func TestPosRepeatedReverse(t *testing.T) {
+	pos := Pos{Pos: 2}
+	pos.SetPingPong(2, 5, true)
+	pos.Advance(NewIncrement(4.25))
+	frame, phase := pos.InterpolationPosition()
+	if !pos.IsReverse() || frame != 6 || phase != 0.25 {
+		t.Fatal("expected repeated low endpoint", frame, phase)
+	}
+
+	before := pos
+	pos.SetReverse(true)
+	if pos != before {
+		frame, phase = pos.InterpolationPosition()
+		t.Fatal("repeating reverse changed the cursor", frame, phase)
+	}
+
+	pos.SetReverse(false)
+	frame, phase = pos.InterpolationPosition()
+	if pos.IsReverse() || frame != 7 || phase != 0.25 {
+		t.Fatal("turning forward lost the held phase", frame, phase)
+	}
+
+	pos.Advance(NewIncrement(0.75))
+	if pos.Pos != 3 || pos.Phase() != 0 {
+		t.Fatal("incorrect advance after turning forward", pos)
+	}
+}
+
+func TestPosReverseLoop(t *testing.T) {
+	pos := Pos{Pos: 12, Frac: 0.25}
+	pos.SetReverse(true)
+	pos.SetReverseLoop(2, 7)
+	if pos.Pos != 2 || pos.Frac != 0.25 {
+		t.Fatal("unfolded position", pos)
+	}
+
+	pos.Advance(NewIncrement(10.5))
+	if pos.Pos != 6 || pos.Frac != 0.75 || !pos.IsReverse() {
+		t.Fatal("fractional reverse wrap", pos)
+	}
+
+	pos.SetReverse(false)
+	pos.Advance(NewIncrement(0.5))
+	if pos.Pos != 12 || pos.Frac != 0.25 || pos.IsReverse() {
+		t.Fatal("forward cursor after reverse wrap", pos)
+	}
+}
+
 func TestPosReverse(t *testing.T) {
 	current := Pos{Pos: 4}
 	for _, step := range []struct {

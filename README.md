@@ -302,6 +302,10 @@ frames directly. Tempo, order jumps, pattern breaks and IT fine tuning
 above 255 are ignored, never truncated. Continuation rows keep their notes,
 volume columns and timing.
 
+IT `S9F` starts a new PCM note at the last frame of the active loop or sample.
+On a sounding note, `S9F` reverses at the current position and `S9E` resumes
+forward motion there. Other voices using the same sample are unaffected.
+
 Modern linear-slide IT files load as `layout.Song[period.Hertz]` with integer `C5Speed` frequencies and multiplicative slides. Legacy writers that used inverse periods retain `period.Amiga`, now backed by `uint32` so descending IT linear slides can exceed 65535. Other converters retain their format limits. Programmatically constructed `period.Linear` songs remain supported. The IT loader selects historical ModPlug pattern vibrato, sample auto-vibrato and ping-pong loop turns by writer version.
 
 IT panning uses `uint16`: `XFF` sets 255, while volume-column pan 64 sets 256. Explicit pan takes precedence over the new instrument's default. Pan envelopes round to the tracker's 64-step scale before modulation. Older writers apply pitch-pan separation after the pan envelope and use the destination key during a glide. Legacy volume swing uses the pre-column note volume to calculate the offset, then applies it to the playing volume. Random volume and pan variation can make independent plays of the same file differ.
