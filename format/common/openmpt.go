@@ -48,8 +48,8 @@ func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int)
 
 		switch {
 		case string(tag[:]) == "228\x04":
-			_, err := io.ReadFull(reader, tag[:])
-			return err == nil && string(tag[:]) == "mptm", err
+			size, err := io.ReadFull(reader, tag[:])
+			return strings.HasPrefix("mptm", string(tag[:size])), err
 		case !started && string(tag[:]) == "XTPM":
 			started = true
 		case !songProperties && string(tag[:]) == "STPM":

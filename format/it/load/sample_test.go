@@ -91,6 +91,51 @@ func TestMPTMSampleBudget(t *testing.T) {
 	}
 }
 
+func TestMPTMSampleConversionBudget(t *testing.T) {
+	header := itfile.IMPIInstrument{GlobalVolume: 128}
+	header.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+	header.NoteSampleKeyboard[61] = itfile.NoteSample{Note: 61, Sample: 1}
+	samples := []itfile.FullSample{{
+		Header: itfile.Sample{Length: 4, Flags: itfile.SampleFlagSampleExists | itfile.SampleFlagStereo},
+		Data:   []byte{1, 2, 3, 4, 5, 6, 7, 8},
+	}}
+	remaining := uint64(16)
+	settings := convertITInstrumentSettings{sampleBudget: &remaining}
+	for number := range 3 {
+		_, err := convertITInstrumentToInstrument(&header, itPeriod.LinearConverter, samples, settings, nil, nil)
+		if number < 2 && err != nil {
+			t.Fatal("within conversion budget", number, err)
+		}
+
+		if number == 2 && err == nil {
+			t.Error("accepted repeated conversion over budget")
+		}
+	}
+}
+
+func TestMPTMSampleConversionSizes(t *testing.T) {
+	sample := itfile.Sample{Length: 8, Flags: itfile.SampleFlagSampleExists}
+	if cost := sampleConversionBytes(sample, 1, nil); cost != 0 {
+		t.Error("shared mono PCM", cost)
+	}
+
+	sample.Flags |= itfile.SampleFlagCompressed | itfile.SampleFlag16Bit
+	if cost := sampleConversionBytes(sample, 1, nil); cost != 16 {
+		t.Error("compressed PCM", cost)
+	}
+
+	for format, want := range map[pcm.SampleDataFormat]uint64{
+		pcm.SampleDataFormat8BitSigned:   16,
+		pcm.SampleDataFormatNative:       32,
+		pcm.SampleDataFormat64BitLEFloat: 64,
+	} {
+		features := []feature.Feature{feature.PreConvertSamples{Enabled: true, DesiredFormat: format}}
+		if cost := sampleConversionBytes(sample, 1, features); cost != want {
+			t.Error("preconverted PCM", format, cost, want)
+		}
+	}
+}
+
 func TestITLoopBounds(t *testing.T) {
 	for _, bounds := range [][2]uint32{{4, 2}, {3, 3}, {5, 9}, {7, 8}} {
 		var sample itfile.FullSample

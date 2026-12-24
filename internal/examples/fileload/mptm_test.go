@@ -135,8 +135,17 @@ func TestMPTMTruncatedPayload(t *testing.T) {
 	}
 
 	binary.LittleEndian.PutUint16(module[42:], 0x214)
-	if _, _, err := format.LoadFromReader("", bytes.NewReader(module[:tail+8])); err == nil || !strings.Contains(err.Error(), "MPTM") {
-		t.Error("orphaned MPTM signature", err)
+	for size := 4; size <= 8; size++ {
+		for _, hint := range []string{"", "it"} {
+			if _, _, err := format.LoadFromReader(hint, bytes.NewReader(module[:tail+size])); err == nil || !strings.Contains(err.Error(), "MPTM") {
+				t.Error("orphaned MPTM signature", size, hint, err)
+			}
+		}
+	}
+
+	module[tail+5] = 'x'
+	if _, loader, err := format.LoadFromReader("", bytes.NewReader(module[:tail+7])); err != nil || loader != it.IT {
+		t.Error("nonmatching identifier", err)
 	}
 }
 
@@ -467,6 +476,28 @@ func TestMPTMPattern(t *testing.T) {
 
 	if values := host.instances[1].values; !slices.Equal(values, []float32{1, 0.5, 0}) {
 		t.Error("simultaneous hosted slide", values)
+	}
+}
+
+func TestMPTMChannelLimit(t *testing.T) {
+	for _, test := range []struct{ declared, event byte }{{64, 64}, {65, 1}, {64, 65}, {0, 65}} {
+		base := mptInstrumentSong(t, 60, 8000)
+		pattern := binary.LittleEndian.Uint32(base[205:])
+		base[pattern+8] = 0x80 | test.event
+		if test.declared != 0 {
+			base = append(base, "STPM...C\x02\x00"...)
+			base = append(base, test.declared, 0)
+		}
+
+		module := mptModule(base, mptBlock("mptm", mptSongFields()...))
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(module))
+		if test.event == 64 {
+			if err != nil || data.GetNumChannels() != 64 {
+				t.Error("channel 64", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "channel") {
+			t.Error("unsupported channel", test, err)
+		}
 	}
 }
 

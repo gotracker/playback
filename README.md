@@ -65,11 +65,15 @@ tuning blocks and serialized versions `0x88D` through `0x891`. All stored
 sequences must refer to valid patterns. Unsupported versions, incomplete extensions,
 unresolved tuning names, external or FM samples, instrument sample mappings
 above 255 and pattern-specific timing overrides report errors. Sequences use
-1 through 255 ticks per row and at most 256 orders. A module can store up to
-254 patterns (indices 0 through 253), each with at most 256 rows. Both limits
-include unused patterns. The loader allows 256 MiB of sample data in total.
-Each sample counts separately, even when samples share data, using the larger
-of its stored size and its decoded PCM size. Unsupported extended data is not
+1 through 255 ticks per row and at most 256 orders. The loader supports up to
+64 channels and 254 stored patterns (indices 0 through 253), each with at most
+256 rows. The pattern limits include unused patterns.
+
+The sample table has a 256 MiB limit. Each entry counts separately, even when
+samples share data, using the larger of its stored size and decoded PCM size.
+Instrument conversions have a separate 256 MiB limit. Each conversion counts
+the larger of the decoded buffer and the requested output buffer, including
+repeated conversions of the same sample. Unsupported extended data is not
 played as a plain IT approximation.
 
 ### Playback options

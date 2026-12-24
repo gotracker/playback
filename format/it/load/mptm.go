@@ -19,7 +19,10 @@ import (
 	"github.com/gotracker/playback/song"
 )
 
-const mptmVersionOffset = 40
+const (
+	mptmVersionOffset = 40
+	mptSampleLimit    = 256 << 20
+)
 
 var ErrNotMPTM = errors.New("not an MPTM module")
 
@@ -166,7 +169,7 @@ func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 }
 
 func readMPTBase(module []byte, version uint16, fields mptFields, features []feature.Feature) (song.Data, error) {
-	if err := checkMPTRecords(module, 256<<20); err != nil {
+	if err := checkMPTRecords(module, mptSampleLimit); err != nil {
 		return nil, err
 	}
 

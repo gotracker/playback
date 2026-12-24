@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 
@@ -57,6 +58,13 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 		pat[rowNum] = row
 	channelLoop:
 		for {
+			if mptm && pos < len(pkt.Data) && pkt.Data[pos] != 0 {
+				number := int(pkt.Data[pos] & 0x7f)
+				if number == 0 || number > channels {
+					return nil, 0, fmt.Errorf("MPTM: unsupported packed channel %d on row %d", number, rowNum)
+				}
+			}
+
 			sz, chn, err := pkt.ReadChannelData(pos, channelMem)
 			if err != nil {
 				return nil, 0, err
@@ -216,6 +224,11 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	var mptm bool
 	if len(extensions) != 0 {
 		props, mptm = extensions[0].properties, extensions[0].mptm
+		if mptm {
+			remaining := uint64(mptSampleLimit)
+			convSettings.sampleBudget = &remaining
+		}
+
 		songData.Resampler = props.SongResampler
 		songData.Timing = props.Timing
 		if props.DefaultBPM != 0 {
@@ -491,6 +504,10 @@ func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, 
 	props, err := itProperties(file, source, start, metadata.Bytes(), macros != nil, mptm)
 	if err != nil {
 		return nil, 0, err
+	}
+
+	if mptm && int(props.Channels) > len(file.Head.ChannelPan) {
+		return nil, 0, fmt.Errorf("MPTM: unsupported channel count %d", props.Channels)
 	}
 
 	if mptm && props.Channels == 0 {
