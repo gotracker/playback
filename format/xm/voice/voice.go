@@ -248,6 +248,8 @@ func (v *xmVoice[TPeriod]) PrepareFilterAttack(local bool) {
 		stage.ResetHistory()
 		if local {
 			stage.Suspend()
+		} else {
+			stage.SetEnvelopeModifier(256, true)
 		}
 	}
 }

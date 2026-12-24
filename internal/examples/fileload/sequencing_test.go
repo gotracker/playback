@@ -1954,6 +1954,15 @@ func TestITWaveformSelection(t *testing.T) {
 }
 
 func TestXMFilterMacroAudio(t *testing.T) {
+	attack := func(command byte) []mixing.StereoFrame {
+		data := xmSequence([]sequenceCell{{inst: 1, command: command, param: 20}, {command: command, param: 127}, {inst: 1}, {}})
+		return renderSequence(t, data, 13)[12]
+	}
+
+	if !slices.Equal(attack(0x23), attack(0)) {
+		t.Error("Z7F without a note did not open the filter on the next attack")
+	}
+
 	render := func(command byte, macro string) [][]mixing.StereoFrame {
 		data := xmSequence([]sequenceCell{{inst: 1, command: command, param: 20}, {inst: 1}, {}})
 		if macro != "" {
