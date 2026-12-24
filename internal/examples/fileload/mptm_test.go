@@ -66,6 +66,59 @@ func mptModule(base, tail []byte) []byte {
 	return binary.LittleEndian.AppendUint32(append(module, tail...), uint32(len(base)))
 }
 
+func TestMPTMOpenMPTWriter(t *testing.T) {
+	module, err := os.ReadFile("testdata/openmpt-sequences.mptm")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, first := range []bool{false, true} {
+		data, loader, err := format.LoadFromReader("", bytes.NewReader(module))
+		pattern, frames, pitch := index.Pattern(1), 200, period.Hertz(9000)
+		if first {
+			data, loader, err = format.LoadFromReader("mptm", bytes.NewReader(module), itFeature.Sequence{Index: 0})
+			pattern, frames, pitch = 0, 160, 8000
+		}
+
+		if err != nil || loader != it.MPTM {
+			t.Fatal("OpenMPT writer", first, err)
+		}
+
+		if !slices.Equal(data.GetOrderList(), []index.Pattern{pattern}) || data.GetInitialTempo() != 2 {
+			t.Fatal("sequence", first, data.GetOrderList(), data.GetInitialTempo())
+		}
+
+		host := seekRecorder{slot: 2}
+		player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		channels := player.(interface {
+			GetChannelPeriod(index.Channel) (period.Hertz, error)
+		})
+		output := pullOutput(8000)
+		for tick := range 5 {
+			if err := player.Tick(output); err != nil {
+				t.Fatal(first, tick, err)
+			}
+
+			if got, err := channels.GetChannelPeriod(0); err != nil || got != pitch || len(output.Stereo.Frames) != frames || fmEnergy(output.Stereo.Frames) == 0 {
+				t.Fatal("render", first, tick, got, len(output.Stereo.Frames), fmEnergy(output.Stereo.Frames), err)
+			}
+		}
+
+		var writes []float32
+		for _, processor := range host.instances {
+			writes = append(writes, processor.values...)
+		}
+
+		if first && len(writes) != 0 || !first && !slices.Equal(writes, []float32{1, 0.5, 0}) {
+			t.Error("OpenMPT parameter notes", first, writes)
+		}
+	}
+}
+
 func TestMPTMSequences(t *testing.T) {
 	base := timingIT(t, 150)
 	tail := mptBlock("mptm", mptField{"mptSeqC", mptSequences()})
