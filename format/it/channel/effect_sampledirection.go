@@ -10,13 +10,10 @@ import (
 	"github.com/gotracker/playback/player/machine"
 )
 
-type sampleDirection[TPeriod period.Period] struct {
-	param   DataEffect
-	hasNote bool
-}
+type sampleDirection[TPeriod period.Period] DataEffect
 
 func (effect sampleDirection[TPeriod]) String() string {
-	return fmt.Sprintf("S%02x", effect.param)
+	return fmt.Sprintf("S%02x", DataEffect(effect))
 }
 
 func (effect sampleDirection[TPeriod]) TraceData() string { return effect.String() }
@@ -29,7 +26,7 @@ func (effect sampleDirection[TPeriod]) Tick(ch index.Channel, player machine.Mac
 	if control, ok := player.(interface {
 		SetChannelReverse(index.Channel, bool, bool) error
 	}); ok {
-		return control.SetChannelReverse(ch, effect.param == 0x9f, effect.hasNote)
+		return control.SetChannelReverse(ch, effect == 0x9f, false)
 	}
 
 	return nil

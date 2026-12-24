@@ -141,7 +141,7 @@ func fillSinc(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Increment
 	previous := -1
 	for idx := range lanes[0] {
 		frame, phase := pos.Pos, pos.Phase()
-		if pingPong {
+		if pingPong || pos.IsReverse() {
 			read := pos
 			read.Pos, read.Frac = pos.InterpolationPosition()
 			frame, phase = read.Pos, read.Phase()
@@ -188,7 +188,7 @@ func fillCubic(lanes [][]volume.Volume, pos sampling.Pos, step sampling.Incremen
 	_, pingPong := active.(*loop.PingPong)
 	for idx := range lanes[0] {
 		frame, frac := pos.Pos, pos.Frac
-		if pingPong {
+		if pingPong || pos.IsReverse() {
 			frame, frac = pos.InterpolationPosition()
 		}
 

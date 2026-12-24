@@ -5144,6 +5144,38 @@ func TestITSampleDirection(t *testing.T) {
 	}
 }
 
+func TestITDirectionAttack(t *testing.T) {
+	play := func(instrumentOnly, glide bool) []mixing.StereoFrame {
+		rows := []sequenceCell{{inst: 1}, {command: 19, param: 0x9f}, {inst: 2, command: 19, param: 0x9f}, {}}
+		data := trackerSequence("it", rows).(*itLayout.Song[period.Linear])
+		data.InitialTempo = 1
+		for _, inst := range data.Instruments[:2] {
+			inst.SampleRate = 8000
+			inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPan.Panning]).Loop = nil
+		}
+
+		cell := &data.Patterns[0][2].(itLayout.Row[period.Linear])[0]
+		if instrumentOnly {
+			cell.What &^= itfile.ChannelDataFlagNote
+		}
+		if glide {
+			cell.What &^= itfile.ChannelDataFlagInstrument
+			cell.Instrument = 0
+			cell.What |= itfile.ChannelDataFlagVolPan
+			cell.VolPan = 0xc2
+		}
+
+		return renderSequence(t, data, 3)[2]
+	}
+
+	if !slices.Equal(play(true, false), play(false, false)) {
+		t.Error("instrument-only retrigger did not start at sample end")
+	}
+	if !slices.Equal(play(false, true), play(true, true)) {
+		t.Error("glide moved the live cursor away from zero")
+	}
+}
+
 func TestITSampleDirectionLoop(t *testing.T) {
 	const begin, end, framesPerTick, total = 2, 9, 160, 640
 	raw := []byte{9, 13, 20, 47, 84, 31, 99, 54, 16, 34, 58}

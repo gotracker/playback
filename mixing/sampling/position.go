@@ -54,6 +54,7 @@ func (p Pos) IsReverse() bool { return p.reverse }
 
 func (p *Pos) SetReverse(reverse bool) {
 	if !reverse && p.reverseLoop {
+		p.Pos += p.turnEnd - p.turnStart
 		p.SetPingPong(0, 0, false)
 	}
 
@@ -131,6 +132,10 @@ func (p Pos) pingPongCycle() (returnFrame, cycle int) {
 }
 
 func (p Pos) InterpolationPosition() (int, float32) {
+	if p.reverseLoop {
+		return p.Pos + (p.turnEnd - p.turnStart), p.Frac
+	}
+
 	if !p.wrapped {
 		return p.Pos, p.Frac
 	}

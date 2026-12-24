@@ -1473,6 +1473,58 @@ func TestSamplerLerpsBetweenSamples(t *testing.T) {
 	}
 }
 
+func TestSamplerReverseLoop(t *testing.T) {
+	raw := make([]byte, 80)
+	for frame := range raw {
+		raw[frame] = byte(1 + frame)
+	}
+
+	sample := pcm.NewSample(raw, len(raw), 1, pcm.SampleDataFormat8BitSigned)
+	active := &loop.Normal{Settings: loop.Settings{Begin: 20, End: 60}}
+	current := makePCMSampler(sample, active, nil)
+	intro := sampling.Pos{Pos: 1}
+	intro.SetReverse(true)
+	current.SetPos(intro)
+	var tail [4]volume.Volume
+	current.SetPos(current.RenderMono(tail[:], current.GetPos(), 1))
+	if !current.SampleEnded() || tail[1] == 0 || tail[2] != 0 || tail[3] != 0 {
+		t.Error("reverse intro held past frame zero", tail)
+	}
+
+	for _, mode := range []sampling.Mode{sampling.Cubic, sampling.SINC8LP, sampling.SINC8} {
+		current := makePCMSampler(sample, active, nil)
+		current.settings.Resampler = sampling.NewResampler(mode)
+		current.settings.CubicInterpolation = mode == sampling.Cubic
+		step := sampling.NewIncrement(0.5)
+		pos := sampling.Pos{Pos: 60, Frac: 0.5}
+		pos.SetReverse(true)
+		current.SetPos(pos)
+		live := current.GetPos()
+		var frames [84]volume.Volume
+		current.RenderMono(frames[:], live, 0.5)
+		for frame, actual := range frames {
+			wrapped := live
+			wrapped.SetReverse(false)
+			wrapped.Pos = live.Pos + active.Length()
+			want := current.GetSample(wrapped.WithIncrement(step)).Get(0)
+			if actual != want || current.GetSample(live.WithIncrement(step)).Get(0) != want {
+				t.Error("reverse loop interpolation", mode, frame, actual, want)
+				break
+			}
+
+			if frame == 80 {
+				forward := live
+				forward.SetReverse(false)
+				if got := current.GetSample(forward.WithIncrement(step)).Get(0); got != want {
+					t.Error("forward resume interpolation", mode, got, want)
+				}
+			}
+
+			live.Advance(step)
+		}
+	}
+}
+
 func TestSamplerReverseEnd(t *testing.T) {
 	sample := pcm.NewSample([]byte{10, 20, 42}, 3, 1, pcm.SampleDataFormat8BitSigned)
 	current := makePCMSampler(sample, nil, nil)

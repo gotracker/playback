@@ -298,7 +298,7 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) GetSample(pos sampling.Pos) v
 	mode := s.settings.Resampler.Mode()
 	if s.keyed.wrappedStart && active == s.settings.WholeLoop && pos.Pos >= 0 && pos.Pos < loop.LookaheadFrames && pos.Pos < active.Length()-loop.LookaheadFrames {
 		pos.Pos += active.Length()
-	} else if _, ok := active.(*loop.PingPong); ok && (s.settings.CubicInterpolation || mode >= sampling.SINC8LP) {
+	} else if s.settings.CubicInterpolation || mode >= sampling.SINC8LP {
 		pos.Pos, pos.Frac = pos.InterpolationPosition()
 	}
 
@@ -403,15 +403,21 @@ func (s *Sampler[TPeriod, TMixingVolume, TVolume]) activeLoop() loop.Loop {
 		return nil
 	}
 
+	active := s.settings.WholeLoop
 	if s.keyOn && s.settings.SustainLoop.Enabled() {
-		return s.settings.SustainLoop
+		active = s.settings.SustainLoop
 	}
 
-	if s.settings.WholeLoop.Enabled() {
-		return s.settings.WholeLoop
+	pos := s.unkeyed.pos
+	if normal, ok := active.(*loop.Normal); ok && pos.IsReverse() && pos.Pos < normal.Begin {
+		return nil
 	}
 
-	return nil
+	if !active.Enabled() {
+		return nil
+	}
+
+	return active
 }
 
 func (s *Sampler[TPeriod, TMixingVolume, TVolume]) getConvertedSample(pos, length int) volume.Matrix {

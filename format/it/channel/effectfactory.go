@@ -303,7 +303,7 @@ func soundControlEffect[TPeriod period.Period](data Data[TPeriod]) EffectIT {
 	case 0xC, 0xD: // Global/Local Filters
 		return filterPolicy[TPeriod](data.EffectParameter)
 	case 0xE, 0xF:
-		return sampleDirection[TPeriod]{param: data.EffectParameter, hasNote: data.HasNote() && data.Note < 120}
+		return sampleDirection[TPeriod](data.EffectParameter)
 	}
 	return UnhandledCommand[TPeriod]{Command: data.Effect, Info: data.EffectParameter}
 }

@@ -180,7 +180,7 @@ func TestPosReverseLoop(t *testing.T) {
 
 	pos.SetReverse(false)
 	pos.Advance(NewIncrement(0.5))
-	if pos.Pos != 7 || pos.Frac != 0.25 || pos.IsReverse() {
+	if pos.Pos != 12 || pos.Frac != 0.25 || pos.IsReverse() {
 		t.Fatal("forward cursor after reverse wrap", pos)
 	}
 }
