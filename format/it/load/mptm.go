@@ -49,6 +49,7 @@ func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 	}
 
 	base := position - int64(len(header))
+	version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
 	offset := -1
 	if end-base >= 0x100+7 {
 		if _, err := input.Seek(end-4, io.SeekStart); err != nil {
@@ -71,7 +72,6 @@ func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 				return nil, -1, err
 			}
 
-			version := binary.LittleEndian.Uint16(header[mptmVersionOffset:])
 			if version >= 0x888 && version < 0x88d && (string(signature[:4]) == "HSCT" || string(signature[:6]) == "228\x02TC") {
 				return nil, -1, errors.New("MPTM: unsupported legacy tuning collection")
 			}
@@ -83,6 +83,10 @@ func probeMPTTail(reader io.Reader, header []byte) (io.Reader, int, error) {
 	}
 
 	_, err = input.Seek(position, io.SeekStart)
+	if err == nil && offset < 0 && version >= 0x88d && version <= 0x891 && binary.LittleEndian.Uint16(header[mptmVersionOffset+2:]) == 0x888 {
+		return nil, -1, errors.New("MPTM: missing or incomplete serialized extension")
+	}
+
 	return input, offset, err
 }
 
@@ -91,7 +95,7 @@ func MPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 }
 
 func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
-	var header [mptmVersionOffset + 2]byte
+	var header [mptmVersionOffset + 4]byte
 	if _, err := io.ReadFull(reader, header[:]); err != nil {
 		return nil, fmt.Errorf("MPTM header: %w", err)
 	}

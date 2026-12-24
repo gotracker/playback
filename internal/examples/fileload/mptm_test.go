@@ -126,12 +126,17 @@ func TestMPTMTruncatedPayload(t *testing.T) {
 	}
 
 	tail := int(binary.LittleEndian.Uint32(module[len(module)-4:]))
-	for _, size := range []int{tail + 8, tail + 40, len(module) - 4, len(module) - 1} {
+	for _, size := range []int{tail, tail + 1, tail + 3, tail + 7, tail + 8, tail + 40, len(module) - 4, len(module) - 1} {
 		for _, hint := range []string{"", "it", "mptm"} {
 			if _, _, err := format.LoadFromReader(hint, bytes.NewReader(module[:size])); err == nil || !strings.Contains(err.Error(), "MPTM") {
 				t.Error("truncated extension", size, hint, err)
 			}
 		}
+	}
+
+	binary.LittleEndian.PutUint16(module[42:], 0x214)
+	if _, _, err := format.LoadFromReader("", bytes.NewReader(module[:tail+8])); err == nil || !strings.Contains(err.Error(), "MPTM") {
+		t.Error("orphaned MPTM signature", err)
 	}
 }
 
@@ -212,6 +217,29 @@ func TestMPTMReferencedPatterns(t *testing.T) {
 		mptField{"\x00", sequence(3)}, mptField{"\x01", sequence(1)})
 	if err := load(); err == nil {
 		t.Error("accepted absent pattern in stored sequence")
+	}
+}
+
+func TestMPTMDirectoryOrder(t *testing.T) {
+	sequence := mptBlock("mptSeq", mptField{"l", []byte{1, 0}}, mptField{"a", []byte{1, 0}})
+	directory := sequence[len(sequence)-12:]
+	first := slices.Clone(directory[:6])
+	copy(directory, directory[6:])
+	copy(directory[6:], first)
+	load := func() (song.Data, error) {
+		set := mptBlock("mptSeqC", mptField{"n", []byte{1}}, mptField{"\x00", sequence})
+		module := mptModule(mptInstrumentSong(t, 60, 8000), mptBlock("mptm", mptField{"mptSeqC", set}))
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(module))
+		return data, err
+	}
+
+	if data, err := load(); err != nil || !slices.Equal(data.GetOrderList(), []index.Pattern{1}) {
+		t.Error("out-of-order directory", err)
+	}
+
+	copy(directory[2:4], directory[8:10])
+	if _, err := load(); err == nil {
+		t.Error("accepted overlapping sequence fields")
 	}
 }
 
@@ -1349,6 +1377,12 @@ func TestMPTMDetection(t *testing.T) {
 		if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(plain)); err == nil {
 			t.Error("accepted IT without MPTM tail", version)
 		}
+	}
+
+	binary.LittleEndian.PutUint16(plain[40:], 0x888)
+	binary.LittleEndian.PutUint16(plain[42:], 0x888)
+	if data, loader, err := format.LoadFromReader("", bytes.NewReader(plain)); err != nil || loader != it.IT || data.GetInitialBPM() != 400 {
+		t.Error("ordinary legacy IT compatibility", err)
 	}
 
 	module := mptModule(plain, mptBlock("mptm", mptField{"mptSeqC", mptSequences()}))

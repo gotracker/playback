@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"sort"
 )
 
 type mptFields map[string][][]byte
@@ -83,6 +84,7 @@ func readMPTFields(data []byte, id string) (mptFields, error) {
 
 	directory := bytes.NewBuffer(data[mapStart:])
 	fields := make(mptFields, count)
+	ranges := make([]itRecord, 0, count)
 	for range count {
 		length := mptAdaptive(directory, 1)
 		if length <= 0 || length > directory.Len() {
@@ -101,11 +103,20 @@ func readMPTFields(data []byte, id string) (mptFields, error) {
 		}
 
 		fields[key] = append(fields[key], data[start:start+size])
-		payload = start + size
+		if size != 0 {
+			ranges = append(ranges, itRecord{start, start + size})
+		}
 	}
 
 	if directory.Len() != 0 {
 		return nil, fmt.Errorf("MPTM: trailing %s directory bytes", id)
+	}
+
+	sort.Slice(ranges, func(left, right int) bool { return ranges[left].start < ranges[right].start })
+	for index := 1; index < len(ranges); index++ {
+		if ranges[index].start < ranges[index-1].end {
+			return nil, fmt.Errorf("MPTM: overlapping %s items", id)
+		}
 	}
 
 	return fields, nil
