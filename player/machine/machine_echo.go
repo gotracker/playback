@@ -15,6 +15,7 @@ type echoSlot struct {
 	inputLatency, outputLatency, returnDelay int
 	latencyTarget                            *echoSlot
 	processor                                plugin.Processor
+	hosted                                   bool
 	plate                                    bool
 	depth                                    uint8
 	settings                                 filter.EchoFilterSettings
@@ -82,13 +83,15 @@ func (rack *echoSlots) setup(data any, missing func(filter.PluginID), host plugi
 			continue
 		}
 
+		hosted := handled
 		if !handled {
 			processor = plugin.NewBuiltin(info.Saved)
 			if plugin.IsMIDIIO(info.Saved) {
 				processor = plugin.OpenMIDI(host, info.Saved)
+				hosted = processor != nil
 			} else if processor == nil && host != nil {
-				if hosted := plugin.OpenVST2(host, info.Saved, &info.Slot); hosted != nil {
-					processor = hosted
+				if instance := plugin.OpenVST2(host, info.Saved, &info.Slot); instance != nil {
+					processor, hosted = instance, true
 				}
 			}
 		}
@@ -109,7 +112,7 @@ func (rack *echoSlots) setup(data any, missing func(filter.PluginID), host plugi
 			rack.slots = slots
 		}
 
-		rack.slots[slot+1] = &echoSlot{settings: params, mix: info.Slot, processor: processor}
+		rack.slots[slot+1] = &echoSlot{settings: params, mix: info.Slot, processor: processor, hosted: hosted}
 	}
 
 	return nil

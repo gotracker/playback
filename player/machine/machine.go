@@ -131,6 +131,8 @@ type machine[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	ticker ticker
 	age    int
 
+	voiceGenerationBase uint64
+
 	noteAction   func(index.Channel) (bool, error)
 	channelTick  func(index.Channel) (bool, error)
 	channelStart func(index.Channel) (bool, error)
@@ -164,6 +166,7 @@ func NewMachine(songData song.Data, us settings.UserSettings) (MachineTicker, er
 		return nil, errors.New("songData is nil")
 	}
 
+	source, original := songData, us
 	if len(us.Cards) > 0 {
 		us.Platform = us.Cards[0]
 	}
@@ -179,7 +182,7 @@ func NewMachine(songData song.Data, us settings.UserSettings) (MachineTicker, er
 		return nil, errors.New("could not identify machine type from song parameters")
 	}
 
-	return entry.create(songData, us, config, playback)
+	return entry.create(songData, us, config, playback, source, original)
 }
 
 func (m machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) GetPosition() Position {
@@ -296,6 +299,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) upda
 }
 
 func GetPeriodCalculator[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPanning Panning](m Machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) song.PeriodCalculator[TPeriod] {
+	if player, ok := m.(*seekPlayer[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]); ok {
+		return player.ms.PeriodConverter
+	}
+
 	mach, _ := m.(*machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning])
 	if mach == nil {
 		return nil

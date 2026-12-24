@@ -16,11 +16,13 @@ import (
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
+	oscillatorImpl "github.com/gotracker/playback/oscillator"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice"
 	"github.com/gotracker/playback/voice/autovibrato"
 	"github.com/gotracker/playback/voice/component"
 	"github.com/gotracker/playback/voice/fadeout"
+	"github.com/gotracker/playback/voice/oscillator"
 	"github.com/gotracker/playback/voice/types"
 	"github.com/heucuva/optional"
 )
@@ -45,6 +47,9 @@ type itVoice[TPeriod Period] struct {
 	panSwing                types.PanDelta
 	panEnabled              bool
 	random                  rand.PCG
+	initialRandom           rand.PCG
+	vibratoRandom           rand.PCG
+	vibratoFactory          func(string) (oscillator.Oscillator, error)
 	fadeOnEnvelopeEnd       bool
 
 	component.KeyModulator
@@ -110,6 +115,8 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 		random:                  *rand.NewPCG(rand.Uint64(), rand.Uint64()),
 	}
 
+	v.initialRandom = v.random
+	v.vibratoRandom = v.initialRandom
 	v.bindCallbacks()
 
 	v.amp.Setup(component.AmpModulatorSettings[itVolume.FineVolume, itVolume.Volume]{
@@ -133,7 +140,23 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 	return v
 }
 
+func (v *itVoice[TPeriod]) RestoreRandomSeed(source any) {
+	if original, ok := source.(*itVoice[TPeriod]); ok {
+		v.initialRandom, v.random = original.initialRandom, original.initialRandom
+		v.vibratoRandom = v.initialRandom
+	}
+}
+
+func (v *itVoice[TPeriod]) sampleOscillator(name string) (oscillator.Oscillator, error) {
+	if name != "autovibrato" {
+		return itOscillator.OscillatorFactory(name)
+	}
+
+	return oscillatorImpl.NewSeededImpulseOscillator(1, v.vibratoRandom.Uint64(), v.vibratoRandom.Uint64()), nil
+}
+
 func (v *itVoice[TPeriod]) bindCallbacks() {
+	v.vibratoFactory = v.sampleOscillator
 	v.fadeoutActive = v.getFadeoutEnabled
 	v.KeyModulator.Setup(component.KeyModulatorSettings{
 		Attack:          v.doAttack,
@@ -369,7 +392,7 @@ func (v *itVoice[TPeriod]) Setup(inst *instrument.Instrument[TPeriod, itVolume.F
 		AutoVibratoConfig: inst.Static.AutoVibrato,
 		Mode:              mode,
 		SampleRate:        inst.SampleRate,
-		Factory:           itOscillator.OscillatorFactory,
+		Factory:           v.vibratoFactory,
 	})
 
 	info := inst.GetVoiceFilterInfo()
@@ -530,6 +553,9 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		panSwing:                v.panSwing,
 		panEnabled:              v.panEnabled,
 		random:                  v.random,
+		initialRandom:           v.initialRandom,
+		vibratoRandom:           v.vibratoRandom,
+		vibratoFactory:          dst.vibratoFactory,
 		fadeOnEnvelopeEnd:       v.fadeOnEnvelopeEnd,
 		stopped:                 v.stopped,
 		amp:                     v.amp.Clone(),
@@ -540,7 +566,7 @@ func (v *itVoice[TPeriod]) cloneInto(dst *itVoice[TPeriod], background bool) *it
 		finalPeriod:             v.finalPeriod,
 		pitchRatio:              v.pitchRatio,
 		freq:                    v.freq.Clone(),
-		autoVibrato:             v.autoVibrato.Clone(),
+		autoVibrato:             v.autoVibrato.CloneWithFactory(dst.vibratoFactory),
 		pan:                     v.pan.Clone(),
 		pitchPan:                v.pitchPan.Clone(),
 		pitchEnv:                v.pitchEnv.Clone(nil),

@@ -44,6 +44,12 @@ func (f AutoVibratoModulator[TPeriod]) Clone() AutoVibratoModulator[TPeriod] {
 	return m
 }
 
+func (f AutoVibratoModulator[TPeriod]) CloneWithFactory(factory func(string) (oscillator.Oscillator, error)) AutoVibratoModulator[TPeriod] {
+	clone := f.Clone()
+	clone.settings.Factory = factory
+	return clone
+}
+
 func (f *AutoVibratoModulator[TPeriod]) Reset() error {
 	f.autoVibrato = nil
 	if f.unkeyed.enabled && f.settings.Mode != autovibrato.FastTracker2 && f.settings.Mode != autovibrato.ModPlug {

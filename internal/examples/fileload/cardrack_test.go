@@ -194,6 +194,50 @@ func TestRackCardPreamp(t *testing.T) {
 	}
 }
 
+func TestStatefulSeekSpeakerFM(t *testing.T) {
+	for _, cards := range [][]settings.Platform{nil, {settings.PlatformSB16}} {
+		user := settings.UserSettings{Platform: settings.PlatformSB16, Cards: cards}
+		player, err := machine.NewMachine(rhythmSong(t, 2), user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		const rate = 48000
+		out := sampler.NewSampler(rate, 4, 1, nil)
+		var block []volume.Volume
+		out.OnSpeakers = func(_ render.RowRender, samples []volume.Volume) {
+			block = slices.Clone(samples)
+		}
+
+		for range 4 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		want := block
+		if !slices.ContainsFunc(want, func(value volume.Volume) bool { return value != 0 }) {
+			t.Fatal("silent FM control", cards)
+		}
+
+		fresh, err := machine.NewMachine(rhythmSong(t, 2), user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for number, current := range []machine.MachineTicker{player, fresh} {
+			if err := current.(machine.SeekControl).SeekTo(0, 3, rate, 3); err != nil {
+				t.Fatal(err)
+			}
+
+			block = nil
+			if err := current.Tick(out); err != nil || !slices.Equal(want, block) {
+				t.Error("speaker FM state changed across seek", cards, number, err)
+			}
+		}
+	}
+}
+
 func TestSingleCardOverride(t *testing.T) {
 	calls := 0
 	user := settings.UserSettings{

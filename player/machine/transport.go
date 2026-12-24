@@ -18,6 +18,7 @@ type timeline struct {
 	position              plugin.Transport
 	bar, fraction         float64
 	patternChange, closed bool
+	seekPending           bool
 	external, residual    float64
 }
 
@@ -120,6 +121,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) publ
 	} else if position.Transition != plugin.Seek && current.Tick == 0 && (clock.patternChange || int(current.Row)%measure == 0) {
 		clock.bar += barBeats
 		clock.fraction = 0
+	}
+
+	if clock.seekPending {
+		position.Transition = plugin.Seek
+		clock.seekPending = false
 	}
 
 	clock.patternChange = false

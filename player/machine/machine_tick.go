@@ -89,7 +89,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Rend
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) renderCurrent(s *sampler.Sampler) error {
 	if s.OnSpeakers != nil && m.rack == nil {
 		m.rack = singleCardRack(m.audio, m.us.Platform, m.VoiceSlots())
-		m.opl2Rate = 0
+		for _, synth := range m.hardwareSynths {
+			if active, ok := synth.(opl2Synth); ok && active.chip == m.opl2 {
+				m.rack.cards[0].fm = active
+				break
+			}
+		}
 	}
 
 	if err := m.prepareSynths(s); err != nil {

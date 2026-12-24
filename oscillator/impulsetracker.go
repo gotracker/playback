@@ -66,6 +66,7 @@ type impulseOscillator struct {
 	panbrello  bool
 	held       int
 	random     rand.PCG
+	initial    rand.PCG
 }
 
 // NewImpulseTrackerOscillator creates a new ImpulseTracker-compatible oscillator
@@ -73,8 +74,19 @@ func NewImpulseTrackerOscillator(mul uint8) oscillator.Oscillator {
 	return newImpulseOscillator(mul)
 }
 
+func NewSeededImpulseOscillator(mul uint8, first, second uint64) oscillator.Oscillator {
+	initial := *rand.NewPCG(first, second)
+	return &impulseOscillator{Mul: mul, random: initial, initial: initial}
+}
+
 func newImpulseOscillator(mul uint8) *impulseOscillator {
-	return &impulseOscillator{Mul: mul, random: *rand.NewPCG(rand.Uint64(), rand.Uint64())}
+	return NewSeededImpulseOscillator(mul, rand.Uint64(), rand.Uint64()).(*impulseOscillator)
+}
+
+func (osc *impulseOscillator) RestoreRandomSeed(source any) {
+	if original, ok := source.(*impulseOscillator); ok {
+		osc.initial, osc.random = original.initial, original.initial
+	}
 }
 
 func NewImpulseVibrato() oscillator.Oscillator {
