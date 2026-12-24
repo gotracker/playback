@@ -3,6 +3,7 @@ package load
 import (
 	"io"
 
+	modfile "github.com/gotracker/goaudiofile/music/tracked/mod"
 	"github.com/gotracker/playback/format/common"
 	"github.com/gotracker/playback/format/s3m/channel"
 	"github.com/gotracker/playback/format/s3m/layout"
@@ -22,6 +23,27 @@ func readMOD(r io.Reader, features []feature.Feature) (song.Data, error) {
 		return nil, err
 	}
 
+	return convertMOD(source, features)
+}
+
+func Soundtracker(reader io.Reader, features []feature.Feature) (song.Data, error) {
+	source, bpm, err := modconv.ReadSoundtracker(reader)
+	if err != nil {
+		return nil, err
+	}
+
+	data, err := convertMOD(source, features)
+	if err != nil {
+		return nil, err
+	}
+
+	data.InitialBPM = bpm
+	data.Amiga = true
+	data.Instruments = data.Instruments[:15]
+	return data, nil
+}
+
+func convertMOD(source *modfile.File, features []feature.Feature) (*layout.Song, error) {
 	f, restart, options, err := modconv.Convert(source)
 	if err != nil {
 		return nil, err

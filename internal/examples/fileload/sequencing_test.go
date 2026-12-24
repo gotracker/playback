@@ -4887,6 +4887,156 @@ func loadedMODWithTuning(t *testing.T, channels int, events []modfile.Channel, a
 	return data.(*s3mLayout.Song)
 }
 
+func TestSoundtrackerPlayback(t *testing.T) {
+	const (
+		headerSize  = 600
+		rowSize     = 16
+		patternSize = 64 * rowSize
+		speed       = 6
+		secondOrder = 64 * speed
+	)
+
+	raw := make([]byte, headerSize+2*patternSize)
+	raw[43], raw[45], raw[47], raw[49] = 6, 64, 2, 5
+	raw[73], raw[75], raw[79] = 5, 64, 5
+	raw[470], raw[471], raw[473] = 2, 100, 1
+	copy(raw[headerSize+rowSize:], []byte{1, 0xac, 0x11, 0x37})
+	copy(raw[headerSize+2*rowSize:], []byte{0, 0, 2, 0x02})
+	copy(raw[headerSize+3*rowSize:], []byte{0, 0, 2, 0x30})
+	copy(raw[headerSize+patternSize:], []byte{1, 0x53, 0x20, 0})
+	raw = append(raw, 0, 0)
+	raw = append(raw, bytes.Repeat([]byte{0x40}, 10)...)
+	raw = append(raw, bytes.Repeat([]byte{0xc0}, 10)...)
+
+	loaded, _, err := format.LoadFromReader("stk", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := loaded.(*s3mLayout.Song)
+	if data.InitialBPM != 104 || data.InitialTempo != speed || data.RestartOrder != 0 || data.NumInstruments() != 15 {
+		t.Fatalf("unexpected Soundtracker timing or instrument count: %d/%d, restart %d, samples %d",
+			data.InitialBPM,
+			data.InitialTempo,
+			data.RestartOrder,
+			data.NumInstruments())
+	}
+
+	for idx, effect := range []uint16{0x037, 0x102, 0x203} {
+		if got := data.Patterns[0][idx+1].(s3mLayout.Row)[0].MODEffect; got != effect {
+			t.Fatalf("row %d: effect %03X, want %03X",
+				idx+1,
+				got,
+				effect)
+		}
+	}
+
+	var user settings.UserSettings
+	user.Reset()
+	player, err := machine.NewMachine(data, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(10400)
+	for tick := range secondOrder + 2 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		frames := out.Stereo.Frames
+		if len(frames) != 250 || (fmEnergy(frames) > 0) != (tick >= speed) {
+			t.Fatalf("tick %d: %d frames, energy %g",
+				tick,
+				len(frames),
+				fmEnergy(frames))
+		}
+	}
+
+	pos := player.(interface{ GetPosition() machine.Position }).GetPosition()
+	if pos.Order != 1 || pos.Row != 0 || out.Stereo.Frames[100][0] >= 0 {
+		t.Fatalf("expected second sample in final order, got %+v", pos)
+	}
+}
+
+func TestSoundtrackerLaterEffects(t *testing.T) {
+	const (
+		headerSize  = 600
+		patternSize = 1024
+		rowSize     = 16
+	)
+
+	raw := make([]byte, headerSize+2*patternSize)
+	raw[43], raw[45], raw[49] = 5, 16, 5
+	raw[470], raw[471], raw[473] = 2, 120, 1
+	copy(raw[headerSize:], []byte{1, 0xac, 0x10, 0x37, 0, 0, 0x0f, 0x32})
+	copy(raw[headerSize+rowSize:], []byte{0, 0, 0x0c, 0xc1, 0, 0, 0x0e, 0x61, 0, 0, 0x0d, 0x10})
+	copy(raw[headerSize+patternSize:], []byte{0, 0, 1, 0x37, 0, 0, 2, 0x30, 0, 0, 0x0e, 0x10})
+	for step := range 8 {
+		copy(raw[headerSize+patternSize+(step+1)*rowSize:], []byte{0, 0, 0x0e, byte((step + 1) % 2)})
+	}
+
+	raw = append(raw, bytes.Repeat([]byte{0x40}, 10)...)
+	loaded, _, err := format.LoadFromReader("m15", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := loaded.(*s3mLayout.Song)
+	if !data.Amiga {
+		t.Error("Soundtracker filter changes disabled Amiga playback")
+	}
+
+	quiet := slices.Clone(raw)
+	quiet[45], quiet[headerSize+2], quiet[headerSize+3] = 0, 0x1c, 0x40
+	withVolume, _, err := format.LoadFromReader("", bytes.NewReader(quiet))
+	if err != nil || fmEnergy(renderSequence(t, withVolume, 1)[0]) == 0 {
+		t.Errorf("C40 should make a zero-volume instrument audible: %v", err)
+	}
+
+	for _, test := range []struct {
+		pattern, row int
+		want         []uint16
+	}{
+		{0, 0, []uint16{0x037, 0xf02}},
+		{0, 1, []uint16{0xc40, 0xe01, 0xd00}},
+		{1, 0, []uint16{0x137, 0x230, 0xe00}},
+	} {
+		row := data.Patterns[test.pattern][test.row].(s3mLayout.Row)
+		for ch, want := range test.want {
+			if got := row[ch].MODEffect; got != want {
+				t.Errorf("pattern %d row %d channel %d: effect %03X, want %03X",
+					test.pattern,
+					test.row,
+					ch,
+					got,
+					want)
+			}
+		}
+	}
+
+	var user settings.UserSettings
+	user.Reset()
+	player, err := machine.NewMachine(data, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(8000)
+	for tick := range 5 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		pos := player.(interface{ GetPosition() machine.Position }).GetPosition()
+		if int(pos.Order) != tick/4 || int(pos.Row) != tick/2%2 || pos.Tick != tick%2 {
+			t.Fatalf("tick %d: unexpected speed or break destination: %+v",
+				tick,
+				pos)
+		}
+	}
+}
+
 func TestMODChannelSignatures(t *testing.T) {
 	load := func(sig string, channels int, paired bool) *s3mLayout.Song {
 		t.Helper()

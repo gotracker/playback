@@ -174,6 +174,91 @@ func TestFormatProbeMOD(t *testing.T) {
 	}
 }
 
+func TestSoundtrackerProbe(t *testing.T) {
+	const (
+		headerSize  = 600
+		patternSize = 1024
+		songLength  = 470
+		orders      = 472
+	)
+
+	raw := make([]byte, headerSize+2*patternSize)
+	copy(raw, "Early song")
+	copy(raw[20:], "ST-01:lead")
+	raw[43], raw[45], raw[47], raw[49] = 4, 64, 2, 3
+	raw[songLength], raw[songLength+1], raw[orders+1] = 2, 120, 1
+	copy(raw[headerSize:], []byte{1, 0xac, 0x11, 0x37})
+	copy(raw[headerSize+patternSize:], []byte{1, 0x53, 0x12, 0x02})
+	raw = append(raw, 0, 0, 32, 64, 96, 32, 64, 96)
+
+	for _, hint := range []string{"", "m15", ".STK"} {
+		data, _, err := LoadFromReader(hint, bytes.NewReader(raw))
+		if err != nil {
+			t.Errorf("hint %q: %v",
+				hint,
+				err)
+			continue
+		}
+
+		if data.GetNumChannels() != 4 || len(data.GetOrderList()) != 2 || data.GetOrderList()[1] != 1 {
+			t.Fatalf("hint %q: incorrect channels or orders", hint)
+		}
+
+		inst, _ := data.GetInstrument(1, 48)
+		if inst == nil {
+			t.Fatal("missing first instrument")
+		}
+
+		decoded := inst.GetData().(*instrument.PCM[volume.FineVolume, volume.Volume, panning.Panning])
+		first, err := decoded.Sample.Read()
+		if err != nil || decoded.Sample.Length() != 6 || first.Get(0) != 0.25 {
+			t.Fatalf("hint %q: wrong loop start or sample length", hint)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "renamed.bin")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := Load(path); err != nil {
+		t.Errorf("content probe: %v", err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		offset int
+		value  byte
+	}{
+		{"volume", 45, 65}, {"loop", 47, 4}, {"orders", songLength, 129},
+		{"empty", songLength, 0}, {"missingPattern", orders + 1, 2},
+		{"invalidCell", headerSize, 0x10}, {"invalidPeriod", headerSize, 0x0e},
+	} {
+		damaged := slices.Clone(raw)
+		damaged[test.offset] = test.value
+		if _, _, err := LoadFromReader("", bytes.NewReader(damaged)); err == nil {
+			t.Errorf("recognized invalid %s", test.name)
+		}
+	}
+
+	for _, damaged := range [][]byte{make([]byte, len(raw)), raw[:len(raw)-1], append(slices.Clone(raw), 0)} {
+		if _, _, err := LoadFromReader("m15", bytes.NewReader(damaged)); err == nil {
+			t.Error("accepted invalid Soundtracker input")
+		}
+	}
+
+	signed := make([]byte, 1084+patternSize)
+	signed[950] = 1
+	copy(signed[1080:], "M.K.")
+	if _, loader, err := LoadFromReader("", bytes.NewReader(signed)); err != nil || loader != mod.MOD {
+		t.Fatalf("signed MOD control: %v", err)
+	}
+
+	if _, _, err := LoadFromReader("stk", bytes.NewReader(signed)); err == nil {
+		t.Error("accepted signed MOD as an unsigned song")
+	}
+}
+
 func TestMODUnusedOrders(t *testing.T) {
 	const (
 		sampleWords  = 42

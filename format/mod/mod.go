@@ -12,11 +12,13 @@ import (
 
 type format struct {
 	common.Format
+	soundtracker bool
 }
 
 var (
 	// MOD is the exported interface to the MOD file loader
 	MOD = format{}
+	STK = format{soundtracker: true}
 )
 
 // Load loads an MOD file into a playback system
@@ -30,7 +32,11 @@ func (f format) Load(filename string, features []feature.Feature) (song.Data, er
 }
 
 // LoadFromReader loads a MOD file on a reader into a playback system
-func (format) LoadFromReader(r io.Reader, features []feature.Feature) (song.Data, error) {
+func (f format) LoadFromReader(r io.Reader, features []feature.Feature) (song.Data, error) {
+	if f.soundtracker {
+		return load.Soundtracker(r, features)
+	}
+
 	// we really just load the mod into an S3M layout, since S3M is essentially a superset
 	return load.MOD(r, features)
 }
