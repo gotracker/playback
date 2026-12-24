@@ -287,6 +287,12 @@ MOD stores no independent pattern count or sample offset, so a full pattern's wo
 
 S3M and XM support `Yxy` panbrello. S3M also supports `Pxy` slides, `S5x` waveform selection and internal MIDI filter macros (`SFx`, `Zxx` and command 28). XM restricts extended `X` commands by default outside ModPlug/OpenMPT files. `X1x` and `X2x` remain available in either mode.
 
+For Scream Tracker 3 files written before 3.20, the loader recognizes PixPlay
+panning when all `Zxx` values are in `00..0F`, both sides of `08` occur and
+the off-center count reaches the channel count. Right events must outnumber
+left events by less than the channel count. Qualifying commands become `S8x`,
+including center `Z08`. Command 28 always retains its macro meaning.
+
 Modern linear-slide IT files load as `layout.Song[period.Hertz]` with integer `C5Speed` frequencies and multiplicative slides. Legacy writers that used inverse periods retain `period.Amiga`, now backed by `uint32` so descending IT linear slides can exceed 65535. Other converters retain their format limits. Programmatically constructed `period.Linear` songs remain supported. The IT loader selects historical ModPlug pattern vibrato, sample auto-vibrato and ping-pong loop turns by writer version.
 
 IT panning uses `uint16`: `XFF` sets 255, while volume-column pan 64 sets 256. Explicit pan takes precedence over the new instrument's default. Pan envelopes round to the tracker's 64-step scale before modulation. Older writers apply pitch-pan separation after the pan envelope and use the destination key during a glide. Legacy volume swing uses the pre-column note volume to calculate the offset, then applies it to the playing volume. Random volume and pan variation can make independent plays of the same file differ.

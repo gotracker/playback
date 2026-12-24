@@ -355,6 +355,49 @@ func s3mPreamps(head *s3mfile.ModuleHeader, schism int, stereo, gus bool) (s3mVo
 	return s3mVolume.FineVolume(pcm), s3mVolume.FineVolume(fm)
 }
 
+func convertPixPlayPanning(data *layout.Song) {
+	const (
+		macro   = 'Z' - '@'
+		special = 'S' - '@'
+		center  = 8
+	)
+
+	left, right := 0, 0
+	for _, pattern := range data.Patterns {
+		for _, row := range pattern {
+			for _, cell := range row.(layout.Row) {
+				if cell.Command != macro {
+					continue
+				}
+
+				switch {
+				case cell.Info > 0x0f:
+					return
+				case cell.Info < center:
+					left++
+				case cell.Info > center:
+					right++
+				}
+			}
+		}
+	}
+
+	if left == 0 || right == 0 || left+right < data.NumChannels || right-left >= data.NumChannels {
+		return
+	}
+
+	for _, pattern := range data.Patterns {
+		for _, row := range pattern {
+			cells := row.(layout.Row)
+			for number := range cells {
+				if cell := &cells[number]; cell.Command == macro {
+					cell.Command, cell.Info = special, 0x80|cell.Info
+				}
+			}
+		}
+	}
+}
+
 func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8, features []feature.Feature, wasModFile bool) (*layout.Song, error) {
 	h, err := moduleHeaderToHeader(&f.Head)
 	if err != nil {
@@ -541,6 +584,10 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 
 	s.NumChannels = max(lastEnabledChannel, maxPatternChannel) + 1
 	s.ChannelSettings = channels[:s.NumChannels]
+	if writer := f.Head.TrackerVersion; !wasModFile && writer >= 0x1300 && writer < 0x1320 {
+		convertPixPlayPanning(&s)
+	}
+
 	if wasModFile {
 		s.SampleMix = &song.SampleMix{PreAmp: 0.5}
 	} else if !s.IsOPL2Enabled() {
