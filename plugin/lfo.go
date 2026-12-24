@@ -14,10 +14,13 @@ type lfo struct {
 	output            uint32
 	cc                bool
 	last              byte
+	initial, random   rand.PCG
 }
 
 func newLFO(data []byte) *lfo {
 	control := &lfo{parameters: parameters{values: []float32{0.5, 0.5, 0.290241, 0, 0, 0, 0, 0, 0}}, last: 255}
+	control.initial = *rand.NewPCG(rand.Uint64(), rand.Uint64())
+	control.random = control.initial
 	control.randomize()
 	var state [33]byte
 	copy(state[:], data)
@@ -44,8 +47,16 @@ func newLFO(data []byte) *lfo {
 	return control
 }
 
+func (control *lfo) RestoreRandomSeed(source any) {
+	if original, ok := source.(*lfo); ok {
+		control.initial, control.random = original.initial, original.initial
+		control.next = 0
+		control.randomize()
+	}
+}
+
 func (control *lfo) randomize() {
-	control.held, control.next = control.next, float64(int32(rand.Uint32()))/(-1<<31)
+	control.held, control.next = control.next, float64(int32(control.random.Uint64()>>32))/(-1<<31)
 }
 
 func (control *lfo) SetParameter(index int, value float32) bool {

@@ -79,9 +79,32 @@ func (player *seekPlayer[Pitch, Global, Mix, Level, Pan]) preroll(order index.Or
 	}
 
 	next := isolated.(*seekPlayer[Pitch, Global, Mix, Level, Pan]).machine
+	restore := func(target, original any) {
+		if generator, ok := target.(interface{ RestoreRandomSeed(any) }); ok {
+			generator.RestoreRandomSeed(original)
+		}
+	}
+
 	for number := range next.channels {
-		if swing, ok := next.channels[number].cv.(interface{ RestoreSwingSeed(any) }); ok {
-			swing.RestoreSwingSeed(player.channels[number].cv)
+		channel, original := &next.channels[number], &player.channels[number]
+		restore(channel.cv, original.cv)
+		for effect, oscillator := range channel.osc {
+			restore(oscillator, original.osc[effect])
+		}
+	}
+
+	restoreEffects := func(target, source *echoSlots) {
+		for number, slot := range target.slots {
+			if slot != nil && !slot.hosted && number < len(source.slots) && source.slots[number] != nil {
+				restore(slot.processor, source.slots[number].processor)
+			}
+		}
+	}
+
+	restoreEffects(&next.echoes, &player.echoes)
+	if next.rack != nil {
+		for number := 1; number < len(next.rack.cards); number++ {
+			restoreEffects(&next.rack.cards[number].effects, &player.rack.cards[number].effects)
 		}
 	}
 

@@ -135,7 +135,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, itVolume.FineVolume, 
 	return v
 }
 
-func (v *itVoice[TPeriod]) RestoreSwingSeed(source any) {
+func (v *itVoice[TPeriod]) RestoreRandomSeed(source any) {
 	if original, ok := source.(*itVoice[TPeriod]); ok {
 		v.initialRandom, v.random = original.initialRandom, original.initialRandom
 	}

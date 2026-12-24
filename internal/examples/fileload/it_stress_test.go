@@ -1788,6 +1788,7 @@ func (host *hostedInstrument) Process(inputs, outputs [][]float32, frames, rate 
 }
 
 type seekRecorder struct {
+	slot      uint32
 	instances []*seekRecorder
 	values    []float32
 	messages  [][3]byte
@@ -1800,7 +1801,7 @@ func (host *seekRecorder) SetTransport(position plugin.Transport) {
 }
 
 func (host *seekRecorder) OpenSlot(number uint32, _ *filter.SavedPlugin, _ *filter.SlotMix) (plugin.Processor, bool, error) {
-	if number != 1 {
+	if number != max(1, host.slot) {
 		return nil, false, nil
 	}
 
@@ -1827,6 +1828,90 @@ func (host *seekRecorder) SetParameter(parameter int, value float32) bool {
 
 	host.values = append(host.values, value)
 	return true
+}
+
+func TestStatefulSeekRandomVibrato(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{{inst: 1, command: 19, param: 0x33}, {command: 8, param: 0x4f}, {command: 8, param: 0x4f}})
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(8000)
+	var want [][]mixing.StereoFrame
+	for tick := range 18 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		if tick >= 12 {
+			want = append(want, slices.Clone(out.Stereo.Frames))
+		}
+	}
+
+	if err := player.(machine.SeekControl).SeekTo(0, 2, 8000, 12); err != nil {
+		t.Fatal(err)
+	}
+
+	for number, expected := range want {
+		if err := player.Tick(out); err != nil || !slices.Equal(out.Stereo.Frames, expected) {
+			t.Fatal("random vibrato changed", number, err)
+		}
+	}
+}
+
+func TestStatefulSeekRandomLFO(t *testing.T) {
+	for _, wave := range []byte{4, 5} {
+		data := trackerSequence("it", []sequenceCell{{inst: 1}, {}, {}}).(*layout.Song[period.Linear])
+		saved := &filter.SavedPlugin{Data: make([]byte, 33)}
+		copy(saved.Type[:], "OMPT")
+		copy(saved.Unique[:], "LFO ")
+		copy(saved.Data, "LFO ")
+		for index, value := range []float32{0.5, 0.5, 1} {
+			binary.LittleEndian.PutUint32(saved.Data[8+4*index:], math.Float32bits(value))
+		}
+
+		saved.Data[20], saved.Data[24] = wave, 2
+		data.FilterPlugins = map[int]filter.Info{0: {Saved: saved, Slot: filter.SlotMix{Output: 0x81}}, 1: {Saved: &filter.SavedPlugin{}}}
+		data.ChannelPlugins = []uint32{1}
+		host := seekRecorder{slot: 2}
+		player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := pullOutput(8000)
+		seek := player.(machine.SeekControl)
+		for tick := range 18 {
+			if tick == 12 {
+				if _, err := seek.FramesTo(0, 2, 8000, 12); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := seek.SeekTo(0, 2, 8000, 12); err != nil {
+			t.Fatal(err)
+		}
+
+		for range 6 {
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		want, got := host.instances[0].values, host.instances[1].values
+		if len(want) != 18 || !slices.Equal(got, want[11:]) {
+			t.Errorf("LFO wave %d: live %v, seek %v",
+				wave,
+				want,
+				got)
+		}
+	}
 }
 
 func TestStatefulSeekVoices(t *testing.T) {
