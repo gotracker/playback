@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"fmt"
+	"math"
 	"slices"
 
 	"github.com/gotracker/playback/filter"
@@ -35,6 +37,7 @@ type Song[TPeriod period.Period] struct {
 
 	InstrumentNoteMap map[uint8]SemitoneSamples
 	TunedPeriods      map[uint8]*[120]TPeriod
+	TuningRatios      map[uint8]*[120]float64
 	ChannelSettings   []ChannelSetting
 	SampleMix         *song.SampleMix
 	FilterPlugins     map[int]filter.Info
@@ -177,6 +180,27 @@ func (s *Song[TPeriod]) TunedPeriod(instrument int, key note.Semitone) (TPeriod,
 
 	var empty TPeriod
 	return empty, false
+}
+
+func (s *Song[TPeriod]) TunedArpeggio(instrument int, key note.Semitone, delta int8, base TPeriod) (TPeriod, bool, error) {
+	ratios := s.TuningRatios[uint8(instrument)]
+	if ratios == nil || s.IsUnmappedKey(instrument, key) {
+		return base, false, nil
+	}
+
+	_, mapped := s.InstrumentNoteMap[uint8(instrument)][key].Split()
+	shifted := int(mapped) + int(delta)
+	hz, ok := any(base).(period.Hertz)
+	if !ok || shifted < 0 || shifted >= len(ratios) {
+		return base, false, fmt.Errorf("MPTM: unsupported arpeggio key %d", shifted)
+	}
+
+	pitch := math.Round(float64(hz) * ratios[shifted] / ratios[mapped])
+	if !(pitch >= 1 && pitch <= math.MaxInt32) {
+		return base, false, fmt.Errorf("MPTM: unsupported arpeggio frequency for key %d", shifted)
+	}
+
+	return any(period.Hertz(pitch)).(TPeriod), true, nil
 }
 
 func (s Song[TPeriod]) GetInstrument(instID int, st note.Semitone) (instrument.InstrumentIntf, note.Semitone) {

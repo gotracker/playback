@@ -858,6 +858,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 				})
 				switch {
 				case m.ticker.mode == LoopIT && c.target.Inst != nil:
+					if source, ok := m.instrumentSource(c.card).(interface {
+						TunedArpeggio(int, note.Semitone, int8, TPeriod) (TPeriod, bool, error)
+					}); ok {
+						pitch, found, err := source.TunedArpeggio(c.prev.InstrumentNumber, c.prev.Semitone, delta, tp)
+						if err != nil {
+							return err
+						}
+
+						if found {
+							tp = pitch
+							break
+						}
+					}
+
 					tp, ratio = m.arpeggios.it(m.ms.PeriodConverter, tp, delta, c.cv.GetSampleRate())
 				case nativeXM && xm && c.target.Inst != nil:
 					if ft2.FT2Arpeggio() {

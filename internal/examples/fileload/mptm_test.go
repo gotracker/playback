@@ -13,8 +13,10 @@ import (
 	"github.com/gotracker/playback/format"
 	"github.com/gotracker/playback/format/it"
 	itFeature "github.com/gotracker/playback/format/it/feature"
+	"github.com/gotracker/playback/format/it/layout"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/song"
@@ -98,7 +100,7 @@ func TestMPTMSequences(t *testing.T) {
 	}
 }
 
-func mptInstrumentSong(t *testing.T, secondNote byte, rate uint32) []byte {
+func mptInstrumentSong(t *testing.T, secondNote byte, rate uint32, command ...byte) []byte {
 	t.Helper()
 	var module bytes.Buffer
 	write := func(parts ...any) {
@@ -138,7 +140,13 @@ func mptInstrumentSong(t *testing.T, secondNote byte, rate uint32) []byte {
 	write(sample)
 	for pattern, key := range []byte{60, secondNote} {
 		binary.LittleEndian.PutUint32(module.Bytes()[pointers+8+4*pattern:], uint32(module.Len()))
-		write(uint16(8), uint16(4), uint32(0), []byte{0x81, 3, key, 1, 0, 0, 0, 0})
+		row := []byte{0x81, 3, key, 1}
+		if pattern == 1 && len(command) != 0 {
+			row[1] |= 8
+			row = append(row, command...)
+		}
+
+		write(uint16(len(row)+4), uint16(4), uint32(0), row, [4]byte{})
 	}
 
 	binary.LittleEndian.PutUint32(module.Bytes()[sampleOffset+72:], uint32(module.Len()))
@@ -165,6 +173,7 @@ func mptOverlay(events []byte) mptField {
 
 func TestMPTMPattern(t *testing.T) {
 	base := mptInstrumentSong(t, 61, 8000)
+	host := seekRecorder{slot: 2}
 	load := func(fields ...mptField) machine.MachineTicker {
 		t.Helper()
 		module := mptModule(base, mptBlock("mptm", fields...))
@@ -173,7 +182,7 @@ func TestMPTMPattern(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		player, err := machine.NewMachine(data, settings.UserSettings{})
+		player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,8 +191,12 @@ func TestMPTMPattern(t *testing.T) {
 	}
 
 	control := load(mptSongFields()...)
-	events := []byte{0x82, 3, 0xfc, 1, 0, 0x82, 0x31, 0xfb, 3, 0xe7, 0, 2, 0, 0}
+	events := []byte{0x82, 3, 0xfc, 1, 0, 0x81, 11, 0xfb, 2, 2, 0x82, 0x31, 0xfb, 3, 0xe7, 0, 2, 0, 0}
 	player := load(append(mptSongFields(), mptOverlay(events))...)
+	if !player.(machine.PluginControl).SetPluginParameter(2, 2, 1) {
+		t.Fatal("missing second slot")
+	}
+
 	got, want := pullOutput(8000), pullOutput(8000)
 	for tick, level := range []float32{0, 0, 0.5, 1, 1, 1, 1, 1} {
 		if !control.(machine.PluginControl).SetPluginParameter(1, 0, level) {
@@ -200,6 +213,51 @@ func TestMPTMPattern(t *testing.T) {
 
 		if !slices.Equal(got.Stereo.Frames, want.Stereo.Frames) || (fmEnergy(got.Stereo.Frames) > 0) != (tick < 3) {
 			t.Fatal("overlay PCM", tick, level, fmEnergy(got.Stereo.Frames), fmEnergy(want.Stereo.Frames))
+		}
+	}
+
+	if values := host.instances[1].values; !slices.Equal(values, []float32{1, 0.5, 0}) {
+		t.Error("simultaneous hosted slide", values)
+	}
+}
+
+func TestMPTMControlTiming(t *testing.T) {
+	for _, test := range []struct {
+		speed, delay, control byte
+		ticks                 int
+		want                  []float32
+	}{
+		{1, 0, 0xfb, 1, []float32{0}},
+		{2, 0x62, 0xfb, 4, []float32{0.75, 0.5, 0.25, 0}},
+		{2, 0xe1, 0xfb, 4, []float32{0.75, 0.5, 0.25, 0}},
+		{2, 0xe1, 0xfc, 4, []float32{0}},
+	} {
+		base := mptInstrumentSong(t, 60, 8000, 'S'-'@', test.delay)
+		base[50] = test.speed
+		fields := append(mptSongFields(), mptOverlay([]byte{0x82, 11, test.control, 2, 2, 0, 0, 0, 0}))
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		host := seekRecorder{slot: 2}
+		player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !player.(machine.PluginControl).SetPluginParameter(2, 2, 1) {
+			t.Fatal("missing second slot")
+		}
+
+		for range test.ticks + 1 {
+			if err := player.Tick(pullOutput(8000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if values := host.instances[0].values[1:]; !slices.Equal(values, test.want) {
+			t.Error(test, values)
 		}
 	}
 }
@@ -249,6 +307,114 @@ func TestMPTMTuning(t *testing.T) {
 	missing := append(fields, mptTuningFields()[1])
 	if _, _, err := format.LoadFromReader("", bytes.NewReader(mptModule(base, mptBlock("mptm", missing...)))); err == nil {
 		t.Fatal("accepted unresolved tuning reference")
+	}
+}
+
+func TestMPTMUnusedTuning(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	fields := append(mptSongFields(), mptTuningFields()[0])
+	for _, legacy := range []bool{false, true} {
+		if legacy {
+			base = append(base, "STPMVWSL\x04\x00\x00\x00\x20\x01"...)
+		}
+
+		module := mptModule(base, mptBlock("mptm", fields...))
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(module))
+		if err != nil {
+			t.Fatal(legacy, err)
+		}
+
+		_, amiga := data.(*layout.Song[period.Amiga])
+		if legacy != amiga {
+			t.Error("unexpected pitch mode", legacy, amiga)
+		}
+	}
+
+	fields[1].data = []byte("invalid")
+	if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...)))); err == nil {
+		t.Error("accepted malformed unused collection")
+	}
+}
+
+func TestMPTMBaseOrders(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	base[192] = 1
+	module := mptModule(base, mptBlock("mptm"))
+	if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil {
+		t.Error("accepted missing modern sequence")
+	}
+
+	binary.LittleEndian.PutUint16(module[40:], 0x88e)
+	data, _, err := format.LoadFromReader("", bytes.NewReader(module), itFeature.Sequence{Index: 0})
+	if err != nil || !slices.Equal(data.GetOrderList(), []index.Pattern{1}) {
+		t.Fatal("base orders", err)
+	}
+
+	if _, _, err := format.LoadFromReader("", bytes.NewReader(module), itFeature.Sequence{Index: 1}); err == nil {
+		t.Error("accepted second legacy sequence")
+	}
+
+	module[192] = 2
+	if _, _, err := format.LoadFromReader("", bytes.NewReader(module)); err == nil {
+		t.Error("accepted missing pattern")
+	}
+}
+
+func TestMPTMArpeggio(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000, 'J'-'@', 0x10)
+	base[50] = 3
+	fields := append(mptSongFields(), mptTuningFields()...)
+	data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	player, err := machine.NewMachine(data, settings.UserSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	channels := player.(interface {
+		GetChannelPeriod(index.Channel) (period.Hertz, error)
+	})
+	for tick, want := range []period.Hertz{8000, 9000, 8000} {
+		if err := player.Tick(pullOutput(8000)); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := channels.GetChannelPeriod(0); err != nil || got != want {
+			t.Error("J10", tick, got, want, err)
+		}
+	}
+}
+
+func TestMPTMParameterWrite(t *testing.T) {
+	for _, slot := range []byte{1, 2} {
+		base := mptInstrumentSong(t, 60, 8000)
+		fields := append(mptSongFields(), mptOverlay([]byte{0x81, 11, 0xfc, slot, 5, 0, 0, 0, 0}))
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		player, err := machine.NewMachine(data, settings.UserSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		output := pullOutput(8000)
+		if !player.(machine.PluginControl).SetPluginParameter(1, 0, 0) {
+			t.Fatal("missing Echo processor")
+		}
+
+		err = player.Tick(output)
+		if slot == 1 {
+			if err == nil || !strings.Contains(err.Error(), "slot 1 parameter 5") {
+				t.Error("rejected Echo parameter", err)
+			}
+		} else if err != nil || fmEnergy(output.Stereo.Frames) != 0 {
+			t.Error("missing slot did not consume note", err)
+		}
 	}
 }
 
@@ -354,8 +520,8 @@ func TestMPTMInvalidPattern(t *testing.T) {
 
 func TestMPTMDetection(t *testing.T) {
 	plain := append(timingIT(t, 150), "STPM..TD\x02\x00\x90\x01"...)
-	if _, _, err := format.LoadFromReader("", bytes.NewReader(plain)); err != nil {
-		t.Fatal(err)
+	if data, loader, err := format.LoadFromReader("", bytes.NewReader(plain)); err != nil || loader != it.IT || data.GetInitialBPM() != 400 {
+		t.Fatal("ordinary IT with tempo extension", err)
 	}
 
 	if _, _, err := format.LoadFromReader("mptm", bytes.NewReader(plain)); err == nil {

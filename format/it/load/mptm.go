@@ -109,21 +109,16 @@ func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	if fields.value("0") != nil || fields.value("1") != nil {
-		base, ok := data.(*layout.Song[period.Hertz])
-		if !ok {
-			return nil, errors.New("MPTM: tunings require frequency-based playback")
-		}
-
-		if err := readMPTTunings(base, fields); err != nil {
+		if err := readMPTTunings(data, fields); err != nil {
 			return nil, err
 		}
 	}
 
 	switch base := data.(type) {
 	case *layout.Song[period.Hertz]:
-		err = applyMPTM(base, fields, features)
+		err = applyMPTM(base, version, fields, features)
 	case *layout.Song[period.Amiga]:
-		err = applyMPTM(base, fields, features)
+		err = applyMPTM(base, version, fields, features)
 	default:
 		return nil, fmt.Errorf("MPTM: unsupported IT song %T", data)
 	}
@@ -215,7 +210,7 @@ func normalizeMPTOrders(base []byte, fields mptFields) error {
 	return nil
 }
 
-func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], fields mptFields, features []feature.Feature) error {
+func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16, fields mptFields, features []feature.Feature) error {
 	if patterns := fields.value("mptPc"); patterns != nil {
 		if err := readMPTPatterns(data, patterns); err != nil {
 			return err
@@ -251,6 +246,10 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], fields mptFiel
 
 	if set == nil {
 		orders := fields.value("2")
+		if orders == nil && version == 0x88e {
+			return validateMPTOrders(data)
+		}
+
 		if len(orders) < 2 {
 			return errors.New("MPTM: missing sequence data")
 		}
@@ -313,11 +312,29 @@ func setMPTOrders[TPeriod period.Period](data *layout.Song[TPeriod], count int, 
 		case 0xffff:
 			data.OrderList[order] = index.InvalidPattern
 		default:
-			if int(pattern) >= len(data.Patterns) || pattern >= uint16(index.NextPattern) || len(data.Patterns[pattern]) > 256 {
+			if pattern >= uint16(index.NextPattern) {
 				return fmt.Errorf("MPTM: unsupported pattern %d at order %d", pattern, order)
 			}
 
 			data.OrderList[order] = index.Pattern(pattern)
+		}
+	}
+
+	return validateMPTOrders(data)
+}
+
+func validateMPTOrders[TPeriod period.Period](data *layout.Song[TPeriod]) error {
+	if len(data.OrderList) == 0 || len(data.OrderList) > 256 {
+		return fmt.Errorf("MPTM: unsupported order count %d", len(data.OrderList))
+	}
+
+	for order, pattern := range data.OrderList {
+		if pattern == index.NextPattern || pattern == index.InvalidPattern {
+			continue
+		}
+
+		if int(pattern) >= len(data.Patterns) || len(data.Patterns[pattern]) > 256 {
+			return fmt.Errorf("MPTM: unsupported pattern %d at order %d", pattern, order)
 		}
 	}
 

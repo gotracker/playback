@@ -293,7 +293,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Appl
 		}
 	}
 
-	m.SetPluginParameter(slot, parameter, target)
+	if !m.SetPluginParameter(slot, parameter, target) {
+		return fmt.Errorf("MPTM: cannot write slot %d parameter %d", slot, parameter)
+	}
+
 	return nil
 }
 

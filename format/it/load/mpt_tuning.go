@@ -9,11 +9,12 @@ import (
 
 	"github.com/gotracker/playback/format/it/layout"
 	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/song"
 )
 
 const mptMiddleC = 60
 
-func readMPTTunings(data *layout.Song[period.Hertz], fields mptFields) error {
+func readMPTTunings(source song.Data, fields mptFields) error {
 	collection := make(map[string]*[120]float64)
 	if raw := fields.value("0"); raw != nil {
 		tunings, err := readMPTFields(raw, "TC")
@@ -44,7 +45,17 @@ func readMPTTunings(data *layout.Song[period.Hertz], fields mptFields) error {
 		}
 	}
 
-	input := bytes.NewBuffer(fields.value("1"))
+	assignments := fields.value("1")
+	if assignments == nil {
+		return nil
+	}
+
+	data, ok := source.(*layout.Song[period.Hertz])
+	if !ok {
+		return errors.New("MPTM: tunings require frequency-based playback")
+	}
+
+	input := bytes.NewBuffer(assignments)
 	var count uint16
 	if err := binary.Read(input, binary.LittleEndian, &count); err != nil || count == 0 || int(count) > len(data.InstrumentNoteMap) {
 		return errors.New("MPTM: missing or invalid instrument tuning map")
@@ -85,6 +96,7 @@ func readMPTTunings(data *layout.Song[period.Hertz], fields mptFields) error {
 	}
 
 	data.TunedPeriods = make(map[uint8]*[120]period.Hertz)
+	data.TuningRatios = make(map[uint8]*[120]float64)
 	for number := range len(data.InstrumentNoteMap) {
 		id := binary.LittleEndian.Uint16(input.Next(2))
 		ratios, ok := byID[id]
@@ -117,6 +129,7 @@ func readMPTTunings(data *layout.Song[period.Hertz], fields mptFields) error {
 		}
 
 		data.TunedPeriods[instrument] = table
+		data.TuningRatios[instrument] = ratios
 	}
 
 	return nil
