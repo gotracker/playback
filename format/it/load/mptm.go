@@ -155,7 +155,7 @@ func readMPTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 }
 
 func readMPTBase(module []byte, version uint16, fields mptFields, features []feature.Feature) (song.Data, error) {
-	if err := checkMPTSamples(module); err != nil {
+	if err := checkMPTRecords(module); err != nil {
 		return nil, err
 	}
 
@@ -181,16 +181,36 @@ func readMPTBase(module []byte, version uint16, fields mptFields, features []fea
 	return data, nil
 }
 
-func checkMPTSamples(base []byte) error {
+func checkMPTRecords(base []byte) error {
 	var header itfile.ModuleHeader
 	if err := binary.Read(bytes.NewReader(base), binary.LittleEndian, &header); err != nil {
 		return fmt.Errorf("MPTM header: %w", err)
 	}
 
 	start := binary.Size(header) + int(header.OrderCount) + 4*int(header.InstrumentCount)
-	tableEnd := start + 4*(int(header.SampleCount)+int(header.PatternCount))
+	patterns := start + 4*int(header.SampleCount)
+	tableEnd := patterns + 4*int(header.PatternCount)
 	if tableEnd > len(base) {
-		return errors.New("MPTM: incomplete sample pointers")
+		return errors.New("MPTM: incomplete record pointers")
+	}
+
+	for number := range int(header.PatternCount) {
+		offset := int(binary.LittleEndian.Uint32(base[patterns+4*number:]))
+		if offset == 0 {
+			continue
+		}
+
+		if offset < tableEnd || offset > len(base)-8 {
+			return fmt.Errorf("MPTM: invalid pattern header %d", number)
+		}
+
+		if rows := binary.LittleEndian.Uint16(base[offset+2:]); rows > 256 {
+			return fmt.Errorf("MPTM: pattern %d has %d rows, maximum is 256", number, rows)
+		}
+
+		if int(binary.LittleEndian.Uint16(base[offset:])) > len(base)-offset-8 {
+			return fmt.Errorf("MPTM: incomplete packed pattern %d", number)
+		}
 	}
 
 	for sample := range int(header.SampleCount) {

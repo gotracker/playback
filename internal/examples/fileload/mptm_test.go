@@ -177,6 +177,27 @@ func TestMPTMSequences(t *testing.T) {
 	}
 }
 
+func TestMPTMPatternRowLimit(t *testing.T) {
+	for _, rows := range []uint16{256, 257} {
+		base := mptInstrumentSong(t, 61, 8000)
+		binary.LittleEndian.PutUint32(base[205:], uint32(len(base)))
+		base = binary.LittleEndian.AppendUint16(base, rows)
+		base = binary.LittleEndian.AppendUint16(base, rows)
+		base = append(base, make([]byte, 4+int(rows))...)
+		for _, pattern := range []byte{0, 1} {
+			module := mptModule(base, mptBlock("mptm", mptField{"2", []byte{1, 0, pattern, 0}}))
+			data, _, err := format.LoadFromReader("mptm", bytes.NewReader(module))
+			if rows == 256 {
+				if err != nil || !slices.Equal(data.GetOrderList(), []index.Pattern{index.Pattern(pattern)}) {
+					t.Error("valid row limit", pattern, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "257 rows") {
+				t.Error("missing row limit", pattern, err)
+			}
+		}
+	}
+}
+
 func TestMPTMTruncatedPattern(t *testing.T) {
 	base := mptInstrumentSong(t, 61, 8000)
 	pattern := binary.LittleEndian.Uint32(base[205:])
