@@ -310,12 +310,17 @@ func TestITPStandaloneAndEmbeddedSample(t *testing.T) {
 	}
 }
 
-func TestITPWave(t *testing.T) {
+func itpTestWave() []byte {
 	raw := []byte("RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00")
 	raw = append(raw, 1, 0, 2, 0, 0x40, 0x1f, 0, 0, 0, 0x7d, 0, 0, 4, 0, 16, 0)
 	raw = append(raw, "data\x08\x00\x00\x00"...)
 	raw = append(raw, 1, 2, 3, 4, 5, 6, 7, 8)
 	binary.LittleEndian.PutUint32(raw[4:], uint32(len(raw)-8))
+	return raw
+}
+
+func TestITPWave(t *testing.T) {
+	raw := itpTestWave()
 	file := itfile.File{Samples: make([]itfile.FullSample, 2), Instruments: make([]itfile.IMPIIntf, 1)}
 	copy(file.Samples[0].Header.IMPS[:], "IMPS")
 	remaining := uint64(8)
@@ -335,6 +340,72 @@ func TestITPWave(t *testing.T) {
 		remaining = 8
 		if err := addITPInstrument(&file, 0, bad, &remaining); err == nil {
 			t.Fatalf("accepted malformed WAVE field at %d", field)
+		}
+	}
+}
+
+func TestITPWaveLoops(t *testing.T) {
+	project := itpFixture(0x103, "loop.wav")
+	lastFrame := func(raw []byte) mixing.StereoFrame {
+		t.Helper()
+		resolver := feature.ResourceResolver{Open: func(string) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(raw)), nil
+		}}
+		data, err := ITP(bytes.NewReader(project), []feature.Feature{resolver})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		frames := renderMDLDBM(t, data, 1)
+		if len(frames) != 960 {
+			t.Fatalf("got %d frames, want 960", len(frames))
+		}
+
+		return frames[len(frames)-1]
+	}
+	unlooped := lastFrame(itpTestWave())
+	for _, test := range []struct {
+		mode, start, end uint32
+		valid            bool
+	}{
+		{0, 0, 0, true},
+		{1, 1, 1, true},
+		{0, 0, 1, true},
+		{0, 1, 0, false},
+		{0, 2, 2, false},
+		{2, 0, 1, false},
+	} {
+		raw := append(itpTestWave(), "smpl\x3c\x00\x00\x00"...)
+		var chunk [60]byte
+		binary.LittleEndian.PutUint32(chunk[28:], 1)
+		binary.LittleEndian.PutUint32(chunk[40:], test.mode)
+		binary.LittleEndian.PutUint32(chunk[44:], test.start)
+		binary.LittleEndian.PutUint32(chunk[48:], test.end)
+		raw = append(raw, chunk[:]...)
+		binary.LittleEndian.PutUint32(raw[4:], uint32(len(raw)-8))
+
+		remaining := uint64(8)
+		sample, err := itpWave(raw, &remaining)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		header := sample.Header
+		boundsOK := header.LoopBegin == test.start && header.LoopEnd == test.end+1
+		if header.Flags.IsLoopEnabled() != test.valid || header.Flags.IsLoopPingPong() != (test.valid && test.mode == 1) || test.valid && !boundsOK {
+			t.Errorf("WAVE loop %+v: flags=%x, bounds=[%d,%d)",
+				test,
+				header.Flags,
+				header.LoopBegin,
+				header.LoopEnd)
+		}
+
+		last := lastFrame(raw)
+		if (last != unlooped) != test.valid || test.valid && last == (mixing.StereoFrame{}) {
+			t.Errorf("WAVE loop %+v: last frame %g, unlooped %g",
+				test,
+				last,
+				unlooped)
 		}
 	}
 }

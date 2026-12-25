@@ -74,7 +74,7 @@ func itpWave(raw []byte, remaining *uint64) (itfile.FullSample, error) {
 	if len(sampler) >= 60 && order.Uint32(sampler[28:]) != 0 {
 		mode := order.Uint32(sampler[40:])
 		start, end := order.Uint32(sampler[44:]), order.Uint32(sampler[48:])
-		if mode <= 1 && start < end && end < header.Length {
+		if mode <= 1 && start <= end && end < header.Length {
 			header.LoopBegin, header.LoopEnd = start, end+1
 			header.Flags |= itfile.SampleFlagUseLoop
 			if mode == 1 {
