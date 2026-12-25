@@ -90,10 +90,24 @@ func Oktalyzer(reader io.Reader, features []feature.Feature) (song.Data, error) 
 	}
 
 	orders = orders[:length]
+	var playable, stopped bool
 	for _, order := range orders {
-		if order < byte(index.NextPattern) && int(order) >= len(blocks) {
-			return nil, errInvalidModule
+		switch index.Pattern(order) {
+		case index.NextPattern:
+			continue
+		case index.InvalidPattern:
+			stopped = true
+		default:
+			if int(order) >= len(blocks) {
+				return nil, errInvalidModule
+			}
+
+			playable = playable || !stopped
 		}
+	}
+
+	if !playable {
+		return nil, errInvalidModule
 	}
 
 	var pan []byte

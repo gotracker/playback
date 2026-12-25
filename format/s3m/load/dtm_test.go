@@ -128,6 +128,32 @@ func TestDTMVersions(t *testing.T) {
 	}
 }
 
+func TestDTMHighPatternNumbers(t *testing.T) {
+	raw := dtmFixture(dtm204, false)
+	orders := raw[bytes.Index(raw, []byte("S.Q."))+16:]
+	orders[0], orders[1] = 254, 255
+	first := raw[bytes.Index(raw, []byte("DAPT"))+8:]
+	second := raw[bytes.LastIndex(raw, []byte("DAPT"))+8:]
+	first[5], second[5] = 254, 255
+	second[11] = 5
+	loaded, err := DTM(bytes.NewReader(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := loaded.(*layout.Song)
+	for position, speed := range []byte{3, 5} {
+		number := data.OrderList[position]
+		if number >= index.NextPattern || byte(data.Patterns[number][0].(layout.Row)[0].Info) != speed {
+			t.Fatalf("order %d lost its pattern: %v", position, data.OrderList)
+		}
+	}
+
+	if frames := amfPlayRow(t, data, 3); frames != 2400 {
+		t.Fatalf("first DTM high pattern rendered %d frames", frames)
+	}
+}
+
 func TestDTMSequentialSamples(t *testing.T) {
 	raw := dtmFixture(dtm204, false)
 	indexed, err := DTM(bytes.NewReader(raw), nil)

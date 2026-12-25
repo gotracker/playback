@@ -7,6 +7,7 @@ import (
 
 	xmfile "github.com/gotracker/goaudiofile/music/tracked/xm"
 
+	"github.com/gotracker/playback/format/common"
 	xmPan "github.com/gotracker/playback/format/xm/panning"
 	xmPeriod "github.com/gotracker/playback/format/xm/period"
 	xmSettings "github.com/gotracker/playback/format/xm/settings"
@@ -751,6 +752,51 @@ func TestXMWriterRamp(t *testing.T) {
 					rate,
 					length,
 					frames[length-2:length+2])
+			}
+		}
+	}
+}
+
+func TestXMOriginalWriterAttack(t *testing.T) {
+	for _, writer := range []string{"ModPlug Tracker", "FastTracker v 2.00"} {
+		var file xmfile.File
+		file.Head.SongLength, file.Head.NumChannels = 1, 1
+		file.Head.DefaultSpeed, file.Head.DefaultTempo = 3, 125
+		copy(file.Head.TrackerName[:], writer)
+		raw := make([]byte, 8192)
+		for index := range raw {
+			raw[index] = 64
+		}
+
+		sample := xmfile.SampleHeader{Length: uint32(len(raw)), Volume: 64, Panning: 128, SampleData: raw}
+		file.Instruments = []xmfile.InstrumentHeader{{Samples: []xmfile.SampleHeader{sample}}}
+		file.Patterns = []xmfile.Pattern{{Data: []xmfile.PatternRow{{{Flags: 3, Note: 49, Instrument: 1}}}}}
+		render := func(duration uint16) []mixing.StereoFrame {
+			t.Helper()
+			props := common.OpenMPTProperties{InstrumentRampUp: []uint16{duration}}
+			data, err := convertXmFileToSong(&file, nil, props)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			player, err := machine.NewMachine(data, settings.UserSettings{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			out := sampler.NewSampler(48000, 2, 1, nil)
+			out.Stereo = &mixing.StereoMixer{}
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			return out.Stereo.Frames
+		}
+
+		plain, attack := render(0), render(1000)
+		for lane := range 2 {
+			if plain[239][lane] <= 0 || math.Abs(float64(attack[239][lane]*2-plain[239][lane])) > 1e-6 || attack[479][lane] != plain[479][lane] {
+				t.Fatalf("%s lane %d: midpoint %v, end %v, plain %v", writer, lane, attack[239], attack[479], plain[239])
 			}
 		}
 	}

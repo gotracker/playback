@@ -106,6 +106,29 @@ func TestOktalyzerPairedTiming(t *testing.T) {
 	}
 }
 
+func TestOktalyzerOrderMarkers(t *testing.T) {
+	for _, orders := range [][2]byte{{254, 1}, {1, 255}, {254, 254}, {254, 255}, {255, 1}} {
+		raw := oktFixture()
+		copy(raw[bytes.Index(raw, []byte("PATT"))+8:], orders[:])
+		loaded, err := Oktalyzer(bytes.NewReader(raw), nil)
+		if orders[0] == 255 || orders[1] >= 254 && orders[0] == 254 {
+			if err == nil {
+				t.Fatalf("accepted unplayable OKT orders %v", orders)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if frames := amfPlayRow(t, loaded, 3); frames != 2880 {
+			t.Fatalf("OKT orders %v rendered %d frames", orders, frames)
+		}
+	}
+}
+
 func TestOktalyzerReject(t *testing.T) {
 	mod := make([]byte, 1084+2048)
 	copy(mod[1080:], "OKTA")

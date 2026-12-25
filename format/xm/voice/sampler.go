@@ -29,6 +29,14 @@ func (v *xmVoice[TPeriod]) BeginCutRamp() bool {
 	return true
 }
 
+func (v *xmVoice[TPeriod]) PrepareInstrumentAttack(rate frequency.Frequency, frames int) {
+	if v.inst != nil && v.inst.Static.VolumeRampUp != 0 && v.IsActive() && !v.IsMuted() {
+		v.scalar.prepare(int(rate), frames, v.inst.Static.VolumeRampUp, v.GetFinalVolume())
+	} else {
+		v.scalar = scalarAttack{}
+	}
+}
+
 func (v *xmVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames int, preamp volume.Volume, profile panning.MixProfile) bool {
 	if v.surround || v.IsMuted() || !v.IsActive() {
 		profile = panning.Default
