@@ -117,6 +117,37 @@ func TestGDMOrigins(t *testing.T) {
 	}
 }
 
+func TestGDMWideLoop(t *testing.T) {
+	load := func(start, end uint32) *layout.Song {
+		t.Helper()
+		raw := gdmFixture(gdmS3M)
+		sample := raw[binary.LittleEndian.Uint32(raw[128:]):]
+		sample[57] |= 2
+		binary.LittleEndian.PutUint32(sample[49:], start)
+		binary.LittleEndian.PutUint32(sample[53:], end)
+		loaded, err := GDM(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return loaded.(*layout.Song)
+	}
+
+	frames := load(1, 5)
+	converted := load(2, 9)
+	for _, data := range []*layout.Song{frames, converted} {
+		pcm := data.Instruments[0].Inst.(*instrument.PCM[volume.FineVolume, volume.Volume, panning.Panning])
+		repeat, ok := pcm.SustainLoop.(*loop.Normal)
+		if !ok || pcm.Sample.Length() != 4 || repeat.Begin != 1 || repeat.End != 4 {
+			t.Fatalf("incorrect 16-bit loop: %+v", pcm.SustainLoop)
+		}
+	}
+
+	if !slices.Equal(dsmRender(t, frames, 3), dsmRender(t, converted, 3)) {
+		t.Fatal("frame and byte loop bounds produced different audio")
+	}
+}
+
 func TestGDMOrderMarkers(t *testing.T) {
 	for _, origin := range []byte{gdmMOD, gdmS3M} {
 		raw := gdmFixture(origin)

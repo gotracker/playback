@@ -113,6 +113,10 @@ func GDM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 		var start, end uint32
 		if flags&1 != 0 && long(info[53:]) > 0 {
 			start, end = long(info[49:]), long(info[53:])-1
+			if wide && end > size/2 && end <= size && start%2 == 0 && end%2 == 0 {
+				start /= 2
+				end /= 2
+			}
 		}
 
 		rate := mode.rate(binary.LittleEndian.Uint16(info[58:]))

@@ -220,24 +220,31 @@ func mo3Compare(t *testing.T, packed []byte, unpacked song.Data) song.Data {
 	return loaded
 }
 
-func TestMO3S3MRowLimit(t *testing.T) {
-	for _, rows := range []uint16{256, 257, 1024} {
-		music := mo3TestMusic(mo3S3M, 4, rows, 0, 0, []byte{0})
-		loaded, err := readMO3(bytes.NewReader(mo3Fixture(5, music, nil)), nil)
-		if rows > 256 {
-			if err == nil {
-				t.Errorf("accepted %d S3M rows", rows)
+func TestMO3PatternRowLimit(t *testing.T) {
+	for _, dialect := range []uint32{mo3S3M, mo3IT, mo3XM} {
+		for _, rows := range []uint16{256, 257, 1024} {
+			music := mo3TestMusic(dialect, 4, rows, 0, 0, []byte{0})
+			loaded, err := readMO3(bytes.NewReader(mo3Fixture(5, music, nil)), nil)
+			if rows > 256 {
+				if err == nil {
+					t.Errorf("dialect %x accepted %d rows", dialect, rows)
+				}
+
+				continue
 			}
 
-			continue
-		}
+			if err != nil {
+				t.Fatalf("dialect %x: %v", dialect, err)
+			}
 
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if got := len(loaded.(*layout.Song).Patterns[0]); got != int(rows) {
-			t.Fatalf("got %d S3M rows, want %d", got, rows)
+			pattern, err := loaded.GetPattern(0)
+			if err != nil || len(pattern) != int(rows) {
+				t.Fatalf("dialect %x: got %d rows, want %d (err %v)",
+					dialect,
+					len(pattern),
+					rows,
+					err)
+			}
 		}
 	}
 }

@@ -142,11 +142,7 @@ func mo3ReadMusic(reader *bufio.Reader) (*mo3Music, error) {
 		return nil, input.err
 	}
 
-	maxRows := 1024
-	if music.dialect == mo3S3M {
-		maxRows = int(^index.Row(0)) + 1
-	}
-
+	const maxRows = int(^index.Row(0)) + 1
 	budget := mo3CellLimit
 	for pattern := range patterns {
 		rows := music.rows(pattern)
