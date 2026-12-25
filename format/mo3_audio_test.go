@@ -1,8 +1,10 @@
 package format
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
+	"io"
 	"testing"
 
 	"github.com/gotracker/playback/format/common"
@@ -10,6 +12,7 @@ import (
 	"github.com/gotracker/playback/format/s3m/panning"
 	"github.com/gotracker/playback/format/s3m/volume"
 	"github.com/gotracker/playback/instrument"
+	"github.com/hajimehoshi/go-mp3"
 )
 
 func mo3TestPage(serial, number, flags, frames byte, packets ...[]byte) []byte {
@@ -124,6 +127,114 @@ func TestMO3VorbisCubicCodebook(t *testing.T) {
 	}
 }
 
+func mo3TestMPEG(channels int) []byte {
+	const (
+		granuleBits = 59
+		pairBits    = 3
+		pairTable   = 1
+		globalGain  = 190
+	)
+
+	frame := make([]byte, 417)
+	copy(frame, []byte{0xff, 0xfb, 0x90, 0x00})
+	sideBytes := 32
+	if channels == 1 {
+		frame[3], sideBytes = 0xc0, 17
+	}
+
+	dataStart := (4 + sideBytes) * 8
+	offset := dataStart - 2*channels*granuleBits
+	put := func(value, bits int) {
+		for bit := range bits {
+			frame[offset/8] |= byte(value>>(bits-1-bit)&1) << (7 - offset%8)
+			offset++
+		}
+	}
+
+	for range 2 {
+		for lane := range channels {
+			put(pairBits, 12)
+			put(1, 9)
+			put(globalGain-4*lane, 8)
+			put(0, 4+1)
+			put(pairTable, 5)
+			put(0, 10+4+3+3)
+		}
+	}
+
+	for range 2 {
+		for lane := range channels {
+			put(0b010|lane, pairBits)
+		}
+	}
+
+	return bytes.Repeat(frame, 2)
+}
+
+func TestMO3MPEG(t *testing.T) {
+	const delayFrames, frames = 577, 1152
+	for _, channels := range []int{1, 2} {
+		payload := mo3TestMPEG(channels)
+		decoder, err := mp3.NewDecoder(bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stereo := make([]byte, (delayFrames+frames)*4)
+		if _, err := io.ReadFull(decoder, stereo); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, width := range []int{1, 2} {
+			flags := uint16(mo3MPEG | (channels-1)*mo3Stereo | (width-1)*mo3Wide)
+			header := mo3TestSample(flags, frames, int32(len(payload)))
+			mo3LE.PutUint16(header[45:], uint16(delayFrames*channels*2))
+			music := mo3TestMusic(mo3S3M, 1, 8, 0, 1, []byte{0})
+			reader := bufio.NewReader(bytes.NewReader(mo3Fixture(5, append(music, header...), payload)))
+			decoded, err := mo3ReadMusic(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := decoded.readBank(reader); err != nil {
+				t.Fatal(err)
+			}
+
+			plane := func(lane, skip int) []byte {
+				pcm := make([]byte, 0, frames*width)
+				for frame := range frames {
+					end := (skip+frame)*4 + (lane+1)*2
+					pcm = append(pcm, stereo[end-width:end]...)
+				}
+
+				return pcm
+			}
+
+			got := decoded.samples[0].pcm
+			if len(got) != frames*channels*width {
+				t.Fatalf("MPEG PCM length: got %d, want %d", len(got), frames*channels*width)
+			}
+
+			for lane := range channels {
+				want := plane(lane, delayFrames)
+				if bytes.Equal(want, make([]byte, len(want))) || bytes.Equal(want, plane(lane, 0)) || lane == 1 && bytes.Equal(want, plane(0, delayFrames)) {
+					t.Fatalf("indistinct MPEG fixture: %d channels, %d bytes, lane %d",
+						channels,
+						width,
+						lane)
+				}
+
+				if !bytes.Equal(got[lane*len(want):(lane+1)*len(want)], want) {
+					t.Errorf("unexpected MPEG PCM: %d channels, %d bytes, lane %d",
+						channels,
+						width,
+						lane)
+				}
+			}
+		}
+	}
+}
+
 func TestMO3Codecs(t *testing.T) {
 	header := mo3TestVorbis()
 	page := func(serial byte) []byte {
@@ -134,11 +245,9 @@ func TestMO3Codecs(t *testing.T) {
 	binary.LittleEndian.PutUint16(shared[45:], uint16(len(header)))
 	shared = append(shared, 1, 0)
 	full := append(header, page(7)...)
-	frame := make([]byte, 417)
-	copy(frame, []byte{0xff, 0xfb, 0x90, 0xc0})
-	mpeg := bytes.Repeat(frame, 2)
+	mpeg := mo3TestMPEG(1)
 	compressed := mo3TestSample(0x1001, 32, int32(len(mpeg)))
-	compressed[45] = 16
+	mo3LE.PutUint16(compressed[45:], 577*2)
 	music := mo3TestMusic(2, 1, 8, 0, 3, []byte{0x12, 1, 48, 2, 0})
 	music = append(music, shared...)
 	music = append(music, mo3TestSample(0x3000, 32, int32(len(full)))...)
