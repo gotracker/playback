@@ -1,6 +1,7 @@
 package load
 
 import (
+	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 	"github.com/gotracker/playback/format/it/channel"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/period"
@@ -20,6 +21,7 @@ func (cell imfCell) ToInstructions(player mdlMachine, lane index.Channel, data s
 	}
 
 	next := cell.Data
+	next.What &^= itfile.ChannelDataFlagVolPan
 	cell.second.write(&next)
 	second, err := next.ToInstructions(player, lane, data)
 	return append(first, second...), err

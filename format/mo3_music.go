@@ -113,10 +113,27 @@ func mo3ReadMusic(reader *bufio.Reader) (*mo3Music, error) {
 	}
 
 	music.orders = input.take(orders)
+	separators := music.dialect != mo3XM && music.dialect != mo3MOD
+	var playable, stopped bool
 	for _, order := range music.orders {
-		if int(order) >= patterns && (order < 254 || music.dialect == mo3XM || music.dialect == mo3MOD) {
-			return nil, errMO3
+		switch index.Pattern(order) {
+		case index.InvalidPattern, index.NextPattern:
+			if !separators {
+				return nil, errMO3
+			}
+
+			stopped = stopped || index.Pattern(order) == index.InvalidPattern
+		default:
+			if int(order) >= patterns {
+				return nil, errMO3
+			}
+
+			playable = playable || !stopped
 		}
+	}
+
+	if !playable {
+		return nil, errMO3
 	}
 
 	music.assignments = input.take(patterns * music.channels * 2)

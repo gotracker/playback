@@ -75,6 +75,48 @@ func TestMO3Music(t *testing.T) {
 	}
 }
 
+func TestMO3PatternOrders(t *testing.T) {
+	const header = len("MO3 test\x00\x00")
+	read := func(dialect uint32, patterns uint16, orders ...byte) error {
+		music := mo3TestMusic(dialect, 1, 64, 0, 0, []byte{0})[:header+mo3HeaderSize]
+		mo3LE.PutUint16(music[header+1:], uint16(len(orders)))
+		mo3LE.PutUint16(music[header+5:], patterns)
+		music = append(music, orders...)
+		music = append(music, make([]byte, 2*patterns)...)
+		for range patterns {
+			music = mo3LE.AppendUint16(music, 64)
+		}
+
+		music = append(music, 1, 0, 0, 0, 0)
+		_, err := mo3ReadMusic(bufio.NewReader(bytes.NewReader(mo3Fixture(5, music, nil))))
+		return err
+	}
+
+	for _, dialect := range []uint32{mo3MOD, mo3XM} {
+		if err := read(dialect, 256, 253); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, reserved := range []byte{254, 255} {
+			if err := read(dialect, 256, 0, reserved); err == nil {
+				t.Fatalf("dialect %x accepted reserved pattern %d", dialect, reserved)
+			}
+		}
+	}
+
+	for _, dialect := range []uint32{mo3S3M, mo3IT, mo3MTM} {
+		if err := read(dialect, 1, 254, 0, 255); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, orders := range [][]byte{{254}, {255}, {254, 255, 0}, {1}} {
+			if err := read(dialect, 1, orders...); err == nil {
+				t.Fatalf("dialect %x accepted unplayable orders %v", dialect, orders)
+			}
+		}
+	}
+}
+
 func TestMO3Delta(t *testing.T) {
 	for _, test := range []struct {
 		flags       uint16

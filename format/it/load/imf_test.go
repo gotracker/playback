@@ -3,8 +3,10 @@ package load
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"testing"
 
+	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 	"github.com/gotracker/playback/format/it/layout"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/period"
@@ -114,6 +116,31 @@ func imfTestModule() []byte {
 	}
 
 	return data
+}
+
+func TestIMFSecondaryVolume(t *testing.T) {
+	data, err := IMF(bytes.NewReader(imfTestModule()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := data.(*layout.Song[period.Hertz])
+	row := loaded.Patterns[0][0].(*imfRow)
+	row.Row[0].What |= itfile.ChannelDataFlagVolPan
+	row.Row[0].VolPan = 79
+	row.Row[0].Effect, row.Row[0].EffectParameter = 'A'-'@', 2
+	row.Row[2].What = 0
+	row.second[2] = mdlEffect{}
+	row.second[0] = mdlEffect{'T', 150}
+	paired := renderMDLDBM(t, loaded, 1)
+	row.second[0] = mdlEffect{}
+	row.Row[0].Effect, row.Row[0].EffectParameter = 'T'-'@', 150
+	single := renderMDLDBM(t, loaded, 1)
+	row.Row[0].What &^= itfile.ChannelDataFlagVolPan
+	withoutSlide := renderMDLDBM(t, loaded, 1)
+	if len(paired) != 800 || !slices.Equal(paired, single) || slices.Equal(paired, withoutSlide) {
+		t.Fatal("paired IMF effects must execute tempo and exactly one fine volume slide")
+	}
 }
 
 func TestIMFPlayback(t *testing.T) {
