@@ -5,8 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/gotracker/playback/format/mod"
-	"github.com/gotracker/playback/format/s3m/layout"
+	"github.com/gotracker/playback/format/s3m/load"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/song"
 )
@@ -80,12 +79,11 @@ func (music *mo3Music) mod(features []feature.Feature) (song.Data, error) {
 		}
 	}
 
-	loaded, err := mod.MOD.LoadFromReader(bytes.NewReader(data), features)
+	result, err := load.FixedLayoutMOD(bytes.NewReader(data), features)
 	if err != nil {
 		return nil, err
 	}
 
-	result := loaded.(*layout.Song)
 	result.InitialTempo, result.InitialBPM = int(music.speed), int(music.tempo)
 	for number := range result.Patterns {
 		result.Patterns[number] = result.Patterns[number][:music.rows(number)]

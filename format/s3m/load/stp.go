@@ -144,7 +144,6 @@ func STP(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	var decoded []song.Pattern
-	fraction := header[139]
 	for _, source := range patterns {
 		for len(decoded) <= source.id {
 			decoded = append(decoded, nil)
@@ -153,7 +152,7 @@ func STP(reader io.Reader, features []feature.Feature) (song.Data, error) {
 		pattern := importedPattern(source.rows, channels)
 		for number, target := range pattern {
 			row := target.(layout.Row)
-			delay := [4]bool{false, number%4 == 0, number%2 == 0, number%4 != 3}[fraction&3]
+			playback := &stpRow{ultRow: ultRow{Row: row}, number: number, fraction: stpKeepFraction}
 			for lane := range source.width {
 				event := source.raw[:4]
 				source.raw = source.raw[4:]
@@ -175,16 +174,17 @@ func STP(reader io.Reader, features []feature.Feature) (song.Data, error) {
 					setNote(row, lane, pitch, id)
 				}
 
-				stpEffect(row, lane, command, param, &fraction)
-				if delay && !row[lane].HasCommand() && offset == 0 {
-					setCommand(row, lane, 'S', 0x61)
-					delay = false
-				}
-
+				stpEffect(row, lane, command, param, &playback.fraction)
 				if offset != 0 {
-					ultCell{Data: row[lane], offset: offset}.store(pattern, number, lane)
+					if playback.extra == nil {
+						playback.extra = make(map[int]ultCell)
+					}
+
+					playback.extra[lane] = ultCell{Data: row[lane], offset: offset}
 				}
 			}
+
+			pattern[number] = playback
 		}
 
 		decoded[source.id] = pattern
@@ -197,6 +197,7 @@ func STP(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	data.Patterns, data.InitialBPM = decoded, bpm
+	data.ChannelSettings[0].Memory.STPFraction = header[139] & 3
 	data.ChannelSettings[0].Memory.Shared.ModCompatibility = true
 	for lane := range data.ChannelSettings {
 		data.ChannelSettings[lane].InitialPanning = panning.FromMOD([4]byte{64, 192, 192, 64}[lane%4])

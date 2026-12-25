@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+
+	"github.com/gotracker/playback/index"
 )
 
 const (
@@ -123,6 +125,11 @@ func mo3ReadMusic(reader *bufio.Reader) (*mo3Music, error) {
 		return nil, input.err
 	}
 
+	maxRows := 1024
+	if music.dialect == mo3S3M {
+		maxRows = int(^index.Row(0)) + 1
+	}
+
 	budget := mo3CellLimit
 	for pattern := range patterns {
 		rows := music.rows(pattern)
@@ -132,7 +139,7 @@ func mo3ReadMusic(reader *bufio.Reader) (*mo3Music, error) {
 		}
 
 		budget -= rows * width
-		if rows < 1 || rows > 1024 || budget < 0 {
+		if rows < 1 || rows > maxRows || budget < 0 {
 			return nil, errMO3
 		}
 	}

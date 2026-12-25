@@ -11,6 +11,7 @@ import (
 type Memory struct {
 	quarterPeriods bool
 	XMFGlide       bool
+	STPFraction    byte
 	porta          memory.Value[DataEffect]
 	vibratoSpeed   memory.Value[DataEffect]
 	vibratoDepth   memory.Value[DataEffect]

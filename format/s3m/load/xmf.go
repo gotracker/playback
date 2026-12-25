@@ -10,6 +10,7 @@ import (
 	"github.com/gotracker/playback/format/s3m/layout"
 	"github.com/gotracker/playback/format/s3m/panning"
 	"github.com/gotracker/playback/frequency"
+	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/song"
 )
@@ -90,7 +91,7 @@ func XMF(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	for _, order := range orders {
-		if int(order) >= count {
+		if int(order) >= count || index.Pattern(order) == index.NextPattern {
 			return nil, errInvalidModule
 		}
 	}

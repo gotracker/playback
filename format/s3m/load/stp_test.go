@@ -98,9 +98,9 @@ func TestSTPVersions(t *testing.T) {
 			t.Fatalf("incorrect v%d sequence or timing", version)
 		}
 
-		last := data.Patterns[0][rows-1].(layout.Row)[width-1]
-		first := data.Patterns[1][0].(layout.Row)
-		if first[0].Note != 0x40 || first[0].Instrument != 3 || last.Note != 0x50 || last.Command != 'A'-'@' || last.Info != 4 || first[0].Command != 'S'-'@' || first[0].Info != 0x61 {
+		last := data.Patterns[0][rows-1].(*stpRow).Row[width-1]
+		first := data.Patterns[1][0].(*stpRow).Row[0]
+		if first.Note != 0x40 || first.Instrument != 3 || last.Note != 0x50 || last.Command != 'A'-'@' || last.Info != 4 || first.HasCommand() {
 			t.Fatalf("incorrect v%d pattern events or fractional timing", version)
 		}
 
@@ -122,15 +122,52 @@ func TestSTPVersions(t *testing.T) {
 }
 
 func TestSTPOrderTiming(t *testing.T) {
-	raw := stpFixture(0, 0, 0, false)
-	control := bytes.Clone(raw)
-	const secondNote = 204 + 2 + 82 + 2 + 3*4
-	clear(control[secondNote : secondNote+2])
-	got := dsmRender(t, stpLoad(t, raw), 5)
-	want := dsmRender(t, stpLoad(t, control), 5)
-	boundary := 4 * len(got) / 5
-	if !slices.Equal(got[:boundary], want[:boundary]) || slices.Equal(got[boundary:], want[boundary:]) {
-		t.Fatal("expected order 1 to start after speed 3 plus one fractional tick")
+	for _, test := range []struct {
+		command, param, initial byte
+		ticks                   [][]int
+	}{
+		{0, 0, 0, [][]int{{3}, {3, 4}, {5}}},
+		{0, 0, 1, [][]int{{4}, {4, 4}, {5}}},
+		{0x14, 2, 0, [][]int{{3}, {3}, {3}}},
+		{0x12, 0, 0, [][]int{{3}, {3}, {3}}},
+	} {
+		raw := stpFixture(1, 0, 0, false)
+		raw[6], raw[11] = 4, 0
+		raw[139] = test.initial
+		const firstEvent = 204 + 2 + 82 + 2 + 6
+		raw[firstEvent+2], raw[firstEvent+3] = test.command, test.param
+		data := stpLoad(t, raw)
+		for range 2 {
+			player := etxPlayer(t, data)
+			for order, rows := range test.ticks {
+				for number, ticks := range rows {
+					for tick := range ticks {
+						if err := player.Advance(); err != nil {
+							t.Fatal(err)
+						}
+
+						pos := player.GetPosition()
+						if int(pos.Order) != order || int(pos.Row) != number || pos.Tick != tick {
+							t.Fatalf("command %02x initial %d: got %+v, want %d:%d:%d",
+								test.command,
+								test.initial,
+								pos,
+								order,
+								number,
+								tick)
+						}
+					}
+				}
+			}
+
+			if err := player.Advance(); err != nil {
+				t.Fatal(err)
+			}
+
+			if pos := player.GetPosition(); pos.Order != 3 || pos.Row != 0 || pos.Tick != 0 {
+				t.Fatalf("command %02x: unexpected end of second visit: %+v", test.command, pos)
+			}
+		}
 	}
 }
 

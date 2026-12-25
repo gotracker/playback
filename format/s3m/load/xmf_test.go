@@ -51,6 +51,29 @@ func xmfFixture(variant byte, channels int) []byte {
 	return append(raw, 1, 64, 2, 64, 0, 64, 0, 192, 0, 192)
 }
 
+func TestXMFReservedPattern(t *testing.T) {
+	for _, count := range []int{255, 256} {
+		raw := xmfFixture(xmfGame, 1)
+		raw[xmfCounts+1] = byte(count - 1)
+		const patterns = xmfCounts + 3
+		raw = slices.Insert(raw, patterns, make([]byte, (count-2)*xmfRows*xmfCellSize)...)
+		copy(raw[xmfOrders:], []byte{253, 255, 254})
+		loaded, err := XMF(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := loaded.(*layout.Song).OrderList; !slices.Equal(got, []index.Pattern{253}) {
+			t.Fatalf("%d patterns: got orders %v, want [253]", count, got)
+		}
+
+		raw[xmfOrders] = 254
+		if _, err := XMF(bytes.NewReader(raw), nil); err != errInvalidModule {
+			t.Fatalf("%d patterns: expected reserved pattern rejection, got %v", count, err)
+		}
+	}
+}
+
 func TestXMFVariants(t *testing.T) {
 	for _, test := range []struct {
 		variant  byte

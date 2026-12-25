@@ -35,7 +35,7 @@ func mo3Fixture(version byte, music, samples []byte) []byte {
 	return append(append(data, packed...), samples...)
 }
 
-func mo3TestMusic(flags uint32, channels, rows, instruments, samples byte, tracks ...[]byte) []byte {
+func mo3TestMusic(flags uint32, channels byte, rows uint16, instruments, samples byte, tracks ...[]byte) []byte {
 	head := make([]byte, 422)
 	head[0], head[1], head[5], head[7] = channels, 1, 1, byte(len(tracks))
 	head[9], head[11], head[13], head[14] = instruments, samples, 3, 125
@@ -51,7 +51,7 @@ func mo3TestMusic(flags uint32, channels, rows, instruments, samples byte, track
 		data = append(data, number%byte(len(tracks)), 0)
 	}
 
-	data = append(data, rows, 0)
+	data = binary.LittleEndian.AppendUint16(data, rows)
 	for _, track := range tracks {
 		data = binary.LittleEndian.AppendUint32(data, uint32(len(track)))
 		data = append(data, track...)
@@ -176,6 +176,28 @@ func mo3Compare(t *testing.T, packed []byte, unpacked song.Data) song.Data {
 	}
 
 	return loaded
+}
+
+func TestMO3S3MRowLimit(t *testing.T) {
+	for _, rows := range []uint16{256, 257, 1024} {
+		music := mo3TestMusic(mo3S3M, 4, rows, 0, 0, []byte{0})
+		loaded, err := readMO3(bytes.NewReader(mo3Fixture(5, music, nil)), nil)
+		if rows > 256 {
+			if err == nil {
+				t.Errorf("accepted %d S3M rows", rows)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := len(loaded.(*layout.Song).Patterns[0]); got != int(rows) {
+			t.Fatalf("got %d S3M rows, want %d", got, rows)
+		}
+	}
 }
 
 func TestMO3S3M(t *testing.T) {

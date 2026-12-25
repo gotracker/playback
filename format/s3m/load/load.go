@@ -43,6 +43,15 @@ func Soundtracker(reader io.Reader, features []feature.Feature) (song.Data, erro
 	return data, nil
 }
 
+func FixedLayoutMOD(reader io.Reader, features []feature.Feature) (*layout.Song, error) {
+	source, err := modconv.ReadFixedLayout(reader)
+	if err != nil {
+		return nil, err
+	}
+
+	return convertMOD(source, features)
+}
+
 func convertMOD(source *modfile.File, features []feature.Feature) (*layout.Song, error) {
 	f, restart, options, err := modconv.Convert(source)
 	if err != nil {

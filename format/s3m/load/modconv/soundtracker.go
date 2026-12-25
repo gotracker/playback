@@ -67,7 +67,7 @@ func ReadSoundtracker(reader io.Reader) (*modfile.File, int, error) {
 
 	file.Head.Name, file.Head.SongLen, file.Head.Order = header.Name, header.Length, header.Orders
 	copy(file.Head.Instrument[:], header.Instruments[:])
-	if _, err := readPayload(reader, &file, channels, channels, patternLimit); err != nil {
+	if _, err := readPayload(reader, &file, channels, channels, patternLimit, false); err != nil {
 		return nil, 0, err
 	}
 

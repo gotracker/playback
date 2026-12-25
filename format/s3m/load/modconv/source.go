@@ -117,6 +117,14 @@ func Channels(sig string) int {
 }
 
 func ReadSource(reader io.Reader) (*modfile.File, error) {
+	return readSource(reader, true)
+}
+
+func ReadFixedLayout(reader io.Reader) (*modfile.File, error) {
+	return readSource(reader, false)
+}
+
+func readSource(reader io.Reader, detectWOW bool) (*modfile.File, error) {
 	var file modfile.File
 	if err := binary.Read(reader, binary.LittleEndian, &file.Head); err != nil {
 		return nil, err
@@ -136,7 +144,7 @@ func ReadSource(reader io.Reader) (*modfile.File, error) {
 		}
 	}
 
-	source, err := readPayload(reader, &file, channels, width, maxPatternBlocks/(channels/width))
+	source, err := readPayload(reader, &file, channels, width, maxPatternBlocks/(channels/width), detectWOW)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +213,7 @@ func IsWOW(file *modfile.File) bool {
 	return string(file.Head.Sig[:]) == "M.K." && len(file.Patterns) != 0 && len(file.Patterns[0][0]) == wowChannels
 }
 
-func readPayload(reader io.Reader, file *modfile.File, channels, width, maxPatterns int) (*modfile.File, error) {
+func readPayload(reader io.Reader, file *modfile.File, channels, width, maxPatterns int, detectWOW bool) (*modfile.File, error) {
 	required := 1
 	for _, order := range file.Head.Order[:file.Head.SongLen] {
 		required = max(required, int(order)+1)
@@ -217,7 +225,11 @@ func readPayload(reader io.Reader, file *modfile.File, channels, width, maxPatte
 		sampleSize += header.Len.Value()
 	}
 
-	wowCount := wowPatternCount(&file.Head)
+	var wowCount int
+	if detectWOW {
+		wowCount = wowPatternCount(&file.Head)
+	}
+
 	maxPayload := int64(maxPatterns*patternSize + sampleSize)
 	if wowCount*2 == maxPatterns {
 		maxPayload++
