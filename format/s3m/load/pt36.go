@@ -35,7 +35,7 @@ func pt36Module(payload, tail []byte) (*modfile.File, int, error) {
 		return nil, 0, errInvalidModule
 	}
 
-	source, err := modconv.ReadSource(bytes.NewReader(payload))
+	source, err := modconv.ReadFixedLayout(bytes.NewReader(payload))
 	if err != io.ErrUnexpectedEOF || len(tail) == 0 {
 		return source, 0, err
 	}
@@ -52,7 +52,7 @@ func pt36Module(payload, tail []byte) (*modfile.File, int, error) {
 		return nil, 0, err
 	}
 
-	source, err = modconv.ReadSource(io.MultiReader(bytes.NewReader(payload), bytes.NewReader(tail)))
+	source, err = modconv.ReadFixedLayout(io.MultiReader(bytes.NewReader(payload), bytes.NewReader(tail)))
 	return source, missing, err
 }
 

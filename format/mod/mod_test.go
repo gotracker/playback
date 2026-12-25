@@ -114,6 +114,26 @@ func TestNoiseTrackerPlayback(t *testing.T) {
 	}
 }
 
+func TestNoiseTrackerUnusedPattern(t *testing.T) {
+	raw := variantModule("M.K.", 2)
+	copy(raw[modHeaderSize+modBlockSize:], []byte{1, 0x53, 0x10, 0})
+	for _, loader := range []format{NST, MOD, WOW} {
+		loaded, err := loader.LoadFromReader(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data := loaded.(*layout.Song)
+		if loader == NST {
+			if data.NumChannels != 4 || len(data.Patterns) != 2 || data.Patterns[1][0].(layout.Row)[0].MODPeriod != 339 {
+				t.Fatal("explicit NoiseTracker import lost the unused four-channel pattern")
+			}
+		} else if data.NumChannels != 8 || len(data.Patterns) != 1 {
+			t.Fatal("expected WOW detection outside the explicit NoiseTracker loader")
+		}
+	}
+}
+
 func TestNoiseTrackerInvalid(t *testing.T) {
 	raw := variantModule("N.T.", 1)
 	for _, loader := range []format{NST, MOD} {

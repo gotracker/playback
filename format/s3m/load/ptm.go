@@ -182,7 +182,6 @@ func ptmPingPong(data *layout.Song, slot int) {
 func ptmPattern(raw []byte, channels int, wide *[256]bool) (song.Pattern, error) {
 	pattern := importedPattern(64, channels)
 	buf := bytes.NewBuffer(raw)
-	var instruments [32]byte
 	for number, target := range pattern {
 		row := target.(layout.Row)
 		for {
@@ -209,9 +208,6 @@ func ptmPattern(raw []byte, channels int, wide *[256]bool) (song.Pattern, error)
 					}
 
 					setNote(row, lane, pitch, pair[1])
-					if pair[1] != 0 {
-						instruments[lane] = pair[1]
-					}
 				}
 			}
 
@@ -238,15 +234,10 @@ func ptmPattern(raw []byte, channels int, wide *[256]bool) (song.Pattern, error)
 			}
 		}
 
-		for lane, cell := range row {
-			if cell.Command != 'O'-'@' || !wide[instruments[lane]] {
-				continue
-			}
-
-			row[lane].Info /= 2
-			if cell.Info&1 != 0 {
-				exact := ultCell{Data: row[lane], offset: int(cell.Info) * 128}
-				exact.store(pattern, number, lane)
+		for _, cell := range row {
+			if cell.Command == 'O'-'@' {
+				pattern[number] = &ptmOffsetRow{Row: row, wide: wide}
+				break
 			}
 		}
 	}

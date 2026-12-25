@@ -120,6 +120,31 @@ func TestPT36VBlank(t *testing.T) {
 	}
 }
 
+func TestPT36UnusedPattern(t *testing.T) {
+	for _, overflow := range []int{0, 65536} {
+		inner := pt36TestModule()
+		inner[951] = 0
+		copy(inner[1080:], "M.K.")
+		binary.BigEndian.PutUint16(inner[42:], uint16((64+overflow)/2))
+		unused := make([]byte, 1024)
+		copy(unused, []byte{1, 0x40, 0x10, 0})
+		inner = append(inner[:1084+1024], append(unused, inner[1084+1024:]...)...)
+		raw := pt36TestWrapper(pt36TestChunk("PTDT", inner))
+		raw = append(raw, make([]byte, overflow)...)
+
+		loaded, err := PT36(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data := loaded.(*layout.Song)
+		if data.NumChannels != 4 || len(data.Patterns) != 2 || data.Patterns[1][0].(layout.Row)[0].MODPeriod != 320 {
+			t.Fatalf("overflow %d: lost four-channel PTDT layout (%d channels, %d patterns)",
+				overflow, data.NumChannels, len(data.Patterns))
+		}
+	}
+}
+
 func TestPT36LargeSample(t *testing.T) {
 	inner := pt36TestModule()
 	binary.BigEndian.PutUint16(inner[42:], 0x8020)

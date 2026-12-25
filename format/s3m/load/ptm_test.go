@@ -58,8 +58,8 @@ func TestPTM(t *testing.T) {
 	}
 
 	first := data.Patterns[1][0].(layout.Row)
-	next := data.Patterns[0][0].(layout.Row)
-	if first[0].Note != 0x40 || first[0].Volume != 48 || first[1].Instrument != 2 || first[1].Note != 0x30 || first[1].Command != 'S'-'@' || first[1].Info != 0x8f || data.Patterns[1][1].(layout.Row)[0].Note != 0xfe || next[0].Command != 'Q'-'@' || next[1].Command != 'O'-'@' || next[1].Info != 3 {
+	next := data.Patterns[0][0].(*ptmOffsetRow).Row
+	if first[0].Note != 0x40 || first[0].Volume != 48 || first[1].Instrument != 2 || first[1].Note != 0x30 || first[1].Command != 'S'-'@' || first[1].Info != 0x8f || data.Patterns[1][1].(layout.Row)[0].Note != 0xfe || next[0].Command != 'Q'-'@' || next[1].Command != 'O'-'@' || next[1].Info != 6 {
 		t.Fatal("incorrect PTM segment, packed event or wide offset")
 	}
 
@@ -116,6 +116,45 @@ func TestPTMWideOffset(t *testing.T) {
 
 	if !slices.Equal(dsmRender(t, load(1), 2), dsmRender(t, load(0), 2)) {
 		t.Fatal("PTM 901 did not skip 128 wide sample frames")
+	}
+}
+
+func TestPTMInheritedOffsetRecall(t *testing.T) {
+	load := func(units byte) *layout.Song {
+		t.Helper()
+		raw := ptmFixture()
+		clear(raw[800:976])
+		copy(raw[800:], []byte{0x60, 61, 2, 9, units, 0x41, 0x0b, 1})
+		copy(raw[896:], []byte{
+			0x60, 61, 0, 9, 0, 0,
+			0x60, 61, 0, 9, units, 0,
+			0x60, 61, 1, 9, 0, 0,
+		})
+		for slot := range 2 {
+			header := raw[ptmHeaderSize+slot*ptmSampleSize:]
+			header[0] = 1 | byte(slot)*ptmWide
+			binary.LittleEndian.PutUint32(header[18:], uint32(len(raw)))
+			binary.LittleEndian.PutUint32(header[22:], 8192+uint32(units)*256)
+			raw = append(raw, make([]byte, int(units)*256)...)
+			raw = append(raw, 64)
+			raw = append(raw, make([]byte, 8191)...)
+		}
+
+		loaded, err := PTM(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return loaded.(*layout.Song)
+	}
+
+	const ticks = 4 * 6
+	want := dsmRender(t, load(0), ticks)
+	for _, units := range []byte{1, 2, 3} {
+		got := dsmRender(t, load(units), ticks)
+		if !slices.Equal(got, want) {
+			t.Fatalf("PTM 9%02x / 900 lost byte position on inherited or changed instrument", units)
+		}
 	}
 }
 

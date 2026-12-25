@@ -9,7 +9,7 @@ import (
 )
 
 func NoiseTracker(reader io.Reader, features []feature.Feature) (song.Data, error) {
-	source, err := modconv.ReadSource(reader)
+	source, err := modconv.ReadFixedLayout(reader)
 	if err != nil {
 		return nil, err
 	}
