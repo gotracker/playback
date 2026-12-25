@@ -20,13 +20,18 @@ func (e SetFinetune[TPeriod]) String() string {
 
 func (e SetFinetune[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]) error {
 	x := DataEffect(e) & 0x0F
+	ft := (note.Finetune(x) - 8) * 4
+	if tuner, ok := m.(interface {
+		SetChannelFinetune(index.Channel, note.Finetune) error
+	}); ok {
+		return tuner.SetChannelFinetune(ch, ft)
+	}
 
 	inst, err := m.GetChannelInstrument(ch)
-	if err != nil {
+	if err != nil || inst == nil {
 		return err
 	}
 
-	ft := (note.Finetune(x) - 8) * 4
 	inst.SetFinetune(ft)
 	return nil
 }

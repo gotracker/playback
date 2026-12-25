@@ -129,6 +129,38 @@ func TestVST2Restore(t *testing.T) {
 	}
 }
 
+type readableVST struct {
+	testVST
+	available bool
+}
+
+func (host *readableVST) GetParameter(index int) (float32, bool) {
+	return 0.75, host.available && index == 0
+}
+
+func TestVST2ParameterReadback(t *testing.T) {
+	host := &readableVST{}
+	adapter := &VST2{instance: host, info: VST2Info{Parameters: 1}}
+	if _, ok := adapter.GetParameter(0); ok || !adapter.SetParameter(0, 2) {
+		t.Fatal("unexpected initial parameter state")
+	}
+
+	host.available = true
+	if value, ok := adapter.GetParameter(0); !ok || value != 0.75 {
+		t.Error("live parameter", value, ok)
+	}
+
+	host.available = false
+	if value, ok := adapter.GetParameter(0); !ok || value != 1 {
+		t.Error("normalized fallback", value, ok)
+	}
+
+	adapter.Close()
+	if _, ok := adapter.GetParameter(0); ok {
+		t.Error("read parameter after close")
+	}
+}
+
 func TestVST2Channels(t *testing.T) {
 	saved := savedDMO(7)
 	copy(saved.Type[:], "PtsV")

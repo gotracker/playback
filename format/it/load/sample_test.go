@@ -57,6 +57,107 @@ func packedConstantBlock(depth, width, count, delta int) []byte {
 	return append(binary.LittleEndian.AppendUint16(nil, uint16(len(data))), data...)
 }
 
+func TestMPTMSampleBudget(t *testing.T) {
+	short := packedConstantBlock(8, 2, 1, 0)
+	stereo := append(short, short...)
+	for _, test := range []struct {
+		flags  itfile.SampleFlags
+		frames uint32
+		data   []byte
+		budget uint64
+	}{
+		{itfile.SampleFlagStereo | itfile.SampleFlag16Bit, 4, make([]byte, 16), 32},
+		{itfile.SampleFlagCompressed, 64, packedConstantBlock(8, 2, 64, 0), 128},
+		{itfile.SampleFlagCompressed | itfile.SampleFlagStereo, 1, stereo, 2 * uint64(len(stereo))},
+	} {
+		var base bytes.Buffer
+		header := itfile.ModuleHeader{SampleCount: 2, TrackerVersion: 0x891}
+		offset := itfile.ParaPointer32(binary.Size(header) + 8)
+		sample := itfile.Sample{IMPS: [4]byte{'I', 'M', 'P', 'S'}, Flags: itfile.SampleFlagSampleExists | test.flags, Length: test.frames}
+		sample.SamplePointer = offset + itfile.ParaPointer32(binary.Size(sample))
+		for _, part := range []any{header, [2]itfile.ParaPointer32{offset, offset}, sample, test.data} {
+			if err := binary.Write(&base, binary.LittleEndian, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := checkMPTRecords(base.Bytes(), test.budget); err != nil {
+			t.Error("exact sample budget", test.flags, err)
+		}
+
+		if err := checkMPTRecords(base.Bytes(), test.budget-1); err == nil {
+			t.Error("exceeded sample budget", test.flags)
+		}
+	}
+}
+
+func TestMPTMSampleConversionBudget(t *testing.T) {
+	header := itfile.IMPIInstrument{GlobalVolume: 128}
+	header.NoteSampleKeyboard[60] = itfile.NoteSample{Note: 60, Sample: 1}
+	header.NoteSampleKeyboard[61] = itfile.NoteSample{Note: 61, Sample: 1}
+	samples := []itfile.FullSample{{
+		Header: itfile.Sample{Length: 4, Flags: itfile.SampleFlagSampleExists | itfile.SampleFlagStereo},
+		Data:   []byte{1, 2, 3, 4, 5, 6, 7, 8},
+	}}
+	remaining := uint64(16)
+	settings := convertITInstrumentSettings{sampleBudget: &remaining}
+	for number := range 3 {
+		_, err := convertITInstrumentToInstrument(&header, itPeriod.LinearConverter, samples, settings, nil, nil)
+		if number < 2 && err != nil {
+			t.Fatal("within conversion budget", number, err)
+		}
+
+		if number == 2 && err == nil {
+			t.Error("accepted repeated conversion over budget")
+		}
+	}
+}
+
+func TestMPTMSampleConversionSizes(t *testing.T) {
+	sample := itfile.Sample{Length: 8, Flags: itfile.SampleFlagSampleExists}
+	if cost := sampleConversionBytes(sample, 1, nil); cost != 0 {
+		t.Error("shared mono PCM", cost)
+	}
+
+	unchanged := feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormat8BitUnsigned}
+	wider := feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormat64BitLEFloat}
+	signed := feature.PreConvertSamples{Enabled: true, DesiredFormat: pcm.SampleDataFormat8BitSigned}
+	disabled := feature.PreConvertSamples{DesiredFormat: pcm.SampleDataFormatNative}
+	for _, test := range []struct {
+		features []feature.Feature
+		want     uint64
+	}{
+		{[]feature.Feature{unchanged}, 0},
+		{[]feature.Feature{wider, unchanged, disabled}, 0},
+		{[]feature.Feature{wider, signed, disabled}, 8},
+		{[]feature.Feature{unchanged, wider}, 64},
+	} {
+		if cost := sampleConversionBytes(sample, 1, test.features); cost != test.want {
+			t.Error("effective mono conversion", test.features, cost, test.want)
+		}
+	}
+
+	sample.Flags |= itfile.SampleFlagCompressed | itfile.SampleFlag16Bit
+	if cost := sampleConversionBytes(sample, 1, nil); cost != 16 {
+		t.Error("compressed PCM", cost)
+	}
+
+	if cost := sampleConversionBytes(sample, 1, []feature.Feature{wider, signed}); cost != 16 {
+		t.Error("overridden conversion of compressed PCM", cost)
+	}
+
+	for format, want := range map[pcm.SampleDataFormat]uint64{
+		pcm.SampleDataFormat8BitSigned:   16,
+		pcm.SampleDataFormatNative:       32,
+		pcm.SampleDataFormat64BitLEFloat: 64,
+	} {
+		features := []feature.Feature{feature.PreConvertSamples{Enabled: true, DesiredFormat: format}}
+		if cost := sampleConversionBytes(sample, 1, features); cost != want {
+			t.Error("preconverted PCM", format, cost, want)
+		}
+	}
+}
+
 func TestITLoopBounds(t *testing.T) {
 	for _, bounds := range [][2]uint32{{4, 2}, {3, 3}, {5, 9}, {7, 8}} {
 		var sample itfile.FullSample

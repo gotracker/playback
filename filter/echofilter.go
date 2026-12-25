@@ -16,6 +16,25 @@ type EchoFilterSettings struct {
 	PanDelay   float32
 }
 
+func (settings EchoFilterSettings) normalized() EchoFilterSettings {
+	settings.WetDryMix = echoParameter(settings.WetDryMix)
+	settings.Feedback = echoParameter(settings.Feedback)
+	settings.LeftDelay = echoParameter(settings.LeftDelay)
+	settings.RightDelay = echoParameter(settings.RightDelay)
+	settings.PanDelay = float32(math.Round(float64(echoParameter(settings.PanDelay))))
+	return settings
+}
+
+func (settings EchoFilterSettings) GetParameter(index int) (float32, bool) {
+	params := settings.normalized()
+	values := [...]float32{params.WetDryMix, params.Feedback, params.LeftDelay, params.RightDelay, params.PanDelay}
+	if index < 0 || index >= len(values) {
+		return 0, false
+	}
+
+	return values[index], true
+}
+
 func (settings *EchoFilterSettings) SetParameter(index int, value float32) bool {
 	params := [...]*float32{&settings.WetDryMix, &settings.Feedback, &settings.LeftDelay, &settings.RightDelay, &settings.PanDelay}
 	if index < 0 || index >= len(params) {
@@ -79,12 +98,7 @@ func (e *EchoFilter) SetPlaybackRate(playback frequency.Frequency) {
 }
 
 func (e *EchoFilter) ApplySettings(settings EchoFilterSettings) {
-	e.EchoFilterSettings = settings
-	e.WetDryMix = echoParameter(e.WetDryMix)
-	e.Feedback = echoParameter(e.Feedback)
-	e.LeftDelay = echoParameter(e.LeftDelay)
-	e.RightDelay = echoParameter(e.RightDelay)
-	e.PanDelay = float32(math.Round(float64(echoParameter(e.PanDelay))))
+	e.EchoFilterSettings = settings.normalized()
 	e.initialFeedback = volume.Volume(math.Sqrt(float64(1.0 - (e.Feedback * e.Feedback))))
 
 	playbackRate := float32(e.playbackRate)

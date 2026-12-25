@@ -18,11 +18,13 @@ import (
 
 type format struct {
 	common.Format
+	mptm bool
 }
 
 var (
 	// IT is the exported interface to the IT file loader
-	IT = format{}
+	IT   = format{}
+	MPTM = format{mptm: true}
 )
 
 // Load loads an IT file into a playback system
@@ -36,7 +38,11 @@ func (f format) Load(filename string, features []feature.Feature) (song.Data, er
 }
 
 // LoadFromReader loads an IT file on a reader into a playback system
-func (format) LoadFromReader(r io.Reader, features []feature.Feature) (song.Data, error) {
+func (f format) LoadFromReader(r io.Reader, features []feature.Feature) (song.Data, error) {
+	if f.mptm {
+		return load.MPTM(r, features)
+	}
+
 	return load.IT(r, features)
 }
 

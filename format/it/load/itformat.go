@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 
@@ -46,7 +47,7 @@ func moduleHeaderToHeader(fh *itfile.ModuleHeader, linearSlides bool) (*layout.H
 	return &head, nil
 }
 
-func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels int) (song.Pattern, int, error) {
+func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels int, mptm bool) (song.Pattern, int, error) {
 	pat := make(song.Pattern, pkt.Rows)
 
 	channelMem := make([]itfile.ChannelData, channels)
@@ -57,12 +58,23 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 		pat[rowNum] = row
 	channelLoop:
 		for {
+			if mptm && pos < len(pkt.Data) && pkt.Data[pos] != 0 {
+				number := int(pkt.Data[pos] & 0x7f)
+				if number == 0 || number > channels {
+					return nil, 0, fmt.Errorf("MPTM: unsupported packed channel %d on row %d", number, rowNum)
+				}
+			}
+
 			sz, chn, err := pkt.ReadChannelData(pos, channelMem)
 			if err != nil {
 				return nil, 0, err
 			}
 			pos += sz
 			if chn == nil {
+				if mptm && sz == 0 {
+					return nil, 0, errors.New("MPTM: missing packed pattern row terminator")
+				}
+
 				break channelLoop
 			}
 
@@ -87,7 +99,12 @@ func convertItPattern[TPeriod period.Period](pkt itfile.PackedPattern, channels 
 	return pat, int(maxCh), nil
 }
 
-func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *channel.MacroTable, extensions ...common.OpenMPTProperties) (song.Data, error) {
+type itExtensions struct {
+	properties common.OpenMPTProperties
+	mptm       bool
+}
+
+func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *channel.MacroTable, extensions ...itExtensions) (song.Data, error) {
 	linearSlides := common.ResolveLinearSlides(f.Head.Flags.IsLinearSlides(), features)
 	version := savedVersion(f)
 	if linearSlides {
@@ -115,7 +132,7 @@ func convertItFileToSong(f *itfile.File, features []feature.Feature, macros *cha
 	return convertItFileToTypedSong[period.Hertz](f, features, false, macros, extensions...)
 }
 
-func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool, macros *channel.MacroTable, extensions ...common.OpenMPTProperties) (*layout.Song[TPeriod], error) {
+func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []feature.Feature, linearFrequencySlides bool, macros *channel.MacroTable, extensions ...itExtensions) (*layout.Song[TPeriod], error) {
 	h, err := moduleHeaderToHeader(&f.Head, linearFrequencySlides)
 	if err != nil {
 		return nil, err
@@ -204,8 +221,19 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 	}
 
 	var props common.OpenMPTProperties
+	var mptm bool
 	if len(extensions) != 0 {
-		props = extensions[0]
+		props, mptm = extensions[0].properties, extensions[0].mptm
+		if mptm {
+			if props.RestartOrder > 255 {
+				return nil, fmt.Errorf("MPTM: unsupported shared restart order %d", props.RestartOrder)
+			}
+
+			songData.RestartOrder = index.Order(props.RestartOrder)
+			remaining := uint64(mptSampleLimit)
+			convSettings.sampleBudget = &remaining
+		}
+
 		songData.Resampler = props.SongResampler
 		songData.Timing = props.Timing
 		if props.DefaultBPM != 0 {
@@ -271,7 +299,7 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 
 	lastEnabledChannel := 0
 	for patNum, pkt := range f.Patterns {
-		p, maxCh, err := convertItPattern[TPeriod](pkt, len(f.Head.ChannelVol))
+		p, maxCh, err := convertItPattern[TPeriod](pkt, len(f.Head.ChannelVol), mptm)
 		if err != nil {
 			return nil, err
 		}
@@ -398,6 +426,11 @@ func addSampleWithNoteMapToSong[TPeriod period.Period](song *layout.Song[TPeriod
 }
 
 func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
+	data, _, err := readITBase(r, features, false)
+	return data, err
+}
+
+func readITBase(r io.Reader, features []feature.Feature, mptm bool) (song.Data, uint32, error) {
 	var source io.ReaderAt
 	if input, ok := r.(interface {
 		io.ReaderAt
@@ -411,14 +444,27 @@ func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
 	var prefix bytes.Buffer
 	head, err := itfile.ReadModuleHeader(io.TeeReader(r, &prefix))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+
+	if !mptm && MPTMHeader(prefix.Bytes()) {
+		input, offset, err := probeMPTTail(r, prefix.Bytes())
+		if err != nil {
+			return nil, 0, err
+		}
+
+		if string(prefix.Bytes()[:4]) == "tpm." || offset >= 0 {
+			return nil, 0, errors.New("MPTM requires the mptm loader")
+		}
+
+		r = input
 	}
 
 	var metadata bytes.Buffer
 	start := prefix.Len() + int(head.OrderCount) + 4*(int(head.InstrumentCount)+int(head.SampleCount)+int(head.PatternCount))
 	pointerStart := prefix.Len() + int(head.OrderCount)
 	if _, err := io.CopyN(&prefix, r, int64(start-prefix.Len())); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	end := start + 8<<20
@@ -442,11 +488,17 @@ func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
 
 	file, err := itfile.Read(stream)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if source == nil {
 		source = bytes.NewReader(raw.Bytes())
+	}
+
+	if mptm {
+		if err := checkMPTKeyboards(file, source); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	var macros *channel.MacroTable
@@ -454,10 +506,26 @@ func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
 		macros = embeddedMacros(file, start, metadata.Bytes())
 	}
 
-	props := itProperties(file, source, start, metadata.Bytes(), macros != nil)
-	data, err := convertItFileToSong(file, features, macros, props)
+	props, err := itProperties(file, source, start, metadata.Bytes(), macros != nil, mptm)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+
+	if mptm && int(props.Channels) > len(file.Head.ChannelPan) {
+		return nil, 0, fmt.Errorf("MPTM: channel count exceeds %d", len(file.Head.ChannelPan))
+	}
+
+	if mptm && props.Channels == 0 {
+		for channel, pan := range file.Head.ChannelPan {
+			if pan != 0xff {
+				props.Channels = uint16(channel + 1)
+			}
+		}
+	}
+
+	data, err := convertItFileToSong(file, features, macros, itExtensions{properties: props, mptm: mptm})
+	if err != nil {
+		return nil, 0, err
 	}
 
 	if provider, ok := data.(interface {
@@ -469,7 +537,7 @@ func readIT(r io.Reader, features []feature.Feature) (song.Data, error) {
 		}
 	}
 
-	return data, nil
+	return data, savedVersion(file), nil
 }
 
 func readSlotMix(file *itfile.File, data []byte, midi bool, plugins map[int]filter.Info) {

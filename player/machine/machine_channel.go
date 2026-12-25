@@ -152,6 +152,30 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelFinetune(ch index.Channel, fine note.Finetune) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if m.ticker.mode == LoopIT {
+			inst, pending := c.newNote.Inst.Get()
+			if !pending {
+				inst = c.target.Inst
+			}
+
+			var tuned bool
+			if action, set := c.newNote.ActionTick.Get(); set && action.Action == note.ActionRetrigger {
+				tuned = m.hasInstrumentTuning(c.card, c.prev.InstrumentNumber)
+			} else {
+				tuned = m.hasInstrumentTuning(c.card, c.playing.instrument) && !c.cv.IsDone()
+			}
+
+			if tuned {
+				return errors.New("MPTM: tuned finetune (S2x) is unsupported")
+			}
+
+			if inst != nil {
+				inst.SetFinetune(fine)
+			}
+
+			return nil
+		}
+
 		tuned, ok := m.ms.PeriodConverter.(finetuneConverter[TPeriod])
 		if !ok || c.target.Inst == nil {
 			return nil
@@ -177,6 +201,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelPeriodDelta(ch index.Channel, d period.Delta) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if m.hasChannelTuning(c) {
+			return errors.New("MPTM: tuned vibrato is unsupported")
+		}
+
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			pd := freqMod.GetPeriodDelta()
 			traceChannelValueChangeWithComment(m, ch, "pd", pd, d, "SetChannelPeriodDelta")
@@ -569,8 +597,37 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetP
 
 }
 
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) hasInstrumentTuning(card, number int) bool {
+	source, ok := m.instrumentSource(card).(interface{ HasTuning(int) bool })
+	return ok && source.HasTuning(number)
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) hasChannelTuning(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) bool {
+	if m.ticker.mode != LoopIT {
+		return false
+	}
+
+	if action, pending := current.newNote.ActionTick.Get(); pending && action.Action == note.ActionRetrigger && m.hasInstrumentTuning(current.card, current.prev.InstrumentNumber) {
+		return true
+	}
+
+	return m.hasInstrumentTuning(current.card, current.playing.instrument) && !current.cv.IsDone()
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) checkTunedPortamento(current *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+	if m.hasChannelTuning(current) {
+		return errors.New("MPTM: tuned portamento is unsupported")
+	}
+
+	return nil
+}
+
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) StartChannelPortaToNote(ch index.Channel) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if err := m.checkTunedPortamento(c); err != nil {
+			return err
+		}
+
 		if (m.ticker.mode == LoopIT || m.ticker.mode == LoopST3 && m.sampleMix != nil) && c.newNote.Pos.IsSet() && c.cv.IsDone() {
 			return nil
 		}
@@ -704,6 +761,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) ITZe
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) slideToDestination(ch index.Channel, delta period.Delta, combined bool) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if err := m.checkTunedPortamento(c); err != nil {
+			return err
+		}
+
 		if c.target.OPLPortaPending || c.target.PortaPeriod.IsInvalid() {
 			return nil
 		}
@@ -775,6 +836,10 @@ func slidePorta[Pitch period.Period](pc period.PeriodConverter[Pitch], mode Patt
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoChannelPortaDown(ch index.Channel, delta period.Delta) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if err := m.checkTunedPortamento(c); err != nil {
+			return err
+		}
+
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			p := freqMod.GetPeriod()
 			tp, err := m.ms.PeriodConverter.PortaDown(p, delta)
@@ -792,6 +857,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoChannelPortaUp(ch index.Channel, delta period.Delta) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if err := m.checkTunedPortamento(c); err != nil {
+			return err
+		}
+
 		if freqMod, ok := c.cv.(voice.FreqModulator[TPeriod]); ok {
 			p := freqMod.GetPeriod()
 			tp, err := m.ms.PeriodConverter.PortaUp(p, delta)
@@ -858,6 +927,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) DoCh
 				})
 				switch {
 				case m.ticker.mode == LoopIT && c.target.Inst != nil:
+					if source, ok := m.instrumentSource(c.card).(interface {
+						TunedArpeggio(int, note.Semitone, int8, TPeriod) (TPeriod, bool, error)
+					}); ok {
+						pitch, found, err := source.TunedArpeggio(c.playing.instrument, c.playing.key, delta, tp)
+						if err != nil {
+							return err
+						}
+
+						if found {
+							tp = pitch
+							break
+						}
+					}
+
 					tp, ratio = m.arpeggios.it(m.ms.PeriodConverter, tp, delta, c.cv.GetSampleRate())
 				case nativeXM && xm && c.target.Inst != nil:
 					if ft2.FT2Arpeggio() {
@@ -1161,6 +1244,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelPitchEnvelopeEnable(ch index.Channel, enabled bool) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if enabled && m.hasChannelTuning(c) && c.target.Inst != nil {
+			if pcm, ok := c.target.Inst.Inst.(*instrument.PCM[TMixingVolume, TVolume, TPanning]); ok && !pcm.PitchFiltMode && len(pcm.PitchFiltEnv.Values) != 0 {
+				return errors.New("MPTM: tuned pitch envelope is unsupported")
+			}
+		}
+
 		if pitchEnv, ok := c.cv.(voice.PitchEnvelope[TPeriod]); ok {
 			on := pitchEnv.IsPitchEnvelopeEnabled()
 			traceChannelValueChangeWithComment(m, ch, "pitchEnv.enabled", on, enabled, "SetChannelPitchEnvelopeEnable")

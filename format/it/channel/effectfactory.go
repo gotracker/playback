@@ -72,6 +72,10 @@ func EffectFactory[TPeriod period.Period](mem *Memory, data song.ChannelData[itV
 }
 
 func effectFactory[TPeriod period.Period](mem *Memory, d Data[TPeriod]) EffectIT {
+	if d.Control.Slot != 0 {
+		return d.Control
+	}
+
 	if !d.What.HasCommand() && !d.What.HasVolPan() {
 		return nil
 	}

@@ -3,6 +3,7 @@ package load
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -37,6 +38,7 @@ type convInst[TPeriod period.Period] struct {
 
 type convertITInstrumentSettings struct {
 	pluginSlot            optional.Value[uint32]
+	sampleBudget          *uint64
 	linearFrequencySlides bool
 	extendedFilterRange   bool
 	useHighPassFilter     bool
@@ -444,6 +446,15 @@ func addSampleInfoToConvertedInstrument[TPeriod period.Period](ii *instrument.In
 		numChannels = 2
 	}
 
+	if remaining := convSettings.sampleBudget; remaining != nil {
+		cost := sampleConversionBytes(si.Header, numChannels, features)
+		if cost > *remaining {
+			return errors.New("MPTM: aggregate sample conversion limit exceeded")
+		}
+
+		*remaining -= cost
+	}
+
 	data, format, err := decodeSample(si, numChannels)
 	if err != nil {
 		return err
@@ -480,6 +491,33 @@ func addSampleInfoToConvertedInstrument[TPeriod period.Period](ii *instrument.In
 	}
 
 	return nil
+}
+
+func sampleConversionBytes(sample itfile.Sample, channels int, features []feature.Feature) uint64 {
+	wide := sample.Flags.Is16Bit()
+	width := uint64(0)
+	if channels > 1 || sample.Flags.IsCompressed() || sample.ConvertFlags.IsSampleDelta() || wide && sample.ConvertFlags.IsByteDelta() {
+		width = 1
+		if wide {
+			width = 2
+		}
+	}
+
+	source := getSampleFormat(wide, sample.ConvertFlags.IsSignedSamples(), sample.ConvertFlags.IsBigEndian())
+	if target := instrument.SampleFormat(source, features); target != source {
+		switch target {
+		case pcm.SampleDataFormatNative, pcm.SampleDataFormat32BitLEFloat, pcm.SampleDataFormat32BitBEFloat:
+			width = max(width, 4)
+		case pcm.SampleDataFormat64BitLEFloat, pcm.SampleDataFormat64BitBEFloat:
+			width = max(width, 8)
+		case pcm.SampleDataFormat16BitLEUnsigned, pcm.SampleDataFormat16BitLESigned, pcm.SampleDataFormat16BitBEUnsigned, pcm.SampleDataFormat16BitBESigned:
+			width = max(width, 2)
+		default:
+			width = max(width, 1)
+		}
+	}
+
+	return uint64(sample.Length) * uint64(channels) * width
 }
 
 func decodeSample(sample *itfile.FullSample, channels int) ([]byte, pcm.SampleDataFormat, error) {

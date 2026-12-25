@@ -3,6 +3,8 @@ package common
 import (
 	"encoding/binary"
 	"io"
+	"math"
+	"strings"
 
 	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing/sampling"
@@ -13,6 +15,7 @@ import (
 type OpenMPTProperties struct {
 	Timing               song.Timing
 	DefaultBPM           int
+	RestartOrder         uint32
 	Macros               *filter.MacroTable
 	FilterPlugins        map[int]filter.Info
 	ChannelPlugins       []uint32
@@ -25,34 +28,48 @@ type OpenMPTProperties struct {
 }
 
 func (props *OpenMPTProperties) Read(reader io.Reader, instruments int) {
+	props.ReadUntilMPTM(reader, instruments, false)
+}
+
+func (props *OpenMPTProperties) ReadUntilMPTM(reader io.Reader, instruments int, legacyTunings bool) (bool, error) {
 	var tag [4]byte
-	if _, err := io.ReadFull(reader, tag[:]); err != nil {
-		return
-	}
-
-	if string(tag[:]) == "XTPM" {
-		for {
-			if _, err := io.ReadFull(reader, tag[:]); err != nil {
-				return
-			}
-
-			if string(tag[:]) == "STPM" {
-				break
-			}
-
-			if !props.readProperty(reader, string(tag[:]), instruments, false) {
-				return
-			}
-		}
-	}
-
-	if string(tag[:]) != "STPM" {
-		return
-	}
-
+	started, songProperties := false, false
 	for {
-		if _, err := io.ReadFull(reader, tag[:]); err != nil || !props.readProperty(reader, string(tag[:]), 1, true) {
-			return
+		size, err := io.ReadFull(reader, tag[:])
+		if err == io.EOF {
+			return false, nil
+		}
+
+		if err != nil {
+			if legacyTunings && err == io.ErrUnexpectedEOF && (strings.HasPrefix("HSCT", string(tag[:size])) || strings.HasPrefix("228", string(tag[:size]))) {
+				return true, err
+			}
+
+			if !started && err == io.ErrUnexpectedEOF && !strings.HasPrefix("STPM", string(tag[:size])) && !strings.HasPrefix("XTPM", string(tag[:size])) {
+				return false, nil
+			}
+
+			return false, err
+		}
+
+		switch {
+		case legacyTunings && string(tag[:]) == "HSCT":
+			return true, nil
+		case legacyTunings && string(tag[:]) == "228\x02":
+			size, err := io.ReadFull(reader, tag[:2])
+			return strings.HasPrefix("TC", string(tag[:size])), err
+		case string(tag[:]) == "228\x04":
+			size, err := io.ReadFull(reader, tag[:])
+			return strings.HasPrefix("mptm", string(tag[:size])), err
+		case !started && string(tag[:]) == "XTPM":
+			started = true
+		case !songProperties && string(tag[:]) == "STPM":
+			started, songProperties = true, true
+			instruments = 1
+		case !started:
+			return false, nil
+		case !props.readProperty(reader, string(tag[:]), instruments, songProperties):
+			return false, io.ErrUnexpectedEOF
 		}
 	}
 }
@@ -68,7 +85,7 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 		return props.readSwing(reader, width)
 	}
 
-	wanted := isSong && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" ||
+	wanted := isSong && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" || tag == "..PR" ||
 		tag == "..MT" || tag == ".BPR" || tag == "..TD" || tag == "DTFR") ||
 		!isSong && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
 	if !wanted || (width != 1 && width != 2 && width != 4) {
@@ -114,8 +131,10 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 			props.MixLevels.Set(value)
 		case ".APS":
 			props.SamplePreAmp.Set(value)
+		case "..PR":
+			props.RestartOrder = value
 		case "...C":
-			props.Channels = uint16(value)
+			props.Channels = uint16(min(value, math.MaxUint16))
 		case ".PiM":
 			if value > 250 {
 				value = 0

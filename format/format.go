@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gotracker/playback/format/it"
+	itLoad "github.com/gotracker/playback/format/it/load"
 	"github.com/gotracker/playback/format/mod"
 	"github.com/gotracker/playback/format/s3m"
 	"github.com/gotracker/playback/format/s3m/load/modconv"
@@ -31,6 +32,7 @@ type formatEntry struct {
 
 var supportedFormats = []formatEntry{
 	{[]string{"xm"}, xm.XM, func(header []byte) bool { return len(header) >= 17 && string(header[:17]) == "Extended Module: " }},
+	{[]string{"mptm"}, it.MPTM, itLoad.MPTMHeader},
 	{[]string{"it"}, it.IT, func(header []byte) bool { return len(header) >= 4 && string(header[:4]) == "IMPM" }},
 	{[]string{"s3m"}, s3m.S3M, func(header []byte) bool { return len(header) >= 48 && string(header[44:48]) == "SCRM" }},
 	{[]string{"mod"}, mod.MOD, recognizesMOD},
@@ -92,6 +94,10 @@ func LoadFromReader(format string, r io.ReadSeeker, features ...feature.Feature)
 		data, err := entry.loader.LoadFromReader(r, features)
 		if err == nil {
 			return data, entry.loader, nil
+		}
+
+		if format == "" && errors.Is(err, itLoad.ErrNotMPTM) {
+			continue
 		}
 
 		failures[idx] = err

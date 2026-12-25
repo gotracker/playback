@@ -9,6 +9,7 @@ require (
 	github.com/heucuva/optional v0.0.1
 	github.com/mewkiz/flac v1.0.14
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001
+	golang.org/x/text v0.36.0
 	gonum.org/v1/gonum v0.18.0
 )
 

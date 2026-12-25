@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"fmt"
+	"math"
 	"slices"
 
 	"github.com/gotracker/playback/filter"
@@ -34,6 +36,8 @@ type Song[TPeriod period.Period] struct {
 	common.BaseSong[TPeriod, itVolume.FineVolume, itVolume.FineVolume, itVolume.Volume, itPanning.Panning]
 
 	InstrumentNoteMap map[uint8]SemitoneSamples
+	TunedPeriods      map[uint8]*[120]TPeriod
+	TuningRatios      map[uint8]*[120]float64
 	ChannelSettings   []ChannelSetting
 	SampleMix         *song.SampleMix
 	FilterPlugins     map[int]filter.Info
@@ -167,6 +171,45 @@ func (s Song[TPeriod]) GetChannelSettings(channelNum index.Channel) song.Channel
 func (s Song[TPeriod]) IsUnmappedKey(instID int, key note.Semitone) bool {
 	keyboard, exists := s.InstrumentNoteMap[uint8(instID)]
 	return exists && (int(key) >= len(keyboard) || keyboard[key] == 0)
+}
+
+func (s *Song[TPeriod]) HasTuning(instrument int) bool {
+	return instrument > 0 && instrument <= 255 && s.TuningRatios[uint8(instrument)] != nil
+}
+
+func (s *Song[TPeriod]) TunedPeriod(instrument int, key note.Semitone) (TPeriod, bool) {
+	if table := s.TunedPeriods[uint8(instrument)]; table != nil && int(key) < len(table) {
+		return table[key], !table[key].IsInvalid()
+	}
+
+	var empty TPeriod
+	return empty, false
+}
+
+func (s *Song[TPeriod]) TunedArpeggio(instrument int, key note.Semitone, delta int8, base TPeriod) (TPeriod, bool, error) {
+	ratios := s.TuningRatios[uint8(instrument)]
+	if ratios == nil || s.IsUnmappedKey(instrument, key) {
+		return base, false, nil
+	}
+
+	sample, mapped := s.InstrumentNoteMap[uint8(instrument)][key].Split()
+	shifted := int(mapped) + int(delta)
+	hz, ok := any(base).(period.Hertz)
+	if !ok || sample < 0 || sample >= len(s.Instruments) || shifted < 0 || shifted >= len(ratios) {
+		return base, false, fmt.Errorf("MPTM: unsupported arpeggio key %d", shifted)
+	}
+
+	rate := float64(s.Instruments[sample].SampleRate)
+	if original, found := s.TunedPeriod(instrument, key); found && any(original) != any(base) {
+		rate = float64(hz) / ratios[mapped]
+	}
+
+	pitch := math.Round(rate * ratios[shifted])
+	if !(pitch >= 1 && pitch <= math.MaxInt32) {
+		return base, false, fmt.Errorf("MPTM: unsupported arpeggio frequency for key %d", shifted)
+	}
+
+	return any(period.Hertz(pitch)).(TPeriod), true, nil
 }
 
 func (s Song[TPeriod]) GetInstrument(instID int, st note.Semitone) (instrument.InstrumentIntf, note.Semitone) {
