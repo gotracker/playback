@@ -221,6 +221,37 @@ func psm16Fixture() []byte {
 	return raw
 }
 
+func TestPSM16HighPattern(t *testing.T) {
+	raw := psm16Fixture()
+	control, err := PSM16(bytes.NewReader(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, number := range []byte{254, 255} {
+		raw[343] = number
+		if _, err := PSM16(bytes.NewReader(raw), nil); err == nil {
+			t.Errorf("accepted missing PSM16 pattern %d", number)
+		}
+	}
+
+	raw[74], raw[343] = 255, 254
+	raw = append(raw, "PPAT"...)
+	binary.LittleEndian.PutUint32(raw[90:], uint32(len(raw)))
+	binary.LittleEndian.PutUint32(raw[102:], 255*16)
+	raw = append(raw, bytes.Repeat(raw[368:384], 254)...)
+	raw = append(raw, raw[384:400]...)
+	loaded, err := PSM16(bytes.NewReader(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	orders := loaded.(*layout.Song).OrderList
+	if orders[0] >= index.NextPattern || orders[1] != 0 || !slices.Equal(dsmRender(t, loaded, 3), dsmRender(t, control, 3)) {
+		t.Fatalf("lost PSM16 pattern 254: orders %v", orders)
+	}
+}
+
 func TestPSM16(t *testing.T) {
 	raw := psm16Fixture()
 	loaded, err := PSM16(bytes.NewReader(raw), nil)

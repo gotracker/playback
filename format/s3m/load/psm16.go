@@ -9,7 +9,6 @@ import (
 	s3mfile "github.com/gotracker/goaudiofile/music/tracked/s3m"
 	"github.com/gotracker/playback/format/s3m/panning"
 	"github.com/gotracker/playback/format/s3m/volume"
-	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
 	mixVolume "github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/player/feature"
@@ -76,11 +75,6 @@ func PSM16(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	orders = orders[:orderCount]
-	for _, order := range orders {
-		if order < byte(index.NextPattern) && int(order) >= patternCount {
-			return nil, errInvalidModule
-		}
-	}
 
 	var pans []byte
 	if offset := long(head[86:]); offset != 0 {
@@ -121,6 +115,10 @@ func PSM16(reader io.Reader, features []feature.Feature) (song.Data, error) {
 
 		patterns[number] = pattern
 		packed = packed[min(len(packed), (size+15)&^15):]
+	}
+
+	if err := remapPatternOrders(orders, patterns); err != nil {
+		return nil, err
 	}
 
 	var headers []byte

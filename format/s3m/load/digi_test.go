@@ -10,6 +10,7 @@ import (
 	"github.com/gotracker/playback/format/s3m/layout"
 	"github.com/gotracker/playback/format/s3m/panning"
 	"github.com/gotracker/playback/format/s3m/volume"
+	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/note"
@@ -126,6 +127,29 @@ func TestDigiBoosterPlayback(t *testing.T) {
 				cut.GetNote(),
 				got[len(got)-1])
 		}
+	}
+}
+
+func TestDigiBoosterHighPatterns(t *testing.T) {
+	const headerSize, patternSize = 1572, 2 * 64 * 4
+	raw := digiFixture(false, 0, 0)
+	control, err := DigiBooster(bytes.NewReader(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := append(bytes.Clone(raw[:headerSize]), make([]byte, 254*patternSize)...)
+	input[46], input[47], input[48], input[49] = 255, 1, 254, 255
+	input = append(input, raw[headerSize:headerSize+patternSize]...)
+	input = append(input, raw[headerSize:]...)
+	loaded, err := DigiBooster(bytes.NewReader(input), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	orders := loaded.(*layout.Song).OrderList
+	if orders[0] >= index.NextPattern || orders[1] >= index.NextPattern || orders[0] == orders[1] || !slices.Equal(dsmRender(t, loaded, 3), dsmRender(t, control, 3)) {
+		t.Fatalf("lost DigiBooster patterns 254 and 255: orders %v", orders)
 	}
 }
 

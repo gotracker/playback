@@ -42,7 +42,7 @@ func MDL(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	var file itfile.File
 	file.OrderList = info[infoSize : infoSize+count]
 	for _, number := range file.OrderList {
-		if int(number) >= len(patterns) && index.Pattern(number) < index.NextPattern {
+		if int(number) >= len(patterns) {
 			return nil, errors.New("MDL: missing order pattern")
 		}
 	}

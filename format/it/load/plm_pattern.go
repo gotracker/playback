@@ -93,7 +93,7 @@ func plmTimeline(data, placements, pointers []byte, channels int, lengths *[256]
 					cell.What |= itfile.ChannelDataFlagNote
 					cell.Note = itfile.Note(min((key>>4)*12+(key&15)+12, 119))
 					notes[lane] = cell.Note
-				} else if (source[3] == 13 || source[3] == 22) && notes[lane] != 0 {
+				} else if source[3] == 13 && notes[lane] != 0 {
 					cell.What |= itfile.ChannelDataFlagNote
 					cell.Note = notes[lane]
 				}
@@ -139,26 +139,9 @@ func plmTimeline(data, placements, pointers []byte, channels int, lengths *[256]
 		}
 	}
 
-	var instruments [32]byte
-	for line, source := range rows {
-		row := source.(layout.Row[period.Hertz])
-		var starts map[int]int
-		for lane, cell := range row[:channels] {
-			if cell.HasInstrument() {
-				instruments[lane] = cell.Instrument
-			}
-
-			if relative[line]&(1<<lane) != 0 {
-				if starts == nil {
-					starts = make(map[int]int)
-				}
-
-				starts[lane] = int(int64(lengths[instruments[lane]]) * int64(cell.EffectParameter) / 256)
-			}
-		}
-
-		if starts != nil {
-			rows[line] = &sampleStartRow{Row: row, starts: starts}
+	for line, lanes := range relative {
+		if lanes != 0 {
+			rows[line] = &plmOffsetRow{Row: rows[line].(layout.Row[period.Hertz]), relative: lanes, lengths: lengths}
 		}
 	}
 

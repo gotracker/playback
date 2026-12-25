@@ -46,11 +46,6 @@ func DigiBooster(reader io.Reader, features []feature.Feature) (song.Data, error
 	var file modfile.File
 	file.Head.SongLen, file.Head.Order = header.LastOrder+1, header.Orders
 	file.Head.Sig = [4]byte{'0' + header.Channels, 'C', 'H', 'N'}
-	for _, order := range header.Orders[:file.Head.SongLen] {
-		if order > header.LastPat {
-			return nil, errInvalidModule
-		}
-	}
 
 	file.Patterns = make([]modfile.Pattern, int(header.LastPat)+1)
 	for number := range file.Patterns {
@@ -72,6 +67,10 @@ func DigiBooster(reader io.Reader, features []feature.Feature) (song.Data, error
 		}
 
 		file.Patterns[number] = pattern
+	}
+
+	if err := remapPatternOrders(file.Head.Order[:file.Head.SongLen], file.Patterns); err != nil {
+		return nil, err
 	}
 
 	file.Samples = make([]modfile.SampleData, len(header.Length))

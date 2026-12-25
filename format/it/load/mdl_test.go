@@ -206,6 +206,17 @@ func TestMDLExtendedOffset(t *testing.T) {
 	}
 }
 
+func TestMDLMissingPatternNumbers(t *testing.T) {
+	for _, number := range []byte{254, 255} {
+		input := mdlModernModule()
+		orders := bytes.Index(input, []byte("IN")) + 6 + 91
+		input[orders] = number
+		if _, err := MDL(bytes.NewReader(input), nil); err == nil {
+			t.Errorf("accepted missing MDL pattern %d as a playback marker", number)
+		}
+	}
+}
+
 func TestMDLInvalidModule(t *testing.T) {
 	for _, invalid := range []struct {
 		id     string

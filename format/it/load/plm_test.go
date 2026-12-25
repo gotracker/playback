@@ -3,9 +3,11 @@ package load
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"testing"
 
 	"github.com/gotracker/playback/format/it/layout"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/period"
 	"github.com/gotracker/playback/voice/loop"
 )
@@ -102,6 +104,44 @@ func TestPLMRelativeStart(t *testing.T) {
 
 	if audio := renderMDLDBM(t, data, 1); audio[30][0] >= 0 {
 		t.Fatal("50 percent offset must start inside the negative half")
+	}
+}
+
+func TestPLMRelativeStartAfterJump(t *testing.T) {
+	template := plmTestSong(false)
+	long := bytes.Clone(template[154:])
+	copy(long[72+16:], bytes.Repeat([]byte{64}, 16))
+	short := bytes.Clone(long[:72+8])
+	short[63], short[67] = 8, 8
+	play := func(skipped, note, instrument byte) []mixing.StereoFrame {
+		input := make([]byte, 124)
+		copy(input, template[:100])
+		input[59], input[92], input[93], input[94] = 1, 2, 2, 2
+		copy(input[100:], []byte{0, 0, 0, 0, 2, 0, 0, 1})
+		jump := plmTestPattern(2, 1, 0x40, 1, 64, 11, 1, 0x51, skipped, 64, 0, 0)
+		target := plmTestPattern(1, 1, note, instrument, 64, 22, 128)
+		for slot, block := range [][]byte{jump, target, long, short} {
+			binary.LittleEndian.PutUint32(input[108+slot*4:], uint32(len(input)))
+			input = append(input, block...)
+		}
+
+		data, err := PLM(bytes.NewReader(input), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return renderMDLDBM(t, data, 2)
+	}
+
+	for _, note := range []byte{0, 0x40} {
+		control := play(1, note, 0)
+		if control[960+30][0] >= 0 || !slices.Equal(control, play(2, note, 0)) {
+			t.Errorf("skipped instrument changed PLM relative offset for note %x", note)
+		}
+	}
+
+	if audio := play(1, 0x40, 2); audio[960+30][0] <= 0 {
+		t.Fatal("explicit PLM instrument did not override the previous instrument")
 	}
 }
 

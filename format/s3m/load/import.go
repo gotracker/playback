@@ -15,6 +15,42 @@ import (
 
 var errInvalidModule = errors.New("invalid tracker module")
 
+func remapPatternOrders[Pattern any](orders []byte, patterns []Pattern) error {
+	var referenced [256]bool
+	for _, number := range orders {
+		if int(number) >= len(patterns) {
+			return errInvalidModule
+		}
+
+		referenced[number] = true
+	}
+
+	for reserved := int(index.NextPattern); reserved < len(referenced); reserved++ {
+		if !referenced[reserved] {
+			continue
+		}
+
+		free := 0
+		for free < int(index.NextPattern) && referenced[free] {
+			free++
+		}
+
+		if free == int(index.NextPattern) {
+			return errInvalidModule
+		}
+
+		referenced[free] = true
+		patterns[free], patterns[reserved] = patterns[reserved], patterns[free]
+		for position, number := range orders {
+			if int(number) == reserved {
+				orders[position] = byte(free)
+			}
+		}
+	}
+
+	return nil
+}
+
 func importedSong(orders []byte, speed, bpm, pcmChannels, fmChannels int, samples []s3mfile.SCRSFull, signed bool, features []feature.Feature) (*layout.Song, error) {
 	file := s3mfile.File{OrderList: orders, Instruments: samples}
 	file.Head.GlobalVolume, file.Head.MixingVolume = 64, 0xc0

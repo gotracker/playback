@@ -83,36 +83,14 @@ func DTM(reader io.Reader, features []feature.Feature) (song.Data, error) {
 		}
 	}
 
-	var referenced [256]bool
 	for _, number := range orders {
 		if module.patterns[number] == nil {
 			return nil, errInvalidModule
 		}
-
-		referenced[number] = true
 	}
 
-	for reserved := int(index.NextPattern); reserved < len(module.patterns); reserved++ {
-		if !referenced[reserved] {
-			continue
-		}
-
-		free := 0
-		for free < int(index.NextPattern) && referenced[free] {
-			free++
-		}
-
-		if free == int(index.NextPattern) {
-			return nil, errInvalidModule
-		}
-
-		referenced[free] = true
-		module.patterns[free], module.patterns[reserved] = module.patterns[reserved], module.patterns[free]
-		for position, number := range orders {
-			if int(number) == reserved {
-				orders[position] = byte(free)
-			}
-		}
+	if err := remapPatternOrders(orders, module.patterns[:]); err != nil {
+		return nil, err
 	}
 
 	data, err := importedSong(orders, module.speed, bpm, module.channels, 0, nil, true, features)
