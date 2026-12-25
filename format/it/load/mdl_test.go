@@ -176,24 +176,33 @@ func TestMDLKeepVolume(t *testing.T) {
 }
 
 func TestMDLExtendedOffset(t *testing.T) {
-	const offset = 0x12300
 	patterns := make([]byte, 65)
 	patterns[0], patterns[1] = 1, 1
 	sample := make([]byte, 58)
 	sample[0], sample[1], sample[56] = 1, 1, 255
 	binary.LittleEndian.PutUint16(sample[42:], 24000)
-	binary.LittleEndian.PutUint32(sample[44:], offset+256)
-	wave := append(make([]byte, offset), bytes.Repeat([]byte{64}, 256)...)
-	track := mdlTrack(0xef, 61, 1, 14, 0xf1, 0x23, 0xef, 61, 1, 14, 0xf0, 0)
-	input := bytes.Join([][]byte{[]byte("DMDL\x00"), mdlInfo(0), mdlChunk("PA", patterns), track, mdlChunk("IS", sample), mdlChunk("SA", wave)}, nil)
-	data, err := MDL(bytes.NewReader(input), nil)
-	if err != nil {
-		t.Fatal(err)
+	play := func(high, level byte) []mixing.StereoFrame {
+		offset := int(high)<<16 | 0x2300
+		wave := append(make([]byte, offset), bytes.Repeat([]byte{64}, 256)...)
+		binary.LittleEndian.PutUint32(sample[44:], uint32(len(wave)))
+		track := mdlTrack(0xff, 61, 1, level, 14, 0xf0|high, 0x23, 0xef, 61, 1, 14, 0xf0, 0)
+		input := bytes.Join([][]byte{[]byte("DMDL\x00"), mdlInfo(0), mdlChunk("PA", patterns), track, mdlChunk("IS", sample), mdlChunk("SA", wave)}, nil)
+		data, err := MDL(bytes.NewReader(input), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return renderMDLDBM(t, data, 3)
 	}
 
-	audio := renderMDLDBM(t, data, 3)
+	audio := play(1, 0)
 	if audio[100][0] <= 0 || audio[2*960+100][0] <= 0 {
 		t.Fatal("EF1 -23 and EF0 -00 did not both play the sample at 0x12300")
+	}
+
+	quiet := play(1, 64)
+	if !slices.Equal(quiet, play(0, 64)) || quiet[100][0] <= 0 || quiet[100][0] >= audio[100][0] {
+		t.Fatal("explicit volume with EF1 -23 did not match the quieter EF0 -23 control")
 	}
 }
 

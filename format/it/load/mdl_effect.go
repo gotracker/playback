@@ -168,6 +168,11 @@ func convertMDLEffect(number, param byte) mdlEffect {
 }
 
 func applyMDLEffects(cell *channel.Data[period.Hertz], volume, commands, left, right byte) uint16 {
+	if volume != 0 {
+		cell.What |= itfile.ChannelDataFlagVolPan
+		cell.VolPan = byte((int(volume) + 2) / 4)
+	}
+
 	secondNumber := commands >> 4
 	if secondNumber >= 1 && secondNumber <= 6 {
 		secondNumber += 15
@@ -197,11 +202,6 @@ func applyMDLEffects(cell *channel.Data[period.Hertz], volume, commands, left, r
 
 			offset.param = 255
 		}
-	}
-
-	if volume != 0 {
-		cell.What |= itfile.ChannelDataFlagVolPan
-		cell.VolPan = byte((int(volume) + 2) / 4)
 	}
 
 	if second.command == 'D' && first == (mdlEffect{'H', 0}) {

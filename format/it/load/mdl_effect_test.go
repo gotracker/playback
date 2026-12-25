@@ -29,7 +29,9 @@ func TestMDLSimultaneousEffects(t *testing.T) {
 		{"break outranks speed", 80, 0xfd, 0x32, 5, 20, 'C', 32, 0},
 		{"panning and tremolo", 0, 0x48, 96, 0x12, 176, 'R', 0x12, 0},
 		{"offset and shared tremolo", 0, 0x4e, 0xf0, 0x23, -1, 'O', 0x23, 0},
-		{"extended offset", 64, 0x0e, 0xf1, 0x23, -1, 'O', 0x23, 0x123},
+		{"extended offset", 0, 0x0e, 0xf1, 0x23, -1, 'O', 0x23, 0x123},
+		{"extended offset with volume", 64, 0x0e, 0xf1, 0x23, 16, 'O', 0x23, 0x123},
+		{"second offset with volume", 128, 0xe0, 0, 0xf2, 32, 'O', 0, 0x200},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var cell channel.Data[period.Hertz]
