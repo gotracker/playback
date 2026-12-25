@@ -86,7 +86,7 @@ func KarlMorton(reader io.Reader, features []feature.Feature) (song.Data, error)
 	}
 
 	chunk := songs[selected]
-	patterns, restart, err := musPatterns(chunk, mapping)
+	patterns, restart, restartRow, err := musPatterns(chunk, mapping)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +103,7 @@ func KarlMorton(reader io.Reader, features []feature.Feature) (song.Data, error)
 
 	data.Name = string(bytes.TrimRight(chunk[:musNameSize], "\x00"))
 	data.Patterns, data.RestartOrder, data.Amiga = patterns, restart, true
+	data.RestartRow = restartRow
 	data.ChannelSettings[0].Memory.Shared.ModCompatibility = true
 	for lane := range data.ChannelSettings {
 		data.ChannelSettings[lane].InitialPanning = panning.FromMOD([4]byte{64, 192, 192, 64}[lane])
@@ -187,7 +188,7 @@ func musBank(songs, samples [][]byte, selected int) ([]s3mfile.SCRSFull, [32]byt
 	return bank, mapping, nil
 }
 
-func musPatterns(chunk []byte, mapping [32]byte) ([]song.Pattern, index.Order, error) {
+func musPatterns(chunk []byte, mapping [32]byte) ([]song.Pattern, index.Order, index.Row, error) {
 	music := chunk[musHeaderSize:]
 	channels := int(chunk[musSettings+2])
 	restart := binary.LittleEndian.Uint32(chunk[musSettings+6:])
@@ -204,7 +205,7 @@ func musPatterns(chunk []byte, mapping [32]byte) ([]song.Pattern, index.Order, e
 		rowNumber := rows % musRows
 		if rowNumber == 0 {
 			if len(patterns) >= int(index.NextPattern) {
-				return nil, 0, errInvalidModule
+				return nil, 0, 0, errInvalidModule
 			}
 
 			patterns = append(patterns, importedPattern(musRows, musChannels))
@@ -229,7 +230,7 @@ func musPatterns(chunk []byte, mapping [32]byte) ([]song.Pattern, index.Order, e
 					repeats[lane] = pitch & 127
 				} else {
 					if cursor == len(music) {
-						return nil, 0, io.ErrUnexpectedEOF
+						return nil, 0, 0, io.ErrUnexpectedEOF
 					}
 
 					instrument := music[cursor]
@@ -237,7 +238,7 @@ func musPatterns(chunk []byte, mapping [32]byte) ([]song.Pattern, index.Order, e
 					cell[0], cell[1] = pitch, mapping[instrument&31]
 					if instrument&0x80 == 0 {
 						if len(music)-cursor < 2 {
-							return nil, 0, io.ErrUnexpectedEOF
+							return nil, 0, 0, io.ErrUnexpectedEOF
 						}
 
 						cell[2], cell[3] = music[cursor], music[cursor+1]
@@ -262,20 +263,9 @@ func musPatterns(chunk []byte, mapping [32]byte) ([]song.Pattern, index.Order, e
 		rows++
 	}
 
-	last := patterns[len(patterns)-1]
-	if end := (rows - 1) % musRows; end != musRows-1 || restartRow != 0 {
-		for number := end; number < musRows; number++ {
-			row := last[number].(layout.Row)
-			for lane := range row {
-				if !row[lane].HasCommand() {
-					setCommand(row, lane, 'C', byte(restartRow/10*16+restartRow%10))
-					return patterns, restartOrder, nil
-				}
-			}
-		}
-	}
-
-	return patterns, restartOrder, nil
+	last := len(patterns) - 1
+	patterns[last] = patterns[last][:(rows-1)%musRows+1]
+	return patterns, restartOrder, index.Row(restartRow), nil
 }
 
 func musEffect(row layout.Row, lane int, command, param byte) {

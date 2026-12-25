@@ -10,6 +10,8 @@ import (
 	"github.com/gotracker/playback/format/s3m/volume"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/player/feature"
+	"github.com/gotracker/playback/player/machine"
+	"github.com/gotracker/playback/player/machine/settings"
 )
 
 func musTestSong(music []byte) []byte {
@@ -79,7 +81,7 @@ func TestKarlMortonSequences(t *testing.T) {
 
 		if number == 0 {
 			last := data.Patterns[1][2].(layout.Row)
-			if len(data.OrderList) != 2 || data.RestartOrder != 1 || last[0].Note != 0x50 || last[0].MODEffect != 0xf06 || last[1].Command != 'C'-'@' || last[1].Info != 2 {
+			if len(data.OrderList) != 2 || len(data.Patterns[1]) != 3 || data.RestartOrder != 1 || data.RestartRow != 2 || last[0].Note != 0x50 || last[0].MODEffect != 0xf06 || last[1].HasCommand() {
 				t.Fatal("lost cross-pattern repeat, command recall or restart row")
 			}
 		}
@@ -97,6 +99,42 @@ func TestKarlMortonSequences(t *testing.T) {
 		t.Fatalf("expected quieter, flatter second song, energies %v cycles %v",
 			energy,
 			cycles)
+	}
+}
+
+func TestKarlMortonFullFinalRow(t *testing.T) {
+	fixture := musFixture()
+	samples := fixture[bytes.Index(fixture, []byte("SMPL")):]
+	for _, rows := range []int{3, musRows} {
+		music := bytes.Repeat([]byte{13, 1, 18, 2}, rows*musChannels)
+		music[len(music)-1] = 3
+		chunk := musTestSong(music)
+		chunk[musSettings+2], chunk[musSettings+6] = musChannels, 4*musChannels
+		raw := append(musChunk("SONG", chunk), samples...)
+		loaded, err := KarlMorton(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ticks := (rows-1)*2 + 3
+		stmCheckEnd(t, loaded, ticks)
+		var user settings.UserSettings
+		user.Reset()
+		user.SongLoopCount = 1
+		player, err := machine.NewMachine(loaded, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range ticks + 1 {
+			if err := player.Advance(); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if position := player.(stmMachine).GetPosition(); position != (machine.Position{Row: 1}) {
+			t.Fatalf("after %d fully occupied rows, restarted at %+v", rows, position)
+		}
 	}
 }
 
