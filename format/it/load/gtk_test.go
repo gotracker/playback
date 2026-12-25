@@ -220,6 +220,39 @@ func TestGTKOffsetMemoryPlayback(t *testing.T) {
 	}
 }
 
+func TestGTKRelativeTempoVolume(t *testing.T) {
+	module := graoumfSong{version: -4, channels: 1, bpm: 125}
+	pattern := module.pattern([]byte{0, 0, 0xa9, 128, 127}, 1, 1, 5, 0)
+	cell := pattern[0].(*graoumfOffsetRow).PlaybackChannelWithState(0, 0, 0, 6, 150)
+	if !cell.HasVolume() || cell.GetVolume() != 32 {
+		t.Fatal("relative tempo dropped the GTK v4 volume column")
+	}
+}
+
+func TestGTKInheritedOffsetAndTempo(t *testing.T) {
+	const patternStart = gtkHeaderSize + 48 + gtkOrderBytes
+	raw := gtkFixture(2)
+	raw[203], raw[gtkHeaderSize+48+1] = 2, 1
+	patterns := []byte{
+		48, 0, 0x90, 1, 0, 0, 0xa9, 128,
+		48, 1, 0xa8, 1, 0, 0, 0x0f, 150,
+	}
+	data := bytes.Join([][]byte{raw[:patternStart], patterns, raw[patternStart+8:]}, nil)
+	loaded, err := GTK(bytes.NewReader(data), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	audio := graoumfRender(t, loaded, 4)
+	if len(audio) != 960+3*800 {
+		t.Fatalf("relative tempo ignored the previous order: %d frames", len(audio))
+	}
+
+	if audio[960+800+400][0] >= 0 {
+		t.Fatal("the inherited 16-bit sample did not start at frame zero")
+	}
+}
+
 func TestGTKDetectionAndBounds(t *testing.T) {
 	fixture := gtkFixture(4)
 	if _, err := GTK(iotest.OneByteReader(bytes.NewReader(fixture)), nil); err != nil {

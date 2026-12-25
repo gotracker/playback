@@ -250,6 +250,20 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) upda
 	numRowChannels := song.GetRowNumChannels(rowData)
 	rowChannels := min(m.songData.GetNumChannels(), numRowChannels)
 	if row, ok := rowData.(interface {
+		PlaybackChannelWithState(slot, key, instrument, speed, bpm int) song.ChannelData[TVolume]
+	}); ok {
+		for slot := range rowChannels {
+			previous := m.channels[slot].prev
+			cell := row.PlaybackChannelWithState(slot, int(previous.Semitone), previous.InstrumentNumber, m.tempo, m.bpm)
+			if err := m.updateChannelInstructions(index.Channel(slot), cell); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	if row, ok := rowData.(interface {
 		PlaybackChannel(int) song.ChannelData[TVolume]
 	}); ok {
 		for slot := range rowChannels {

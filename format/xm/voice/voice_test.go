@@ -113,6 +113,73 @@ func TestXMSilentLoopLifetime(t *testing.T) {
 	}
 }
 
+func TestXMScalarInstrumentAttack(t *testing.T) {
+	current := makeXMVoice().(*xmVoice[period.Linear])
+	inst := makeXMInstrument()
+	inst.Static.VolumeRampUp = 10000
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.SetSurround(true)
+	gain := current.GetFinalVolume()
+	if gain <= 0 {
+		t.Fatal("expected an audible voice")
+	}
+
+	const blockFrames = 960
+	const attackFrames = 4800
+	for block := range 5 {
+		if current.PrepareVolumeRamp(48000, blockFrames, 1, panning.CompatibleFT2) {
+			t.Fatal("surround voice used stereo ramp")
+		}
+
+		_, stage, ok := current.PrepareBlockVoice()
+		if !ok || stage.Before == nil || stage.Gain != 1 {
+			t.Fatal("missing scalar attack stage")
+		}
+
+		for lane := range 2 {
+			var samples [blockFrames]volume.Volume
+			for frame := range samples {
+				samples[frame] = 1
+			}
+
+			stage.Before.ProcessChannel(lane, samples[:])
+			for frame, sample := range samples {
+				want := gain * volume.Volume(block*blockFrames+frame+1) / attackFrames
+				if sample != want {
+					t.Fatalf("block %d lane %d frame %d: got %g, want %g",
+						block,
+						lane,
+						frame,
+						sample,
+						want)
+				}
+			}
+		}
+	}
+
+	current.Attack()
+	current.SetSurround(false)
+	dry := current.voicer.(sampling.SampleStream).GetSample(sampling.Pos{}).Get(0)
+	if dry == 0 {
+		t.Fatal("expected a nonzero sample before the voice gain")
+	}
+
+	current.PrepareVolumeRamp(48000, blockFrames, 1, panning.Default)
+	if got, want := current.GetSample(sampling.Pos{}).Get(0), dry*(gain/attackFrames); got != want {
+		t.Fatalf("retrigger sample %g, want %g", got, want)
+	}
+
+	inst.Static.VolumeRampUp = 0
+	current.PrepareVolumeRamp(48000, blockFrames, 1, panning.Default)
+	if got, want := current.GetSample(sampling.Pos{}).Get(0), dry*gain; got != want {
+		t.Fatalf("zero attack sample %g, want %g", got, want)
+	}
+}
+
 func TestXMCutAcrossShortBlocks(t *testing.T) {
 	current := makeXMVoice().(*xmVoice[period.Linear])
 	inst := makeXMInstrument()

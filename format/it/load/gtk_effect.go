@@ -49,6 +49,22 @@ func (module *graoumfSong) pattern(data []byte, rows, tracks, eventSize, coding 
 				}
 			}
 
+			falcon := module.version <= graoumfFalconVersion
+			inherited := falcon && event[2]>>4 == 9 && (!cell.HasNote() || event[1] == 0)
+			if inherited || falcon && event[2] == 0xa9 || module.version >= 0 && (event[2] == 0xbe || event[2] == 0xbf) {
+				if offsets == nil {
+					offsets = &graoumfOffsetRow{Row: row, positions: make([]uint16, module.channels), modern: !falcon}
+					pattern[rowNum] = offsets
+				}
+
+				if offsets.dynamic == nil {
+					offsets.dynamic = make(map[int]graoumfCommand)
+					offsets.source = module.playbackSource()
+				}
+
+				offsets.dynamic[lane] = graoumfCommand{cell: *cell, effect: event[2], param: event[3]}
+			}
+
 			if event[2]>>4 == 9 || module.version >= 0 && (event[2] == 0xba || event[2] == 0xbb) {
 				offset := module.offset(event[2], event[3], lastKey[lane], lastInst[lane])
 				cell.What |= itfile.ChannelDataFlagCommand
@@ -74,6 +90,21 @@ func (module *graoumfSong) pattern(data []byte, rows, tracks, eventSize, coding 
 	}
 
 	return pattern
+}
+
+func (module *graoumfSong) playbackSource() *graoumfSong {
+	if module.playback == nil {
+		source := &graoumfSong{version: module.version}
+		source.file.Instruments = module.file.Instruments
+		source.file.Samples = make([]itfile.FullSample, len(module.file.Samples))
+		for slot, sample := range module.file.Samples {
+			source.file.Samples[slot].Header = sample.Header
+		}
+
+		module.playback = source
+	}
+
+	return module.playback
 }
 
 func (module *graoumfSong) sample(key, number byte) *itfile.Sample {

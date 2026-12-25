@@ -56,6 +56,47 @@ type graoumfOffsetRow struct {
 	layout.Row[period.Hertz]
 	positions []uint16
 	modern    bool
+	source    *graoumfSong
+	dynamic   map[int]graoumfCommand
+}
+
+type graoumfCommand struct {
+	cell          channel.Data[period.Hertz]
+	effect, param byte
+}
+
+func (row *graoumfOffsetRow) PlaybackChannelWithState(lane, key, inst, speed, bpm int) song.ChannelData[volume.Volume] {
+	command, ok := row.dynamic[lane]
+	if !ok {
+		return row.PlaybackChannel(lane)
+	}
+
+	cell := command.cell
+	if cell.HasNote() {
+		key = int(cell.Note)
+	}
+
+	if cell.HasInstrument() {
+		inst = int(cell.Instrument)
+	}
+
+	if key < 0 || key >= 120 {
+		key = 0
+	}
+
+	if command.effect>>4 == 9 {
+		offset := row.source.offset(command.effect, command.param, byte(key), byte(inst))
+		return graoumfOffsetCell{Data: row.Row[lane], offset: uint16(offset)}
+	}
+
+	if command.effect == 0xa9 {
+		cell = row.Row[lane]
+	}
+
+	source := *row.source
+	source.speed, source.bpm = speed, bpm
+	source.effect(&cell, command.effect, command.param, byte(key), byte(inst))
+	return cell
 }
 
 func (row *graoumfOffsetRow) PlaybackChannel(lane int) song.ChannelData[volume.Volume] {

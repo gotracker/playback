@@ -34,11 +34,24 @@ func (v *xmVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 		profile = panning.Default
 	}
 
+	var duration uint16
 	if v.inst != nil {
-		v.SetVolumeRampUp(v.inst.Static.VolumeRampUp)
+		duration = v.inst.Static.VolumeRampUp
 	}
 
-	return v.PrepareRamp(rate, frames, v.GetFinalVolume(), preamp, v.GetFinalPan(), profile)
+	gain := v.GetFinalVolume()
+	v.SetVolumeRampUp(duration)
+	stereo := v.PrepareRamp(rate, frames, gain, preamp, v.GetFinalPan(), profile)
+	switch {
+	case frames <= 0 || preamp == 0 || v.IsMuted() || !v.IsActive():
+		v.scalar = scalarAttack{}
+	case stereo:
+		v.scalar = scalarAttack{target: gain}
+	default:
+		v.scalar.prepare(int(rate), frames, duration, gain)
+	}
+
+	return stereo
 }
 
 func (v *xmVoice[TPeriod]) sampleGain() volume.Volume {
@@ -98,6 +111,10 @@ func (v *xmVoice[TPeriod]) GetSample(pos sampling.Pos) volume.Matrix {
 	}
 
 	vol := v.sampleGain()
+	if v.scalar.length > 0 {
+		vol = v.scalar.next(0)
+	}
+
 	wet := dry.Apply(vol)
 	if v.voiceFilter != nil {
 		wet = v.voiceFilter.Filter(wet)
@@ -123,6 +140,10 @@ func (v *xmVoice[TPeriod]) PrepareMonoVoice() (mixing.MonoSource, mixing.MonoSta
 	}
 
 	stage, ok := mixing.NewMonoStage(nil, v.sampleGain(), v.voiceFilter)
+	if v.scalar.length > 0 {
+		stage.Gain, stage.Before = 1, &v.scalar
+	}
+
 	return source, stage, ok
 }
 
@@ -133,5 +154,9 @@ func (v *xmVoice[TPeriod]) PrepareBlockVoice() (mixing.BlockSource, mixing.Block
 	}
 
 	stage, ok := mixing.NewBlockStage(nil, v.sampleGain(), v.voiceFilter)
+	if v.scalar.length > 0 {
+		stage.Gain, stage.Before = 1, &v.scalar
+	}
+
 	return source, stage, ok
 }

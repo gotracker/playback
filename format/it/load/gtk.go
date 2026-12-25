@@ -40,6 +40,7 @@ type graoumfSong struct {
 	patterns []song.Pattern
 	bpm      int
 	speed    int
+	playback *graoumfSong
 }
 
 func GTK(reader io.Reader, features []feature.Feature) (song.Data, error) {

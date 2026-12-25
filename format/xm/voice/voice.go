@@ -45,6 +45,7 @@ type xmVoice[TPeriod Period] struct {
 	fadeoutActive func() bool
 	surround      bool
 	component.SampleRamp
+	scalar             scalarAttack
 	cubicInterpolation bool
 	resampler          *sampling.Resampler
 	paula              *sampling.PaulaSettings
@@ -104,6 +105,7 @@ func (v *xmVoice[TPeriod]) bindCallbacks() {
 
 func (v *xmVoice[TPeriod]) doAttack() {
 	v.RestartSampleRamp()
+	v.scalar = scalarAttack{}
 	v.vol0Opt.Reset()
 	v.autoVibrato.ResetAutoVibrato()
 
@@ -388,6 +390,7 @@ func (v *xmVoice[TPeriod]) cloneInto(vv *xmVoice[TPeriod]) *xmVoice[TPeriod] {
 		KeyModulator:       vv.KeyModulator,
 		fadeoutActive:      vv.fadeoutActive,
 		SampleRamp:         v.SampleRamp,
+		scalar:             v.scalar,
 		sampleRate:         v.sampleRate,
 		cubicInterpolation: v.cubicInterpolation,
 		resampler:          v.resampler,
