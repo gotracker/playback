@@ -68,6 +68,35 @@ func TestFTMNested(t *testing.T) {
 	}
 }
 
+func TestFTMSameTickVoiceCommands(t *testing.T) {
+	const (
+		play       = 18
+		stop       = 19
+		selectLane = 56
+	)
+	var effects [64][]byte
+	effects[0] = []byte{
+		stop, 0, 0, 0,
+		play, 0, 0, 0,
+		selectLane, 0, 0, 7,
+		play, 0, 0, 0,
+		stop, 0, 0, 0,
+	}
+	var voices [ftmChannels]ftmVoice
+	voices[0].active = true
+	var event ftmTick
+	budget := len(effects[0]) / 4
+	if err := voices[0].run(&voices, &effects, &event, &budget); err != nil {
+		t.Fatal(err)
+	}
+
+	if event.play != 1<<0 || event.cut != 1<<7 {
+		t.Fatalf("want play on lane 0 and stop on lane 7, got play=%08b stop=%08b",
+			event.play,
+			event.cut)
+	}
+}
+
 func TestFTMEffectTiming(t *testing.T) {
 	script := []byte{60, 0, 0, 3, 1, 0, 0, 49, 60, 0, 0, 2, 5, 0, 0, 0}
 	raw := ftmFixture(2, script)

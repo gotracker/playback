@@ -116,8 +116,10 @@ func (voice *ftmVoice) run(voices *[ftmChannels]ftmVoice, effects *[64][]byte, e
 				voice.line = low
 			}
 		case 18:
+			event.cut &^= 1 << lane
 			event.play |= 1 << lane
 		case 19:
+			event.play &^= 1 << lane
 			event.cut |= 1 << lane
 		case 23, 25, 26:
 			pitch := low * (ftmPitchUnits / 8)
