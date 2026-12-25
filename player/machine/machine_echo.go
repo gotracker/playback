@@ -331,6 +331,10 @@ func (processor *echoSlot) parameter(parameter int) (float32, bool) {
 }
 
 func (processor *echoSlot) SetParameter(parameter int, value float32) bool {
+	if adapter, ok := processor.processor.(*plugin.VST2); ok {
+		return adapter.SetParameter(parameter, value)
+	}
+
 	if processor.processor != nil {
 		if !processor.processor.SetParameter(parameter, value) {
 			return false

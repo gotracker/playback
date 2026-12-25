@@ -722,6 +722,66 @@ func TestMPTMQuantizedSlide(t *testing.T) {
 	}
 }
 
+type mptVST struct {
+	seekVST
+	values []float32
+}
+
+func (host *mptVST) ResolveVST2(plugin.VST2Identity) (func() (plugin.VST2Instance, error), bool) {
+	return func() (plugin.VST2Instance, error) { return host, nil }, true
+}
+
+func (host *mptVST) SetParameter(_ int, value float32) error {
+	host.values = append(host.values, value)
+	return nil
+}
+
+func TestMPTMVSTSlide(t *testing.T) {
+	base := mptInstrumentSong(t, 60, 8000)
+	for _, test := range []struct {
+		initial, effective float32
+		saved              bool
+	}{
+		{2, 1, false}, {-1, 0, false}, {float32(math.NaN()), 0, false},
+		{float32(math.Inf(1)), 0, false}, {2, 1, true},
+	} {
+		target := 1 - test.effective
+		value := uint16(target * 999)
+		fields := append(mptSongFields(), mptOverlay([]byte{0x82, 0x33, 0xfb, 1, byte(value >> 8), byte(value), 0, 0, 0, 0}))
+		data, _, err := format.LoadFromReader("mptm", bytes.NewReader(mptModule(base, mptBlock("mptm", fields...))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		saved := &filter.SavedPlugin{}
+		copy(saved.Type[:], "PtsV")
+		if test.saved {
+			saved.Data = binary.LittleEndian.AppendUint32(make([]byte, 4), math.Float32bits(test.initial))
+		}
+
+		data.(*layout.Song[period.Hertz]).FilterPlugins = map[int]filter.Info{0: {Saved: saved}}
+		var host mptVST
+		player, err := machine.NewMachine(data, settings.UserSettings{VST2Host: &host})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !test.saved && !player.(machine.PluginControl).SetPluginParameter(1, 0, test.initial) {
+			t.Fatal("VST2 parameter write")
+		}
+
+		for range 2 {
+			if err = player.Tick(pullOutput(8000)); err != nil {
+				break
+			}
+		}
+
+		if err != nil || !slices.Equal(host.values, []float32{test.effective, 0.5, target}) {
+			t.Error("VST2 slide", test, host.values, err)
+		}
+	}
+}
+
 func TestMPTMParameterFallback(t *testing.T) {
 	base := mptInstrumentSong(t, 60, 8000)
 	fields := append(mptSongFields(), mptOverlay([]byte{0x82, 11, 0xfb, 2, 2, 0, 0, 0, 0}))

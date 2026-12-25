@@ -71,6 +71,7 @@ type VST2 struct {
 	messages      [][3]byte
 	midi          VST2MIDI
 	events        []MIDIEvent
+	parameters    map[int]float32
 	failed        bool
 }
 
@@ -160,7 +161,7 @@ func (adapter *VST2) Close() error {
 
 	instance := adapter.instance
 	adapter.instance, adapter.failed, adapter.messages = nil, true, nil
-	adapter.midi, adapter.events = nil, nil
+	adapter.midi, adapter.events, adapter.parameters = nil, nil, nil
 	return instance.Close()
 }
 
@@ -188,13 +189,38 @@ func (adapter *VST2) LatencyFrames() int {
 func (adapter *VST2) Bypassed() bool  { return adapter.failed }
 func (adapter *VST2) HasOutput() bool { return adapter.info.Outputs > 0 }
 
+func (adapter *VST2) GetParameter(index int) (float32, bool) {
+	if adapter.failed || index < 0 || index >= adapter.info.Parameters {
+		return 0, false
+	}
+
+	if source, ok := adapter.instance.(interface{ GetParameter(int) (float32, bool) }); ok {
+		if value, available := source.GetParameter(index); available {
+			return normalized(value), true
+		}
+	}
+
+	value, ok := adapter.parameters[index]
+	return value, ok
+}
+
 func (adapter *VST2) SetParameter(index int, value float32) bool {
 	if adapter.failed || index < 0 || index >= adapter.info.Parameters {
 		return false
 	}
 
-	adapter.failed = adapter.instance.SetParameter(index, normalized(value)) != nil
-	return !adapter.failed
+	value = normalized(value)
+	if err := adapter.instance.SetParameter(index, value); err != nil {
+		adapter.failed = true
+		return false
+	}
+
+	if adapter.parameters == nil {
+		adapter.parameters = make(map[int]float32)
+	}
+
+	adapter.parameters[index] = value
+	return true
 }
 
 func (adapter *VST2) SendMIDI(message [3]byte) {
