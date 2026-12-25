@@ -66,9 +66,11 @@ type OPL2OperatorData struct {
 
 // OPL2 is an OPL2/Adlib instrument
 type OPL2 struct {
-	Modulator OPL2OperatorData
-	Carrier   OPL2OperatorData
-	RhythmBit uint8
+	Modulator     OPL2OperatorData
+	Carrier       OPL2OperatorData
+	RhythmBit     uint8
+	ChannelDetune bool
+	ZeroHzStop    bool
 
 	// ModulationFeedback returns the modulation feedback
 	ModulationFeedback uint8
@@ -78,7 +80,7 @@ type OPL2 struct {
 }
 
 func (OPL2) GetLength() sampling.Pos {
-	return sampling.Pos{Pos: math.MaxInt64}
+	return sampling.Pos{Pos: math.MaxInt}
 }
 
 // GetReg20 calculates the Register 0x20 value

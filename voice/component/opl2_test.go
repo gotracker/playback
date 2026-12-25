@@ -31,6 +31,46 @@ func (writes *rhythmWrites) WriteReg(reg uint32, value uint8) {
 	}
 }
 
+func TestImportedFMPitchAndRelease(t *testing.T) {
+	var base uint16
+	for offset := range uint8(4) {
+		for _, zeroHz := range []bool{false, true} {
+			writes := make(oplWrites)
+			var voice testFM
+			patch := OPL2Registers{FNumberOffset: offset, ZeroHzStop: zeroHz}
+			voice.Setup(nil, 8, patch, s3mPeriod.S3MAmigaConverter, 8363, 64)
+			voice.BindOPL3(&OPL3Slots{Chip: writes})
+			voice.DeferredAttack()
+			for tick := range 3 {
+				voice.Advance(1, 856)
+				pitch := uint16(writes[0xa0]) | uint16(writes[0xb0]&3)<<8
+				if offset == 0 && !zeroHz && tick == 0 {
+					base = pitch
+				}
+
+				if pitch != base+uint16(offset) || writes[0xb0]&0x20 == 0 {
+					t.Fatalf("offset %d: pitch %d",
+						offset,
+						pitch)
+				}
+			}
+
+			low, high := writes[0xa0], writes[0xb0]&^0x20
+			if zeroHz {
+				low, high = 0, 0
+			}
+
+			voice.DeferredRelease()
+			voice.Advance(1, 856)
+			if writes[0xa0] != low || writes[0xb0] != high {
+				t.Fatalf("zero Hz %t: released registers %x",
+					zeroHz,
+					writes)
+			}
+		}
+	}
+}
+
 func TestOPL2Rhythm(t *testing.T) {
 	writes := &rhythmWrites{oplWrites: make(oplWrites)}
 	registers := writes.oplWrites

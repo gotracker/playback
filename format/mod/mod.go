@@ -12,13 +12,15 @@ import (
 
 type format struct {
 	common.Format
-	soundtracker bool
+	variant string
 }
 
 var (
 	// MOD is the exported interface to the MOD file loader
 	MOD = format{}
-	STK = format{soundtracker: true}
+	STK = format{variant: "stk"}
+	NST = format{variant: "nst"}
+	WOW = format{variant: "wow"}
 )
 
 // Load loads an MOD file into a playback system
@@ -33,8 +35,15 @@ func (f format) Load(filename string, features []feature.Feature) (song.Data, er
 
 // LoadFromReader loads a MOD file on a reader into a playback system
 func (f format) LoadFromReader(r io.Reader, features []feature.Feature) (song.Data, error) {
-	if f.soundtracker {
+	switch f.variant {
+	case "stk":
 		return load.Soundtracker(r, features)
+
+	case "nst":
+		return load.NoiseTracker(r, features)
+
+	case "wow":
+		return load.WOW(r, features)
 	}
 
 	// we really just load the mod into an S3M layout, since S3M is essentially a superset

@@ -28,6 +28,10 @@ func (user *UserSettings) prepareFM(data song.Data) (song.Data, FMMode) {
 	case user.OpenMPTOPL3:
 		return data, FMOPL3
 	default:
+		if arrangement, ok := data.(interface{ RequiresOPL3() bool }); ok && arrangement.RequiresOPL3() {
+			return data, FMOPL3
+		}
+
 		return data, FMOPL2
 	}
 }

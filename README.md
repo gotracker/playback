@@ -14,11 +14,28 @@ It's an embeddable tracked music player written in Go.
 
 Files from/of the following formats/trackers:
 * S3M - ScreamTracker 3
-* MOD - Protracker/Fasttracker/Startrekker (_internally up-converted to S3M_)
+* MOD - ProTracker, FastTracker, Startrekker, NoiseTracker and Mod's Grave (WOW)
 * M15 / STK - 15-sample Soundtracker
-* XM - Fasttracker II
-* IT - Impulse Tracker
+* XM - FastTracker II, including OggMod samples (`oxm`)
+* IT - Impulse Tracker modules and projects (`itp`)
 * MPTM - OpenMPT modules with supported sequences, parameter controls and tunings
+
+Playback also imports these formats into its tracker engines:
+
+| Family | Formats and reader hints |
+| --- | --- |
+| FM and mixed PCM/FM | Composer 667 (`667`), CDFM Composer 670 (`c67`), FM Tracker (`fmt`) |
+| Compressed modules | Un4seen MO3 (`mo3`), Galaxy Sound System (`am`, `amff`, `j2b`) |
+| Apple IIgs | SoundSmith (`ss`), MegaTracker (`mtp`) |
+| Shared suffixes | ASYLUM (`amf`), DSMI (`amf`, `dmf`), X-Tracker (`dmf`), Extreme's Tracker and Velvet Studio (`ams`), DSIK and Dynamic Studio (`dsm`), Epic MASI and PSM16 (`psm`) |
+| MOD relatives | SoundTracker 2.6 and Ice Tracker (`st26`, `ice`), SoundFX and MultiMedia Sound (`sfx`, `sfx2`, `mms`), TCB Tracker (`tcb`, `mod`), ChipTracker (`mod`), NoiseRunner (`nru`), UNIC (`unic`), ProTracker 3.6 (`pt36`) |
+| Amiga and Atari | Future Composer (`fc`, `fc13`, `fc14`, `smod`), Graoumf Tracker (`gtk`, `gt2`), OctaMED and MED Soundstudio (`med`), DigiBooster (`digi`) and Pro (`dbm`), Oktalyzer (`okt`), Digital Tracker (`dtm`), Symphonie (`symmod`), Soundtracker Pro II (`stp`), Face The Music (`ftm`) |
+| PC trackers | Scream Tracker 2 (`stm`), STMIK (`stx`), MultiTracker (`mtm`), Digitrakker (`mdl`), Farandole Composer (`far`), PolyTracker (`ptm`), UltraTracker (`ult`), MadTracker 2 (`mt2`), General Digital Music (`gdm`), Imago Orpheus (`imf`), Disorder Tracker 2 (`plm`), Composer and UNIS 669 (`669`), Real Tracker 2 (`rtm`), Chuck Biscuits / Black Artist (`cba`), EasyTrax (`etx`) |
+| Other formats | Karl Morton (`mus`), Digital Symphony (`dsym`), Astroidea XMF (`xmf`), Puma Tracker (`puma`), Game Music Creator (`gmc`), Images Music System (`ims`) |
+
+The `fst` hint selects ProTracker's MOD reader. `nst` and `wow` request
+validated NoiseTracker and eight-channel WOW layouts. Automatic detection
+also recognizes these layouts in files named `.mod`.
 
 ## What systems does it work on?
 
@@ -35,7 +52,66 @@ Not well, but it's good enough to play some moderately complex stuff.
 
 Take a look at a few examples provided in the [internal/examples](internal/examples) folder. They will be able to show a start-to-finish example of the player, final stage mixing, and format conversion code in action.
 
-`format.Load` and `format.LoadFromReader("", reader)` try each decoder in order. If none succeeds, a recognized file signature gives you that decoder's error. Unrecognized data returns `unsupported format`. To request a specific decoder, pass a hint such as `format.LoadFromReader("xm", reader)`.
+`format.Load` and `format.LoadFromReader("", reader)` select candidate readers
+by content, even for a renamed file. A hint such as `.AmF` limits the search
+to the corresponding readers. If none succeeds, a recognized signature gives
+you that decoder's error. Unrecognized data returns `unsupported format`.
+
+### Subsongs and companion files
+
+Import `github.com/gotracker/playback/player/feature` to select a zero-based
+subsong in MASI, MED, DBM, Karl Morton MUS or MPTM. Without a selection, MPTM
+uses the saved sequence and the other formats play the first subsong.
+
+```go
+data, loader, err := format.Load("collection.med", feature.Sequence{Index: 1})
+```
+
+ITP instruments and SoundSmith or MegaTracker sample banks require an
+explicit `feature.ResourceResolver`. Neither loading a path nor loading a
+stream grants access to neighboring files. Companion names come from the
+song and may be absolute or contain parent directories. Match them against
+approved resources rather than passing them directly to `os.Open`.
+
+```go
+bank := map[string][]byte{"DOC.DATA": bankBytes}
+resources := feature.ResourceResolver{
+		ModuleName: "song.ss",
+		Open: func(name string) (io.ReadCloser, error) {
+				raw, ok := bank[name]
+				if !ok {
+						return nil, fs.ErrNotExist
+				}
+				return io.NopCloser(bytes.NewReader(raw)), nil
+		},
+}
+data, loader, err := format.LoadFromReader("ss", reader, resources)
+```
+
+The example uses `bytes`, `io` and `io/fs`. The resolver closes each returned
+stream. `ModuleName` enables bank names derived from the song name. The
+Apple IIgs readers also try `DOC.DATA` and individual ASIF instruments.
+ITP accepts ITI, ITS and 8- or 16-bit PCM WAVE resources. Use `errors.Is(err,
+fs.ErrNotExist)` to detect missing resources.
+
+### Import limits
+
+Imports preserve the playable arrangement within the target engine's
+pattern, instrument and sample limits. Some commands are translated to the
+nearest supported effect. A successful import does not imply support for
+every editor extension, script or external device. In particular:
+
+* Composer 667 uses both OPL3 banks by default on FM-capable platforms. An
+	explicitly selected hardware profile can impose a lower voice limit.
+* OggMod limits decoded sample data to 64 MiB per sample and 256 MiB per
+	bank. Chained Vorbis streams are not supported.
+* MO3 imports tracker events and sample banks, not saved plugin extensions.
+	ITP does not restore external plugins or XI and PAT instruments.
+* Encrypted MASI, packed STX samples, MED ADPCM and DBM MPEG banks are not
+	supported. GT2, MT2 and Symphonie require embedded samples. MT2 plugin
+	automation and Symphonie DSP automation are not rendered.
+* Future Composer expands programs with a bounded tick count. Face The Music
+	uses embedded samples and supports a subset of its scripting commands.
 
 ### OpenMPT modules
 

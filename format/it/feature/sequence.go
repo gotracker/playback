@@ -1,5 +1,5 @@
 package feature
 
-type Sequence struct {
-	Index int
-}
+import playerFeature "github.com/gotracker/playback/player/feature"
+
+type Sequence = playerFeature.Sequence
