@@ -155,6 +155,9 @@ func validVorbisCodebooks(setup []byte) bool {
 		budget -= values
 		if lookup == 1 {
 			values = int(math.Pow(float64(entries), 1/float64(dimensions)))
+			if math.Pow(float64(values+1), float64(dimensions)) <= float64(entries) {
+				values++
+			}
 		}
 
 		offset += 64

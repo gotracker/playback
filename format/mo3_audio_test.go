@@ -39,7 +39,7 @@ func mo3TestPage(serial, number, flags, frames byte, packets ...[]byte) []byte {
 	return page
 }
 
-func mo3TestVorbis() []byte {
+func mo3TestVorbis(cubic ...int) []byte {
 	identification := make([]byte, 30)
 	copy(identification, "\x01vorbis")
 	identification[11], identification[28], identification[29] = 1, 0x66, 1
@@ -60,7 +60,20 @@ func mo3TestVorbis() []byte {
 		}
 	}
 
-	put(0, 8)
+	put(len(cubic), 8)
+	for _, root := range cubic {
+		entries := root * root * root
+		put(0x564342, 24)
+		put(3, 16)
+		put(entries, 24)
+		put(2, 2)
+		put(1, 6)
+		put(1, 6)
+		put(0, entries-2)
+		put(1, 4)
+		put(0, 64+4+1+root)
+	}
+
 	put(0x564342, 24)
 	put(1, 16)
 	put(2, 24)
@@ -77,6 +90,17 @@ func mo3TestVorbis() []byte {
 	put(0, 6+1+16+16+8)
 	put(1, 1)
 	return append(mo3TestPage(7, 0, 2, 0, identification), mo3TestPage(7, 1, 0, 0, comment, setup)...)
+}
+
+func TestMO3VorbisCubicCodebook(t *testing.T) {
+	for _, root := range []int{3, 4, 5, 6, 7, 8, 9, 10} {
+		payload := append(mo3TestVorbis(root), mo3TestPage(7, 2, 4, 32, []byte{0}, []byte{0})...)
+		music := mo3TestMusic(2, 1, 8, 0, 1, []byte{0})
+		music = append(music, mo3TestSample(0x3000, 32, int32(len(payload)))...)
+		if _, err := readMO3(bytes.NewReader(mo3Fixture(5, music, payload)), nil); err != nil {
+			t.Errorf("%d cubed entries: %v", root, err)
+		}
+	}
 }
 
 func TestMO3Codecs(t *testing.T) {

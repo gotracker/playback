@@ -164,6 +164,7 @@ func stmSong(name, orders []byte, timing, version, level byte, patterns []song.P
 	data.InitialBPM = bpm
 	data.Timing.Fraction = tempo % song.TempoPrecision
 	data.Patterns = patterns
+	data.ChannelSettings[0].Memory.Shared.ST2Vibrato = true
 	return data, nil
 }
 

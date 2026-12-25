@@ -124,6 +124,43 @@ func TestSTM(t *testing.T) {
 	}
 }
 
+func TestSTMAndSTXVibratoDepth(t *testing.T) {
+	for _, packed := range []bool{false, true} {
+		load := func(param byte) *layout.Song {
+			t.Helper()
+			var loaded song.Data
+			var err error
+			wave := bytes.Repeat([]byte{64, 64, 192, 192}, 4)
+			if packed {
+				raw := stxFixture(false)
+				raw[43], raw[378], raw[379] = 0x60, 8, param
+				copy(raw[1056:], wave)
+				loaded, err = STX(bytes.NewReader(raw), nil)
+			} else {
+				raw := stmFixture(21, 99)
+				raw[1170], raw[1171] = 0x88, param
+				copy(raw[0x700:], wave)
+				loaded, err = STM(bytes.NewReader(raw), nil)
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return loaded.(*layout.Song)
+		}
+
+		actual := load(0x43)
+		regular, doubled := load(0x43), load(0x46)
+		regular.ChannelSettings[0].Memory.Shared.ST2Vibrato = false
+		doubled.ChannelSettings[0].Memory.Shared.ST2Vibrato = false
+		got := dsmRender(t, actual, 6)
+		if !slices.Equal(got, dsmRender(t, doubled, 6)) || slices.Equal(got, dsmRender(t, regular, 6)) {
+			t.Fatalf("STX=%t: H43 did not apply double vibrato depth", packed)
+		}
+	}
+}
+
 func stmCheckEnd(t *testing.T, data song.Data, ticks int) {
 	t.Helper()
 	var user settings.UserSettings
