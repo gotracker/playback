@@ -83,6 +83,12 @@ func (cell mdlPlaybackCell) RowStart(lane index.Channel, player mdlMachine) erro
 	}
 
 	if cell.offset != 0 {
+		memory, err := machine.GetChannelMemory[*channel.Memory](player, lane)
+		if err != nil {
+			return err
+		}
+
+		memory.SampleOffsetUnits(cell.offset)
 		return player.SetChannelPos(lane, sampling.Pos{Pos: int(cell.offset) << 8})
 	}
 

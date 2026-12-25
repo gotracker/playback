@@ -24,8 +24,8 @@ func (e SampleOffset) RowStart(ch index.Channel, m machine.Machine[period.Amiga,
 		return err
 	}
 
-	xx := mem.SampleOffset(DataEffect(e))
-	start := mem.applyOffset(int(xx) * 0x100)
+	units := mem.SampleOffsetUnits(uint16(e))
+	start := mem.applyOffset(int(units) * 0x100)
 	if !mem.offsetNote {
 		return nil
 	}

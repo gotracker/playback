@@ -98,6 +98,36 @@ func TestMEDPlayback(t *testing.T) {
 	}
 }
 
+func TestMEDRelativeOffset(t *testing.T) {
+	for _, inst := range []byte{0, 1} {
+		data := medTestSong(nil, 2, "Relative")
+		medTestWord(data, 556, 2)
+		data = medTestSections(data, 0, []int{1, 0})
+		block := len(data)
+		data = medTestBlock(data, 0, 0, 1, 1, 13, inst, 0x29, 1)
+		info := len(data)
+		medTestOffset(data, block+4, info)
+		data = append(data, make([]byte, 36)...)
+		medTestOffset(data, info+16, len(data))
+		data = append(data, make([]byte, 4)...)
+		medTestOffset(data, len(data)-4, len(data))
+		data = append(data, 2)
+		data = medTestBlock(data, 0, 1, 1, 1, 13, 1, 0, 0)
+		pcm := append(bytes.Repeat([]byte{64}, 1024), bytes.Repeat([]byte{192}, 1024)...)
+		data = medTestBank(data, 0, pcm)
+		medTestWord(data, 52+2, 0)
+		loaded, err := MED(bytes.NewReader(data), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		audio := medRender(t, loaded, 4)
+		if audio[1][700][0] <= 0 || audio[3][700][0] >= 0 {
+			t.Fatalf("instrument %d: expected opposite sample halves, got %v and %v", inst, audio[1][700], audio[3][700])
+		}
+	}
+}
+
 func TestMEDSubsongPlayback(t *testing.T) {
 	data := medTestBank(medTestNotes(3), 0, bytes.Repeat([]byte{64}, 16))
 	second := len(data)

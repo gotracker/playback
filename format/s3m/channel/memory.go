@@ -18,7 +18,7 @@ type Memory struct {
 	vibratoFine    bool
 	tremoloSpeed   memory.Value[DataEffect]
 	tremoloDepth   memory.Value[DataEffect]
-	sampleOffset   memory.Value[DataEffect]
+	sampleOffset   memory.Value[uint16]
 	noteOffset     int
 	offsetNote     bool
 	tempo          memory.Value[DataEffect]
@@ -119,6 +119,10 @@ func (m *Memory) applyOffset(offset int) int {
 }
 
 func (m *Memory) SampleOffset(input DataEffect) DataEffect {
+	return DataEffect(m.SampleOffsetUnits(uint16(input)))
+}
+
+func (m *Memory) SampleOffsetUnits(input uint16) uint16 {
 	return m.sampleOffset.Coalesce(input)
 }
 

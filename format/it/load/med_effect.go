@@ -134,34 +134,15 @@ func (module *medSong) effect(cell *medCell, command, param byte, extra []byte, 
 		}
 
 	case 0x29:
-		if extra != nil && extra[position] != 0 && cell.Instrument != 0 && cell.Instrument <= module.settings[283] {
-			medRelativeOffset(module, cell, param, extra[position])
+		if extra != nil && extra[position] != 0 && cell.HasNote() && cell.Note < 120 {
+			fraction := min(255, int(param)*256/int(extra[position]))
+			medCommand(cell, '@'+medRelativeOffset, byte(fraction))
 		}
 
 	case 0x2e:
 		pan := int(int8(param))
 		if pan >= -16 && pan <= 16 {
 			medCommand(cell, 'X', byte(min(255, (pan+16)*8)))
-		}
-	}
-}
-
-func medRelativeOffset(module *medSong, cell *medCell, numerator, denominator byte) {
-	pointers := medRange(module.data, medOffset(module.header[24:]), int(cell.Instrument)*4)
-	if pointers == nil {
-		return
-	}
-
-	header := medRange(module.data, medOffset(pointers[len(pointers)-4:]), 6)
-	if header == nil || medWord(header[4:]) != 0 {
-		return
-	}
-
-	length := medOffset(header)
-	if length > 0 && length <= len(module.data) {
-		offset := int64(length) * int64(numerator) / int64(denominator) / 256
-		if offset > 0 {
-			medCommand(cell, 'O', byte(min(offset, 255)))
 		}
 	}
 }

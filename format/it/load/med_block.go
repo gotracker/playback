@@ -171,6 +171,18 @@ func (module *medSong) patterns(orders *medOrders) ([]song.Pattern, int, error) 
 		patterns = append(patterns, pattern)
 	}
 
+	for _, pattern := range patterns {
+		for line, target := range pattern {
+			row := target.(layout.Row[period.Hertz])
+			for _, cell := range row {
+				if cell.Effect == medRelativeOffset {
+					pattern[line] = &medOffsetRow{Row: row}
+					break
+				}
+			}
+		}
+	}
+
 	return patterns, channels, nil
 }
 

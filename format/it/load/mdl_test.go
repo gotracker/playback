@@ -184,14 +184,16 @@ func TestMDLExtendedOffset(t *testing.T) {
 	binary.LittleEndian.PutUint16(sample[42:], 24000)
 	binary.LittleEndian.PutUint32(sample[44:], offset+256)
 	wave := append(make([]byte, offset), bytes.Repeat([]byte{64}, 256)...)
-	input := bytes.Join([][]byte{[]byte("DMDL\x00"), mdlInfo(0), mdlChunk("PA", patterns), mdlTrack(0xef, 61, 1, 14, 0xf1, 0x23), mdlChunk("IS", sample), mdlChunk("SA", wave)}, nil)
+	track := mdlTrack(0xef, 61, 1, 14, 0xf1, 0x23, 0xef, 61, 1, 14, 0xf0, 0)
+	input := bytes.Join([][]byte{[]byte("DMDL\x00"), mdlInfo(0), mdlChunk("PA", patterns), track, mdlChunk("IS", sample), mdlChunk("SA", wave)}, nil)
 	data, err := MDL(bytes.NewReader(input), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if audio := renderMDLDBM(t, data, 1); audio[100][0] <= 0 {
-		t.Fatal("EF1 -23 did not play the sample at 0x12300")
+	audio := renderMDLDBM(t, data, 3)
+	if audio[100][0] <= 0 || audio[2*960+100][0] <= 0 {
+		t.Fatal("EF1 -23 and EF0 -00 did not both play the sample at 0x12300")
 	}
 }
 

@@ -148,6 +148,33 @@ func TestULTOffsets(t *testing.T) {
 	}
 }
 
+func TestULTExtendedOffsetRecall(t *testing.T) {
+	for _, offset := range []int{65536, 65792} {
+		pair := []byte{0x99, byte(offset / 4), byte(offset / 1024)}
+		raw := ultFixture('4', pair, offset)
+		track := bytes.Index(raw, []byte{0xfc, 2, 37, 1})
+		if track < 0 {
+			t.Fatal("missing ULT track")
+		}
+
+		control, err := ULT(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		raw[track+1] = 1
+		raw = slices.Insert(raw, track+7, 37, 1, 0x09, 0, 0)
+		loaded, err := ULT(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(dsmRender(t, loaded, 9), dsmRender(t, control, 9)) {
+			t.Fatalf("900 did not recall offset %#x", offset)
+		}
+	}
+}
+
 func TestULTPairedTiming(t *testing.T) {
 	loaded, err := ULT(bytes.NewReader(ultFixture('4', []byte{0xff, 3, 150}, 0)), nil)
 	if err != nil {

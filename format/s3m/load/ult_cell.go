@@ -88,6 +88,15 @@ func (cell ultCell) TraceData() string {
 }
 
 func (cell ultCell) RowStart(lane index.Channel, player ultMachine) error {
+	if cell.offset != 0 && cell.Command == 'O'-'@' {
+		memory, err := machine.GetChannelMemory[*channel.Memory](player, lane)
+		if err != nil {
+			return err
+		}
+
+		memory.SampleOffsetUnits(uint16(cell.offset / 256))
+	}
+
 	if cell.offset != 0 && cell.HasNote() && cell.Note < 0xfe {
 		return player.SetChannelPos(lane, sampling.Pos{Pos: cell.offset})
 	}
