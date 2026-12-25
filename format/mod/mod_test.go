@@ -61,18 +61,19 @@ func TestNoiseTrackerPlayback(t *testing.T) {
 	const vblankFrames = 160
 	for _, test := range []struct {
 		marker                  string
-		param                   byte
+		param, breakParam       byte
 		speed, frames, breakRow int
 	}{
-		{"N.T.", 0x28, 40, vblankFrames, 0},
-		{"M&K!", 0x28, 40, vblankFrames, 0},
-		{"FEST", 0x28, 40, vblankFrames, 0},
-		{"M.K.", 0x03, 3, vblankFrames, 0},
-		{"M.K.", 0x28, 6, 500, 12},
+		{"N.T.", 0x28, 0x12, 40, vblankFrames, 0},
+		{"M&K!", 0x28, 0x12, 40, vblankFrames, 0},
+		{"FEST", 0x28, 0x12, 40, vblankFrames, 0},
+		{"M.K.", 0x03, 0, 3, vblankFrames, 0},
+		{"M.K.", 0x03, 0x32, 3, vblankFrames, 32},
+		{"M.K.", 0x28, 0x12, 6, 500, 12},
 	} {
 		raw := variantModule(test.marker, 2)
 		raw[950], raw[953] = 2, 1
-		copy(raw[modHeaderSize+4:], []byte{0, 0, 0x0f, test.param, 0, 0, 0x0d, 0x12})
+		copy(raw[modHeaderSize+4:], []byte{0, 0, 0x0f, test.param, 0, 0, 0x0d, test.breakParam})
 		loaders := []format{MOD, NST}
 		if test.breakRow != 0 {
 			loaders = loaders[:1]
@@ -86,7 +87,7 @@ func TestNoiseTrackerPlayback(t *testing.T) {
 
 			data := loaded.(*layout.Song)
 			row := data.Patterns[0][0].(layout.Row)
-			if !data.Amiga || data.InitialBPM != 125 || data.InitialTempo != 6 || row[2].MODEffect != 0xd12 {
+			if !data.Amiga || data.InitialBPM != 125 || data.InitialTempo != 6 || row[2].MODEffect != 0xd00|uint16(test.breakParam) {
 				t.Fatalf("%s: incorrect defaults or original break command", test.marker)
 			}
 
@@ -246,7 +247,7 @@ func TestExplicitMODVariants(t *testing.T) {
 		{"N.T.", 1, 0x0f, 4, NST},
 		{"M&K!", 1, 0x0f, 4, NST},
 		{"FEST", 1, 0x0f, 4, NST},
-		{"M.K.", 1, 0x0d, 4, NST},
+		{"M.K.", 1, 0x0d, 4, MOD},
 		{"M.K.", 1, 0x0f, 4, MOD},
 		{"M!K!", 1, 0x0d, 4, MOD},
 		{"M.K.", 2, 0x0d, 8, WOW},

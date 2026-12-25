@@ -61,7 +61,7 @@ func IsNoiseTracker(file *modfile.File) bool {
 					return false
 
 				case 0x0d:
-					if hasBreak {
+					if hasBreak || cell.EffectParameter() != 0 {
 						return false
 					}
 

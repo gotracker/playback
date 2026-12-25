@@ -83,7 +83,16 @@ func TestXMFVariants(t *testing.T) {
 			t.Fatalf("XMF type %d timing, gain or tuning", test.variant)
 		}
 
-		first := data.Patterns[1][0].(layout.Row)[last]
+		rowAt := func(pattern, line int) layout.Row {
+			row := data.Patterns[pattern][line]
+			if extended, ok := row.(*xmfRow); ok {
+				return extended.Row
+			}
+
+			return row.(layout.Row)
+		}
+
+		first := rowAt(1, 0)[last]
 		if first.Note != 0x40 || first.Instrument != 1 || first.Volume != 32 || first.Command != 'A'-'@' || first.Info != 3 {
 			t.Fatalf("bad XMF note and paired volume/speed: %+v", first)
 		}
@@ -94,7 +103,7 @@ func TestXMFVariants(t *testing.T) {
 		}
 
 		retrig := data.Patterns[0][1].(*xmfRow).Row[0]
-		if retrig.Command != channel.MODRetriggerCommand || retrig.Info != 3 || data.Patterns[0][2].(layout.Row)[0].Command != test.timing-'@' {
+		if retrig.Command != channel.MODRetriggerCommand || retrig.Info != 3 || rowAt(0, 2)[0].Command != test.timing-'@' {
 			t.Fatalf("XMF type %d extended effect or F20", test.variant)
 		}
 
@@ -155,6 +164,56 @@ func TestXMFTuningAndPortamento(t *testing.T) {
 					got,
 					want)
 			}
+		}
+	}
+}
+
+func TestXMFGlideAcrossJump(t *testing.T) {
+	const eventsOffset = xmfCounts + 3
+	for _, variant := range []byte{xmfOldDemo, xmfGame, xmfDemo} {
+		raw := xmfFixture(variant, 1)
+		destination := raw[eventsOffset : eventsOffset+xmfRows*xmfCellSize]
+		clear(destination)
+		source := raw[eventsOffset+len(destination):]
+		copy(source[xmfCellSize:], []byte{37, 0, 3, 0, 0, 4})
+		copy(source[2*xmfCellSize:], []byte{0, 0, 0x0b, 0, 0, 0})
+		copy(source[3*xmfCellSize:], []byte{25, 1, 0, 0, 0, 0})
+		data, err := XMF(bytes.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		player := etxPlayer(t, data)
+		for range 10 {
+			if err := player.Advance(); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if pos := player.GetPosition(); pos.Order != 1 || pos.Row != 0 || pos.Tick != 0 {
+			t.Fatalf("unexpected jump destination: %+v", pos)
+		}
+
+		before, err := player.GetChannelPeriod(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Advance(); err != nil {
+			t.Fatal(err)
+		}
+
+		want := before
+		if variant != xmfDemo {
+			want -= 16
+		}
+
+		if got, err := player.GetChannelPeriod(0); err != nil || got != want {
+			t.Fatalf("XMF type %d after jump: period %d, want %d (err %v)",
+				variant,
+				got,
+				want,
+				err)
 		}
 	}
 }

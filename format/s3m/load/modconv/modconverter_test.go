@@ -40,7 +40,7 @@ func TestNoiseTrackerCompatibility(t *testing.T) {
 	raw[950], raw[953] = 2, 1
 	copy(raw[1080:], "M.K.")
 	for pattern := range 2 {
-		copy(raw[headerSize+pattern*patternSize:], []byte{1, 0xac, 0x1d, 0x12, 0, 0, 0x0e, 1, 0, 0, 0x0f, 31})
+		copy(raw[headerSize+pattern*patternSize:], []byte{1, 0xac, 0x1d, 0, 0, 0, 0x0e, 0, 0, 0, 0x0f, 31})
 	}
 
 	for _, test := range []struct {
@@ -50,6 +50,8 @@ func TestNoiseTrackerCompatibility(t *testing.T) {
 		compatible bool
 	}{
 		{"one break per pattern", 950, 2, true},
+		{"nonzero break row", headerSize + 3, 0x32, false},
+		{"filter", headerSize + 7, 1, true},
 		{"empty sample with volume", 45, 64, false},
 		{"outside Amiga range", headerSize, 4, false},
 		{"tremolo", headerSize + 6, 7, false},
