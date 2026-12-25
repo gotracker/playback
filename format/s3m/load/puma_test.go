@@ -3,6 +3,7 @@ package load
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"testing"
 
 	"github.com/gotracker/playback/format/s3m/layout"
@@ -190,6 +191,18 @@ func TestPumaWaveSweep(t *testing.T) {
 
 	if pattern[0].(futureRow).ticks[0][0].pitch != 1728 || pattern[1].(futureRow).ticks[0][0].pitch != 1712 {
 		t.Fatal("incorrect Puma signed pitch ramp")
+	}
+
+	const sweepTicks = 5
+	sweep := dsmRender(t, loaded, sweepTicks)
+	for _, event := range pattern[1:sweepTicks] {
+		event.(futureRow).Row[3].Instrument = 0
+	}
+
+	steady := dsmRender(t, loaded, sweepTicks)
+	firstTick := len(sweep) / sweepTicks
+	if !slices.Equal(sweep[:firstTick], steady[:firstTick]) || slices.Equal(sweep, steady) {
+		t.Fatal("Puma waveform changes must affect playback after the initial attack")
 	}
 }
 

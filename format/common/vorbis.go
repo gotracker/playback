@@ -1,13 +1,15 @@
-package format
+package common
 
 import (
+	"encoding/binary"
 	"io"
 	"math"
 	"math/bits"
 )
 
-func mo3VorbisHeaders(source io.Reader, channels int) bool {
+func ValidVorbisHeaders(source io.Reader, channels int, allowMono bool) bool {
 	const headerLimit = 1 << 20
+	order := binary.LittleEndian
 	input := io.LimitReader(source, headerLimit)
 	var header [27]byte
 	var lacing [255]byte
@@ -40,20 +42,45 @@ func mo3VorbisHeaders(source io.Reader, channels int) bool {
 
 			switch index {
 			case 0:
-				if len(packet) != 30 || int(packet[11]) != channels || packet[28]&15 < 6 || packet[28]>>4 > 13 || packet[28]&15 > packet[28]>>4 {
-					return false
-				}
-			case 1:
-				if len(packet) < 15 {
+				if len(packet) != 30 || order.Uint32(packet[7:]) != 0 || order.Uint32(packet[12:]) == 0 || packet[29]&1 == 0 {
 					return false
 				}
 
-				vendor := mo3LE.Uint32(packet[7:])
-				if vendor > uint32(len(packet)-15) || mo3LE.Uint32(packet[11+vendor:]) > uint32(len(packet)-15)/4 {
+				if int(packet[11]) != channels && !(allowMono && packet[11] == 1) {
 					return false
 				}
+
+				if packet[28]&15 < 6 || packet[28]>>4 > 13 || packet[28]&15 > packet[28]>>4 {
+					return false
+				}
+
+			case 1:
+				if len(packet) < 16 {
+					return false
+				}
+
+				vendor := order.Uint32(packet[7:])
+				if vendor > uint32(len(packet)-16) {
+					return false
+				}
+
+				comments := packet[11+vendor:]
+				count := order.Uint32(comments)
+				comments = comments[4:]
+				for range count {
+					if len(comments) < 4 || order.Uint32(comments) > uint32(len(comments)-4) {
+						return false
+					}
+
+					comments = comments[4+order.Uint32(comments):]
+				}
+
+				if len(comments) == 0 || comments[0]&1 == 0 {
+					return false
+				}
+
 			case 2:
-				return mo3Codebooks(packet[7:])
+				return validVorbisCodebooks(packet[7:])
 			}
 
 			index++
@@ -62,7 +89,7 @@ func mo3VorbisHeaders(source io.Reader, channels int) bool {
 	}
 }
 
-func mo3Codebooks(setup []byte) bool {
+func validVorbisCodebooks(setup []byte) bool {
 	var offset int
 	read := func(count int) int {
 		if offset+count > len(setup)*8 {
@@ -79,7 +106,12 @@ func mo3Codebooks(setup []byte) bool {
 		return value
 	}
 
-	budget := 4 << 20
+	const (
+		codebookBudget = 4 << 20
+		maxCodeLength  = 32
+	)
+
+	budget := codebookBudget
 	for range read(8) + 1 {
 		if read(24) != 0x564342 {
 			return false
@@ -93,7 +125,7 @@ func mo3Codebooks(setup []byte) bool {
 		budget -= entries * 2
 		if read(1) != 0 {
 			remaining := entries
-			for length := read(5) + 1; remaining > 0 && length <= 32; length++ {
+			for length := read(5) + 1; remaining > 0 && length <= maxCodeLength; length++ {
 				remaining -= read(bits.Len(uint(remaining)))
 			}
 

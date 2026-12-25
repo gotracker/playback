@@ -10,6 +10,37 @@ import (
 	optional "github.com/heucuva/optional"
 )
 
+func TestVorbisCodebookLimits(t *testing.T) {
+	const (
+		orderedPair = 0x81
+		ordered     = 0x01
+	)
+
+	for _, test := range []struct {
+		name       string
+		dimensions int
+		entries    int
+		lengths    byte
+		valid      bool
+	}{
+		{"complete ordered pair", 1, 2, orderedPair, true},
+		{"incomplete ordered pair", 1, 2, ordered, false},
+		{"empty dimensions", 0, 2, orderedPair, false},
+		{"excess dimensions", 257, 2, orderedPair, false},
+		{"empty book", 1, 0, ordered, false},
+		{"entry budget", 1, 1<<21 + 1, ordered, false},
+	} {
+		setup := []byte{0, 'B', 'C', 'V', byte(test.dimensions), byte(test.dimensions >> 8),
+			byte(test.entries), byte(test.entries >> 8), byte(test.entries >> 16), test.lengths, 0}
+		if got := validVorbisCodebooks(setup); got != test.valid {
+			t.Errorf("%s: valid=%t, want %t",
+				test.name,
+				got,
+				test.valid)
+		}
+	}
+}
+
 func TestOpenMPTResampling(t *testing.T) {
 	for _, field := range []string{
 		"...R\x02\x00\x00\x00\x04\x00\x05\x00\x00\x01",

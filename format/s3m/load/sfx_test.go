@@ -137,6 +137,42 @@ func TestSoundFXSlidesAndBreak(t *testing.T) {
 	}
 }
 
+func TestSoundFXSlideOrderVisits(t *testing.T) {
+	const (
+		orderOffset   = 530
+		patternOffset = orderOffset + 130
+		patternSize   = sfxRows * sfxChannels * 4
+	)
+
+	raw := sfxFixture(sfxV1Slots)
+	copy(raw[orderOffset:], []byte{3, 1, 2, 0, 0})
+	raw = slices.Insert(raw, patternOffset, make([]byte, patternSize)...)
+	patterns := raw[patternOffset : patternOffset+3*patternSize]
+	clear(patterns)
+	copy(patterns, []byte{0, 0, 8, 0x2f, 0, 0, 7, 0x24})
+	copy(patterns[patternSize+4:], []byte{1, 0xac, 0x20, 0})
+	copy(patterns[2*patternSize:], []byte{1, 0xac, 0x20, 0, 0, 0, 0, 0, 0xff, 0xfc})
+	copy(patterns[2*patternSize+16:], []byte{1, 0x53, 0x20, 0})
+	loaded, err := SoundFX(bytes.NewReader(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := loaded.(*layout.Song)
+	for visit, target := range []uint16{381, 339} {
+		pattern := data.Patterns[data.OrderList[visit+1]]
+		first := pattern[0].(layout.Row)
+		second := pattern[1].(layout.Row)
+		if first[0].MODEffect == 0 || second[0].MODPeriod != target || first[1].MODEffect != 0 || second[1].HasNote() {
+			t.Fatalf("visit %d: expected slide to %d on the first channel only, got %+v then %+v",
+				visit,
+				target,
+				first,
+				second)
+		}
+	}
+}
+
 func TestSoundFXLastSampleAndEvents(t *testing.T) {
 	const (
 		orderOffset   = 1074

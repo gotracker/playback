@@ -34,7 +34,7 @@ func Puma(reader io.Reader, features []feature.Feature) (song.Data, error) {
 
 	data.Name, data.Patterns, data.Amiga = module.name, patterns, true
 	shared := data.ChannelSettings[0].Memory.Shared
-	shared.ModCompatibility, shared.AmigaLimits = true, true
+	shared.ModCompatibility, shared.ProTracker, shared.AmigaLimits = true, true, true
 	settings := *data.MS
 	settings.PeriodConverter = data.MODPeriodConverter()
 	data.MS = &settings

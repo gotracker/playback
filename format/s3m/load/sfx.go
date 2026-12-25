@@ -116,19 +116,27 @@ func SoundFX(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	first := dsmText(headers[0].Name[:])
 	breakIsCut := first == "BASSE2.AMI" || first == "PRA1.AMI"
 	var slides [sfxChannels]sfxSlide
-	data.Patterns = make([]song.Pattern, len(patterns))
-	for number, source := range patterns {
+	data.Patterns = make([]song.Pattern, len(orders))
+	for order, number := range orders {
 		pattern := importedPattern(sfxRows, sfxChannels)
-		for rowNum, cells := range source {
+		for rowNum, cells := range patterns[number] {
 			row := pattern[rowNum].(layout.Row)
+			var endPattern bool
 			for lane, cell := range cells {
 				if err := slides[lane].decode(row, lane, cell, headers, periods[:], breakIsCut); err != nil {
 					return nil, err
 				}
+
+				endPattern = endPattern || row[lane].Command == 'C'-'@'
+			}
+
+			if endPattern {
+				break
 			}
 		}
 
-		data.Patterns[number] = pattern
+		data.OrderList[order] = index.Pattern(order)
+		data.Patterns[order] = pattern
 	}
 
 	return data, nil

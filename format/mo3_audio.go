@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 
+	"github.com/gotracker/playback/format/common"
 	"github.com/hajimehoshi/go-mp3"
 	"github.com/jfreymuth/oggvorbis"
 )
@@ -36,7 +37,7 @@ func (sample *mo3Sample) decodeAudio(music *mo3Music, number int) (err error) {
 		return io.MultiReader(bytes.NewReader(prefix), bytes.NewReader(sample.chunk))
 	}
 
-	if !mo3VorbisHeaders(stream(), channels) {
+	if !common.ValidVorbisHeaders(stream(), channels, false) {
 		return errMO3
 	}
 

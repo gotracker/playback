@@ -429,6 +429,19 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 	}
 
 	st3 := !wasModFile && isST3Writer(f)
+	var gusAddresses uint16
+	if st3 {
+		var hasSamples bool
+		for number := range f.Instruments {
+			if header, ok := f.Instruments[number].Ancillary.(*s3mfile.SCRSDigiplayerHeader); ok {
+				gusAddresses |= binary.LittleEndian.Uint16(header.Reserved28[:])
+				hasSamples = hasSamples || fullValue(header.Length) != 0
+			}
+		}
+
+		st3 = !hasSamples || gusAddresses != 0 || f.Head.TrackerVersion == 0x1300
+	}
+
 	if f.Head.InitialSpeed == 0 || st3 && f.Head.InitialSpeed == 255 {
 		s.InitialTempo = 6
 	}
@@ -456,14 +469,7 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 	}
 
 	s.Instruments = make([]*instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning], len(f.Instruments))
-	var gusAddresses uint16
-	var hasSamples bool
 	for instNum, scrs := range f.Instruments {
-		if header, ok := scrs.Ancillary.(*s3mfile.SCRSDigiplayerHeader); ok {
-			gusAddresses |= binary.LittleEndian.Uint16(header.Reserved28[:])
-			hasSamples = hasSamples || fullValue(header.Length) != 0
-		}
-
 		sample, err := convertSCRSFullToInstrument(&scrs, signedSamples, st3, features)
 		if err != nil {
 			return nil, err
@@ -484,10 +490,6 @@ func convertS3MFileToSong(f *s3mfile.File, getPatternLen func(patNum int) uint8,
 			patch.RhythmBit = 0x10 >> (scrs.Head.Type - 3)
 			s.RhythmPatches[instNum] = patch
 		}
-	}
-
-	if hasSamples && gusAddresses == 0 && f.Head.TrackerVersion != 0x1300 {
-		st3 = false
 	}
 
 	maxPatternChannel := 3

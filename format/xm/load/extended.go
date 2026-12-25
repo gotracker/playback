@@ -355,6 +355,8 @@ func checkOXMStream(stream []byte) (bool, error) {
 	return len(stream) != 0, nil
 }
 
+var errOXMHeaders = errors.New("invalid OXM Vorbis headers")
+
 func decodeOXM(header, data []byte, remaining uint32) (pcm []byte, err error) {
 	stream := data[4:]
 	if valid, err := checkOXMStream(stream); err != nil || !valid {
@@ -376,6 +378,10 @@ func decodeOXM(header, data []byte, remaining uint32) (pcm []byte, err error) {
 	stride := uint32(width * channels)
 	if size == 0 || size > maxXMSampleSize || size > remaining || size%stride != 0 {
 		return nil, errors.New("invalid OXM decoded sample size")
+	}
+
+	if !common.ValidVorbisHeaders(bytes.NewReader(stream), channels, true) {
+		return nil, errOXMHeaders
 	}
 
 	defer func() {

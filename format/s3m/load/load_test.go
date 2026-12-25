@@ -231,8 +231,11 @@ func TestS3MDriverAddresses(t *testing.T) {
 		{0x5123, 1, 2, false, false, 64},
 	} {
 		file := &s3mfile.File{Head: s3mfile.ModuleHeader{TrackerVersion: test.writer, UltraClickRemoval: 16, MixingVolume: 0xc0}}
+		file.Head.InitialSpeed = 255
+		const rate = 100000
 		for _, address := range []uint16{test.first, test.second} {
 			header := &s3mfile.SCRSDigiplayerHeader{Length: s3mfile.HiLo32{Lo: 1}}
+			header.C2Spd = s3mfile.HiLo32{Hi: rate >> 16, Lo: rate & 0xffff}
 			binary.LittleEndian.PutUint16(header.Reserved28[:], address)
 			file.Instruments = append(file.Instruments, s3mfile.SCRSFull{SCRS: s3mfile.SCRS{Ancillary: header}, Sample: []byte{1}})
 		}
@@ -249,6 +252,19 @@ func TestS3MDriverAddresses(t *testing.T) {
 				shared.ST3,
 				shared.SoundBlaster,
 				data.MixingVolume)
+		}
+
+		wantRate, speed, bpm := rate, 255, 32
+		if test.st3 {
+			wantRate, speed, bpm = 65535, 6, 125
+		}
+
+		if int(data.Instruments[0].SampleRate) != wantRate || data.InitialTempo != speed || data.InitialBPM != bpm {
+			t.Fatalf("%+v: rate=%v speed=%d BPM=%d",
+				test,
+				data.Instruments[0].SampleRate,
+				data.InitialTempo,
+				data.InitialBPM)
 		}
 	}
 }
@@ -393,13 +409,22 @@ func TestS3MStereoPlanes(t *testing.T) {
 }
 
 func TestS3MLongSampleAndRates(t *testing.T) {
-	for _, version := range []uint16{0x1320, 0x5123} {
+	for _, writer := range []struct {
+		version uint16
+		address byte
+		st3     bool
+	}{
+		{0x1320, 1, true},
+		{0x1320, 0, false},
+		{0x5123, 0, false},
+	} {
 		for _, low := range []uint16{0, 1} {
 			rate := s3mfile.HiLo32{Hi: 1, Lo: low}
 			digi := &s3mfile.SCRSDigiplayerHeader{Length: s3mfile.HiLo32{Hi: 1, Lo: 4}, LoopBegin: s3mfile.HiLo32{Lo: 65534}, LoopEnd: s3mfile.HiLo32{Hi: 1, Lo: 3}, Flags: s3mfile.SCRSFlagsLooped, C2Spd: rate}
+			digi.Reserved28[0] = writer.address
 			file := &s3mfile.File{
 				Head: s3mfile.ModuleHeader{
-					TrackerVersion:    version,
+					TrackerVersion:    writer.version,
 					UltraClickRemoval: 16,
 				},
 				Instruments: []s3mfile.SCRSFull{
@@ -416,7 +441,7 @@ func TestS3MLongSampleAndRates(t *testing.T) {
 			pcmInst, fmInst := data.Instruments[0], data.Instruments[1]
 			wantPCM := frequency.Frequency(65536 + int(low))
 			wantFM := wantPCM
-			if version == 0x1320 {
+			if writer.st3 {
 				wantPCM = 65535
 				wantFM = []frequency.Frequency{8363, 1024}[low]
 			}
@@ -424,8 +449,8 @@ func TestS3MLongSampleAndRates(t *testing.T) {
 			payload := pcmInst.Inst.(*instrument.PCM[s3mVolume.FineVolume, s3mVolume.Volume, s3mPan.Panning])
 			pos, wrapped := payload.SustainLoop.CalcPos(65539, 65540)
 			if pcmInst.GetLength().Pos != 65540 || !wrapped || pos != 65534 || pcmInst.SampleRate != wantPCM || fmInst.SampleRate != wantFM {
-				t.Fatalf("writer %x: length %v, wrap %d/%v, PCM %v FM %v",
-					version,
+				t.Fatalf("writer %+v: length %v, wrap %d/%v, PCM %v FM %v",
+					writer,
 					pcmInst.GetLength(),
 					pos,
 					wrapped,

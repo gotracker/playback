@@ -105,6 +105,56 @@ func TestITInstrumentAttackChange(t *testing.T) {
 	}
 }
 
+func TestITScalarInstrumentAttack(t *testing.T) {
+	const (
+		rate         = 48000
+		tickFrames   = 960
+		attackFrames = 4800
+	)
+
+	inst := makeTestInstrument()
+	inst.Static.VolumeRampUp = 10000
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.surround = true
+	current.finalVol = 1
+	for tick := range attackFrames / tickFrames {
+		if current.PrepareVolumeRamp(rate, tickFrames, 1, panning.Compatible) {
+			t.Fatal("surround voice unexpectedly used the stereo ramp")
+		}
+
+		for lane := range 2 {
+			for frame := range tickFrames {
+				elapsed := tick*tickFrames + frame + 1
+				want := volume.Volume(elapsed) / attackFrames
+				if got := current.gain.next(lane); math.Abs(float64(got-want)) > 1e-6 {
+					t.Fatalf("lane %d frame %d: gain %v, want %v",
+						lane,
+						elapsed,
+						got,
+						want)
+				}
+			}
+		}
+	}
+
+	if current.gain.target != 1 {
+		t.Fatal("attack did not reach full gain")
+	}
+
+	current.finalVol = 2
+	current.PrepareVolumeRamp(rate, tickFrames, 1, panning.Compatible)
+	current.finalVol = 0
+	current.PrepareVolumeRamp(rate, tickFrames, 1, panning.Compatible)
+	if current.gain.start != 1.2 || current.gain.target != 0 || current.gain.attackLeft != 0 {
+		t.Fatal("changed destination did not cancel the attack at its current level")
+	}
+}
+
 func TestITSilentEnvelopeEnd(t *testing.T) {
 	inst := makeTestInstrument()
 	data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])

@@ -238,6 +238,9 @@ func TestOXMInvalidData(t *testing.T) {
 	page = page[:oxmPageSize(page)]
 	page[27+int(page[26])] = 0
 	binary.LittleEndian.PutUint32(page[22:], oxmPageChecksum(page))
+	if _, err := decodeOXM(make([]byte, oxmSampleSize), badVorbis, maxXMSampleSize); !errors.Is(err, errOXMHeaders) {
+		t.Fatalf("expected rejection before Vorbis decoder setup, got %v", err)
+	}
 
 	oversized := oxmModule(xmfile.SampleHeader{SampleData: valid})
 	binary.LittleEndian.PutUint32(oversized[sampleOffset:], math.MaxUint32)
