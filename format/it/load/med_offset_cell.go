@@ -2,12 +2,14 @@ package load
 
 import (
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
+	"github.com/gotracker/playback/format/it/channel"
 	"github.com/gotracker/playback/format/it/panning"
 	"github.com/gotracker/playback/format/it/volume"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/note"
+	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/instruction"
 	"github.com/gotracker/playback/song"
 )
@@ -41,6 +43,12 @@ func (cell medOffsetCell) ToInstructions(player mdlMachine, lane index.Channel, 
 }
 
 func (cell medOffsetCell) RowStart(lane index.Channel, player mdlMachine) error {
+	memory, err := machine.GetChannelMemory[*channel.Memory](player, lane)
+	if err != nil {
+		return err
+	}
+
+	memory.RememberNoteOffset(cell.position)
 	return player.SetChannelPos(lane, sampling.Pos{Pos: cell.position})
 }
 

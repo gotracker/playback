@@ -40,6 +40,19 @@ func (v *xmVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 	}
 
 	gain := v.GetFinalVolume()
+	if previous := v.StereoGainRamp(); previous != nil && !profile.Tracker() {
+		current, destination, remaining := previous.ScalarGain()
+		v.scalar = scalarAttack{target: current}
+		if remaining > 0 && current < destination && duration != 0 {
+			v.scalar = scalarAttack{start: current, target: destination, length: remaining}
+		}
+	} else if previous == nil && profile.Tracker() {
+		current := v.scalar.at(v.scalar.elapsed)
+		if current != 0 {
+			v.ResumeScalar(current, v.scalar.target, v.scalar.length-v.scalar.elapsed, preamp, v.GetFinalPan(), profile)
+		}
+	}
+
 	v.SetVolumeRampUp(duration)
 	stereo := v.PrepareRamp(rate, frames, gain, preamp, v.GetFinalPan(), profile)
 	switch {

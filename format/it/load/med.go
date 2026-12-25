@@ -59,6 +59,10 @@ func MED(reader io.Reader, features []feature.Feature) (song.Data, error) {
 	}
 
 	loaded.Name, loaded.Patterns = selected.name, patterns
+	for lane := range loaded.ChannelSettings {
+		loaded.ChannelSettings[lane].Memory.OffsetWithoutInstrument = true
+	}
+
 	if len(bank.synths) != 0 {
 		settings := *loaded.MS
 		settings.VoiceFactory = &medVoiceFactory{synths: bank.synths}

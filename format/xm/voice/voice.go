@@ -103,9 +103,13 @@ func (v *xmVoice[TPeriod]) bindCallbacks() {
 	})
 }
 
+func (v *xmVoice[TPeriod]) RestartSampleRamp() {
+	v.SampleRamp.RestartSampleRamp()
+	v.scalar = scalarAttack{}
+}
+
 func (v *xmVoice[TPeriod]) doAttack() {
 	v.RestartSampleRamp()
-	v.scalar = scalarAttack{}
 	v.vol0Opt.Reset()
 	v.autoVibrato.ResetAutoVibrato()
 

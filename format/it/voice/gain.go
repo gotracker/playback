@@ -78,6 +78,10 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 		v.gain.stereo.IntegerMixer = v.integerMixer
 		v.gain.stereo.VolumeRampUp = attack
 		v.gain.stereo.DisableFT2Ramping = true
+		if !v.gain.useStereo && previous != 0 {
+			v.gain.stereo.ResumeScalar(previous, v.gain.attackTarget, v.gain.attackLeft, preamp, v.finalPan, profile)
+		}
+
 		v.gain.stereo.Prepare(int(rate), frames, fast, v.finalVol, preamp, v.finalPan, profile)
 		v.gain.useStereo, v.gain.preamp = true, preamp
 		v.gain.fast, v.gain.length, v.gain.target = false, 0, v.finalVol
@@ -97,6 +101,15 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 		}
 
 		return true
+	}
+
+	if v.gain.useStereo {
+		current, target, remaining := v.gain.stereo.ScalarGain()
+		previous = current
+		if remaining > 0 && target == v.finalVol && current < target && attack != 0 {
+			v.gain = gainRamp{start: current, attackTarget: target, length: remaining, attackLeft: remaining}
+			v.gain.step = (target - current) / volume.Volume(remaining)
+		}
 	}
 
 	if v.gain.attackLeft > 0 && v.gain.attackTarget == v.finalVol {

@@ -155,6 +155,36 @@ func TestITScalarInstrumentAttack(t *testing.T) {
 	}
 }
 
+func TestITSurroundAttackTransition(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.Static.VolumeRampUp = 10000
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.finalVol = 1
+	current.PrepareVolumeRamp(48000, 960, 1, panning.Compatible)
+	current.surround = true
+	current.PrepareVolumeRamp(48000, 960, 1, panning.Compatible)
+	if got := current.gain.next(0); math.Abs(float64(got)-961.0/4800) > 1e-6 {
+		t.Fatalf("surround started at %g, want frame 961 of 4800", got)
+	}
+
+	current.surround = false
+	current.PrepareVolumeRamp(48000, 960, 1, panning.Compatible)
+	if length := current.gain.stereo.Length(); length != 2880 {
+		t.Fatalf("resumed stereo ramp length %d, want 2880", length)
+	}
+
+	current.surround = true
+	current.PrepareVolumeRamp(48000, 1920, 1, panning.Compatible)
+	if got := current.gain.next(0); math.Abs(float64(got)-2881.0/4800) > 1e-6 || current.gain.target != 1 {
+		t.Fatalf("second surround transition: first %g, end %g", got, current.gain.target)
+	}
+}
+
 func TestITSilentEnvelopeEnd(t *testing.T) {
 	inst := makeTestInstrument()
 	data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])

@@ -33,8 +33,28 @@ type Memory struct {
 	tremorMem       tremor.Tremor
 	tremorRemaining int
 	HighOffset      int
+	noteOffset      int
 
-	Shared *SharedMemory
+	OffsetWithoutInstrument bool
+	Shared                  *SharedMemory
+}
+
+func (m *Memory) NoteStartOffset(instrument, normal bool) int {
+	if instrument {
+		m.noteOffset = 0
+	}
+
+	if !normal || !m.OffsetWithoutInstrument {
+		return 0
+	}
+
+	return m.noteOffset
+}
+
+func (m *Memory) RememberNoteOffset(position int) {
+	if m.OffsetWithoutInstrument {
+		m.noteOffset = position
+	}
 }
 
 func (m *Memory) ITPortaSettings() (compatible, restart, legacyDefaults bool) {
@@ -192,6 +212,7 @@ func (m *Memory) StartOrder0() {
 		m.lastMacroValue = 0
 		m.tempo.Reset()
 		m.HighOffset = 0
+		m.noteOffset = 0
 		m.globalVolumeSlide.Reset()
 		m.panbrello.Reset()
 		m.volChanVolumeSlide.Reset()

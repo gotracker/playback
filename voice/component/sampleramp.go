@@ -30,6 +30,10 @@ func (r *SampleRamp) FastVolumeRamp() { r.fast = true }
 
 func (r *SampleRamp) SetVolumeRampUp(attack uint16) { r.stereo.VolumeRampUp = attack }
 
+func (r *SampleRamp) ResumeScalar(current, destination volume.Volume, remaining int, preamp volume.Volume, pan panning.Position, profile panning.MixProfile) {
+	r.stereo.ResumeScalar(current, destination, remaining, preamp, pan, profile)
+}
+
 func (r *SampleRamp) Audible() bool {
 	return r.active && r.stereo.Target() != (mixing.StereoFrame{})
 }

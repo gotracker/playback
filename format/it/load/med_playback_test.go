@@ -99,12 +99,19 @@ func TestMEDPlayback(t *testing.T) {
 }
 
 func TestMEDRelativeOffset(t *testing.T) {
-	for _, inst := range []byte{0, 1} {
+	for _, test := range []struct {
+		inst, command, param byte
+	}{
+		{0, 0x29, 1},
+		{1, 0x29, 1},
+		{0, 0x19, 4},
+		{1, 0x19, 4},
+	} {
 		data := medTestSong(nil, 2, "Relative")
-		medTestWord(data, 556, 2)
-		data = medTestSections(data, 0, []int{1, 0})
+		medTestWord(data, 556, 3)
+		data = medTestSections(data, 0, []int{1, 0, 2})
 		block := len(data)
-		data = medTestBlock(data, 0, 0, 1, 1, 13, inst, 0x29, 1)
+		data = medTestBlock(data, 0, 0, 1, 1, 13, test.inst, test.command, test.param)
 		info := len(data)
 		medTestOffset(data, block+4, info)
 		data = append(data, make([]byte, 36)...)
@@ -113,6 +120,7 @@ func TestMEDRelativeOffset(t *testing.T) {
 		medTestOffset(data, len(data)-4, len(data))
 		data = append(data, 2)
 		data = medTestBlock(data, 0, 1, 1, 1, 13, 1, 0, 0)
+		data = medTestBlock(data, 0, 2, 1, 2, 13, 0, 0, 0, 13, 1, 0, 0)
 		pcm := append(bytes.Repeat([]byte{64}, 1024), bytes.Repeat([]byte{192}, 1024)...)
 		data = medTestBank(data, 0, pcm)
 		medTestWord(data, 52+2, 0)
@@ -121,9 +129,15 @@ func TestMEDRelativeOffset(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		audio := medRender(t, loaded, 4)
-		if audio[1][700][0] <= 0 || audio[3][700][0] >= 0 {
-			t.Fatalf("instrument %d: expected opposite sample halves, got %v and %v", inst, audio[1][700], audio[3][700])
+		audio := medRender(t, loaded, 8)
+		if audio[1][700][0] <= 0 || audio[3][700][0] >= 0 || audio[5][700][0] >= 0 || audio[7][700][0] <= 0 {
+			t.Fatalf("instrument %d command %x: expected start, offset, inherited offset, reset; got %v %v %v %v",
+				test.inst,
+				test.command,
+				audio[1][700],
+				audio[3][700],
+				audio[5][700],
+				audio[7][700])
 		}
 	}
 }

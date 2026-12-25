@@ -31,6 +31,7 @@ func (e SampleOffset[TPeriod]) RowStart(ch index.Channel, m machine.Machine[TPer
 	}
 
 	pos := sampling.Pos{Pos: mem.HighOffset + int(remembered)*0x100}
+	mem.RememberNoteOffset(pos.Pos)
 	return m.SetChannelPos(ch, pos)
 }
 
