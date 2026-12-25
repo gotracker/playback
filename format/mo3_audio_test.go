@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/gotracker/playback/format/common"
 	"github.com/gotracker/playback/format/s3m/layout"
 	"github.com/gotracker/playback/format/s3m/panning"
 	"github.com/gotracker/playback/format/s3m/volume"
@@ -40,6 +41,10 @@ func mo3TestPage(serial, number, flags, frames byte, packets ...[]byte) []byte {
 }
 
 func mo3TestVorbis(cubic ...int) []byte {
+	return mo3TestVorbisSetup(cubic, [2]int{})
+}
+
+func mo3TestVorbisSetup(cubic []int, residues ...[2]int) []byte {
 	identification := make([]byte, 30)
 	copy(identification, "\x01vorbis")
 	identification[11], identification[28], identification[29] = 1, 0x66, 1
@@ -85,11 +90,27 @@ func mo3TestVorbis(cubic ...int) []byte {
 	put(0, 4+3+2+8+2)
 	put(5, 4)
 	put(1, 5)
-	put(0, 6+16+24+24+24+6+8+4)
+	put(len(residues)-1, 6)
+	for _, bounds := range residues {
+		put(0, 16)
+		put(bounds[0], 24)
+		put(bounds[1], 24)
+		put(0, 24+6+8+4)
+	}
+
 	put(0, 6+16+1+1+2+24)
 	put(0, 6+1+16+16+8)
 	put(1, 1)
 	return append(mo3TestPage(7, 0, 2, 0, identification), mo3TestPage(7, 1, 0, 0, comment, setup)...)
+}
+
+func TestVorbisResidueBounds(t *testing.T) {
+	for _, bounds := range [][2]int{{0, 16}, {16, 16}, {16, 8}} {
+		header := mo3TestVorbisSetup(nil, [2]int{0, 8}, bounds)
+		if valid := common.ValidVorbisHeaders(bytes.NewReader(header), 1, false); valid != (bounds[0] <= bounds[1]) {
+			t.Errorf("residue bounds %v: valid=%t", bounds, valid)
+		}
+	}
 }
 
 func TestMO3VorbisCubicCodebook(t *testing.T) {

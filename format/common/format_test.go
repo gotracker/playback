@@ -32,7 +32,7 @@ func TestVorbisCodebookLimits(t *testing.T) {
 	} {
 		setup := []byte{0, 'B', 'C', 'V', byte(test.dimensions), byte(test.dimensions >> 8),
 			byte(test.entries), byte(test.entries >> 8), byte(test.entries >> 16), test.lengths, 0}
-		if got := validVorbisCodebooks(setup); got != test.valid {
+		if got := validVorbisCodebooks(&vorbisBits{data: setup}); got != test.valid {
 			t.Errorf("%s: valid=%t, want %t",
 				test.name,
 				got,
