@@ -92,7 +92,8 @@ func ValidVorbisHeaders(source io.Reader, channels int, allowMono bool) bool {
 
 func validVorbisSetup(setup []byte, channels int) bool {
 	stream := vorbisBits{data: setup}
-	if !validVorbisCodebooks(&stream) {
+	var books [256]bool
+	if !validVorbisCodebooks(&stream, &books) {
 		return false
 	}
 
@@ -103,17 +104,16 @@ func validVorbisSetup(setup []byte, channels int) bool {
 		}
 	}
 
-	books := int(setup[0]) + 1
 	floors := read(6) + 1
 	for range floors {
-		if !validVorbisFloor(&stream, books) {
+		if !validVorbisFloor(&stream, &books) {
 			return false
 		}
 	}
 
 	residues := read(6) + 1
 	for range residues {
-		if !validVorbisResidue(&stream, books) {
+		if !validVorbisResidue(&stream, &books) {
 			return false
 		}
 	}
@@ -169,7 +169,7 @@ func validVorbisSetup(setup []byte, channels int) bool {
 	return read(1) == 1
 }
 
-func validVorbisCodebooks(stream *vorbisBits) bool {
+func validVorbisCodebooks(stream *vorbisBits, books *[256]bool) bool {
 	const (
 		codebookBudget = 4 << 20
 		maxCodeLength  = 32
@@ -177,7 +177,7 @@ func validVorbisCodebooks(stream *vorbisBits) bool {
 
 	read := stream.read
 	budget := codebookBudget
-	for range read(8) + 1 {
+	for book := range read(8) + 1 {
 		if read(24) != 0x564342 {
 			return false
 		}
@@ -197,11 +197,15 @@ func validVorbisCodebooks(stream *vorbisBits) bool {
 			if remaining != 0 {
 				return false
 			}
+
+			books[book] = true
 		} else if read(1) == 0 {
 			stream.offset += entries * 5
+			books[book] = true
 		} else {
 			for range entries {
 				if read(1) != 0 {
+					books[book] = true
 					stream.offset += 5
 				}
 			}
@@ -233,13 +237,13 @@ func validVorbisCodebooks(stream *vorbisBits) bool {
 	return stream.offset < len(stream.data)*8
 }
 
-func validVorbisFloor(stream *vorbisBits, books int) bool {
+func validVorbisFloor(stream *vorbisBits, books *[256]bool) bool {
 	read := stream.read
 	switch read(16) {
 	case 0:
 		stream.offset += 8 + 16 + 16 + 6 + 8
 		for range read(4) + 1 {
-			if read(8) >= books {
+			if !books[read(8)] {
 				return false
 			}
 		}
@@ -256,12 +260,12 @@ func validVorbisFloor(stream *vorbisBits, books int) bool {
 		for class := range classes {
 			points += partitions[class] * (read(3) + 1)
 			subclasses := read(2)
-			if subclasses != 0 && read(8) >= books {
+			if subclasses != 0 && !books[read(8)] {
 				return false
 			}
 
 			for range 1 << subclasses {
-				if read(8) > books {
+				if number := read(8); number != 0 && !books[number-1] {
 					return false
 				}
 			}
@@ -277,7 +281,7 @@ func validVorbisFloor(stream *vorbisBits, books int) bool {
 	return stream.offset < len(stream.data)*8
 }
 
-func validVorbisResidue(stream *vorbisBits, books int) bool {
+func validVorbisResidue(stream *vorbisBits, books *[256]bool) bool {
 	read := stream.read
 	if read(16) > 2 {
 		return false
@@ -290,7 +294,7 @@ func validVorbisResidue(stream *vorbisBits, books int) bool {
 
 	stream.offset += 24
 	classes := read(6) + 1
-	if read(8) >= books {
+	if !books[read(8)] {
 		return false
 	}
 
@@ -305,7 +309,7 @@ func validVorbisResidue(stream *vorbisBits, books int) bool {
 	}
 
 	for range references {
-		if read(8) >= books {
+		if !books[read(8)] {
 			return false
 		}
 	}

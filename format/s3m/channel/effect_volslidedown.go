@@ -24,7 +24,7 @@ func (e VolumeSlideDown) Tick(ch index.Channel, m machine.Machine[period.Amiga, 
 	}
 
 	y := DataEffect(e) & 0x0F
-	if mem.Shared.VolSlideEveryTick || tick != 0 || !mem.Shared.ModCompatibility && e == 0x0f {
+	if mem.Shared.VolSlideEveryTick || tick != 0 || !mem.Shared.usesMODEffects() && e == 0x0f {
 		return m.SlideChannelVolume(ch, 1, -float32(y))
 	}
 

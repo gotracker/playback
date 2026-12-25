@@ -167,6 +167,7 @@ func XMF(reader io.Reader, features []feature.Feature) (song.Data, error) {
 		return nil, err
 	}
 
+	data.ChannelSettings[0].Memory.Shared.XMFEffects = true
 	data.Patterns = patterns
 	xmfPlaybackRows(data, variant != xmfDemo)
 

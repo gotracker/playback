@@ -23,7 +23,7 @@ func (e EnableFilter) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3m
 	}
 
 	mem, err := machine.GetChannelMemory[*Memory](m, ch)
-	if err != nil || !mem.Shared.ModCompatibility {
+	if err != nil || !mem.Shared.usesMODEffects() {
 		return err
 	}
 

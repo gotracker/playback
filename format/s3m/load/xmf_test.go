@@ -191,6 +191,44 @@ func TestXMFTuningAndPortamento(t *testing.T) {
 	}
 }
 
+func TestXMFModeEffects(t *testing.T) {
+	const firstRow = xmfCounts + 3 + xmfRows*xmfCellSize
+	for _, variant := range []byte{xmfOldDemo, xmfGame, xmfDemo} {
+		for _, slide := range []byte{0x0f, 0xf0} {
+			raw := xmfFixture(variant, 1)
+			copy(raw[firstRow+xmfCellSize:], []byte{0, 0, 0x0a, 0, 0, slide})
+			copy(raw[firstRow+2*xmfCellSize:], []byte{37, 1, 0x0f, 0x0e, 0xd0, 3})
+			data, err := XMF(bytes.NewReader(raw), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			player := etxPlayer(t, data)
+			for tick := range 7 {
+				if err := player.Advance(); err != nil {
+					t.Fatal(err)
+				}
+
+				if tick >= 3 && tick < 6 {
+					want := 32 + (tick-3)*(int(slide>>4)-int(slide&15))
+					if level, err := player.GetChannelVolume(0); err != nil || int(level) != want {
+						t.Errorf("XMF type %d A%02X tick %d: volume %d, want %d (err %v)", variant, slide, tick-3, level, want, err)
+					}
+				}
+			}
+
+			want := 856
+			if variant != xmfOldDemo {
+				want = want * 8363 / 9000
+			}
+
+			if pitch, err := player.GetChannelPeriod(0); err != nil || int(pitch) != want {
+				t.Errorf("XMF type %d ED0: first-tick period %d, want %d (err %v)", variant, pitch, want, err)
+			}
+		}
+	}
+}
+
 func TestXMFGlideAcrossJump(t *testing.T) {
 	const eventsOffset = xmfCounts + 3
 	for _, variant := range []byte{xmfOldDemo, xmfGame, xmfDemo} {

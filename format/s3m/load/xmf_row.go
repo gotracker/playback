@@ -60,28 +60,27 @@ type xmfCell struct {
 }
 
 func (cell xmfCell) ToInstructions(player ultMachine, lane index.Channel, _ song.Data) ([]instruction.Instruction, error) {
+	memory, err := machine.GetChannelMemory[*channel.Memory](player, lane)
+	if err != nil {
+		return nil, err
+	}
+
 	var commands []instruction.Instruction
 	if cell.HasCommand() {
-		memory := channel.Memory{Shared: &channel.SharedMemory{ModCompatibility: true}}
-		if effect := channel.EffectFactory(&memory, cell.Data); effect != nil {
+		if effect := channel.EffectFactory(memory, cell.Data); effect != nil {
 			commands = append(commands, effect)
 		}
 
 		if cell.other != 0 {
 			other := cell.Data
 			other.Command, other.Info = cell.other-'@', channel.DataEffect(cell.param)
-			if effect := channel.EffectFactory(&memory, other); effect != nil {
+			if effect := channel.EffectFactory(memory, other); effect != nil {
 				commands = append(commands, effect)
 			}
 		}
 	}
 
 	if cell.automatic {
-		memory, err := machine.GetChannelMemory[*channel.Memory](player, lane)
-		if err != nil {
-			return nil, err
-		}
-
 		switch {
 		case cell.Command == 'G'-'@' || cell.Command == 'L'-'@' || cell.other == 'G' || cell.other == 'L':
 			memory.XMFGlide = true

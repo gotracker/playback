@@ -32,11 +32,36 @@ func TestVorbisCodebookLimits(t *testing.T) {
 	} {
 		setup := []byte{0, 'B', 'C', 'V', byte(test.dimensions), byte(test.dimensions >> 8),
 			byte(test.entries), byte(test.entries >> 8), byte(test.entries >> 16), test.lengths, 0}
-		if got := validVorbisCodebooks(&vorbisBits{data: setup}); got != test.valid {
+		if got := validVorbisCodebooks(&vorbisBits{data: setup}, &[256]bool{}); got != test.valid {
 			t.Errorf("%s: valid=%t, want %t",
 				test.name,
 				got,
 				test.valid)
+		}
+	}
+}
+
+func TestVorbisSparseBookReferences(t *testing.T) {
+	for _, test := range []struct {
+		lengths byte
+		usable  bool
+	}{
+		{0x02, false},
+		{0x06, true},
+	} {
+		var books [256]bool
+		setup := []byte{0, 'B', 'C', 'V', 1, 0, 2, 0, 0, test.lengths, 0}
+		if !validVorbisCodebooks(&vorbisBits{data: setup}, &books) || books[0] != test.usable {
+			t.Fatalf("sparse lengths %02x: usable=%t", test.lengths, books[0])
+		}
+
+		floor := []byte{1, 0, 1, 1 << 4, 0, 0, 0, 0, 0}
+		if validVorbisFloor(&vorbisBits{data: floor}, &books) != test.usable {
+			t.Errorf("floor masterbook accepted incorrectly for lengths %02x", test.lengths)
+		}
+
+		if validVorbisResidue(&vorbisBits{data: make([]byte, 16)}, &books) != test.usable {
+			t.Errorf("residue classbook accepted incorrectly for lengths %02x", test.lengths)
 		}
 	}
 }
