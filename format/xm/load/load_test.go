@@ -696,6 +696,66 @@ func TestXMMixProfiles(t *testing.T) {
 	}
 }
 
+func TestXMWriterRamp(t *testing.T) {
+	for _, rate := range []int{44100, 48000} {
+		for _, test := range []struct {
+			writer   string
+			version  uint16
+			disabled bool
+			smooth   bool
+		}{
+			{"FastTracker v2.00", 0x0103, false, false},
+			{"FastTracker v2.00", 0x0104, false, true},
+			{"FastTracker v2.00", 0x0104, true, false},
+			{"Fasttracker II clone", 0x0104, false, true},
+			{"MilkyTracker 0.90.87", 0x0104, false, false},
+			{"OpenMPT 1.32.00.11", 0x0104, false, false},
+		} {
+			var file xmfile.File
+			file.Head.VersionNumber, file.Head.SongLength, file.Head.NumChannels = test.version, 1, 1
+			file.Head.DefaultSpeed, file.Head.DefaultTempo = 3, 125
+			copy(file.Head.TrackerName[:], test.writer)
+			raw := make([]byte, 8192)
+			for index := range raw {
+				raw[index] = 64
+			}
+
+			sample := xmfile.SampleHeader{Length: uint32(len(raw)), Volume: 64, Panning: 128, SampleData: raw}
+			file.Instruments = []xmfile.InstrumentHeader{{Samples: []xmfile.SampleHeader{sample}}}
+			file.Patterns = []xmfile.Pattern{{Data: []xmfile.PatternRow{{{Flags: 3, Note: 49, Instrument: 1}}}}}
+			data, err := convertXmFileToSong(&file, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			player, err := machine.NewMachine(data, settings.UserSettings{DisableFT2Ramping: test.disabled})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			out := sampler.NewSampler(rate, 2, 1, nil)
+			out.Stereo = &mixing.StereoMixer{}
+			if err := player.Tick(out); err != nil {
+				t.Fatal(err)
+			}
+
+			length := mixing.RampSamples(rate, true)
+			if test.smooth {
+				length = (rate + 100) / 200
+			}
+
+			frames := out.Stereo.Frames
+			if frames[length] == (mixing.StereoFrame{}) || frames[length] != frames[length+8] || frames[length-2] == frames[length] {
+				t.Fatalf("%+v at %d Hz: expected %d frames, got %v",
+					test,
+					rate,
+					length,
+					frames[length-2:length+2])
+			}
+		}
+	}
+}
+
 func TestXMSampleTuning(t *testing.T) {
 	var file xmfile.File
 	var header xmfile.InstrumentHeader

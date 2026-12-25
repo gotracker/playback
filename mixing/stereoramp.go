@@ -17,14 +17,16 @@ func RampSamples(rate int, rising bool) int {
 }
 
 type StereoRamp struct {
-	OriginalMix  bool
-	IntegerMixer bool
-	start, step  [2]int
-	target       StereoFrame
-	destination  StereoFrame
-	last         StereoFrame
-	length       int
-	pending      int
+	OriginalMix       bool
+	IntegerMixer      bool
+	VolumeRampUp      uint16
+	DisableFT2Ramping bool
+	start, step       [2]int
+	target            StereoFrame
+	destination       StereoFrame
+	last              StereoFrame
+	length            int
+	pending           int
 }
 
 func (r *StereoRamp) Length() int { return r.length }
@@ -110,12 +112,15 @@ func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Vo
 		return
 	}
 
-	length := RampSamples(rate, target[0] > previous[0] || target[1] > previous[1])
-	if profile == panning.CompatibleFT2 {
+	rising := target[0] > previous[0] || target[1] > previous[1]
+	length := RampSamples(rate, rising)
+	if profile == panning.CompatibleFT2 && !r.DisableFT2Ramping {
 		length = max(1, (rate+100)/200)
 	}
 
-	if !fast && previous != (StereoFrame{}) && target != (StereoFrame{}) {
+	if rising && r.VolumeRampUp != 0 {
+		length = InstrumentRampSamples(rate, r.VolumeRampUp)
+	} else if !fast && previous != (StereoFrame{}) && target != (StereoFrame{}) {
 		length = min(max(frames, length), 2048)
 	}
 
@@ -131,6 +136,11 @@ func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Vo
 		r.pending = length - frames
 		r.target = r.at(frames - 1)
 	}
+}
+
+func InstrumentRampSamples(rate int, attack uint16) int {
+	const unitsPerSecond = 100000
+	return max(1, int(int64(rate)*int64(attack)/unitsPerSecond))
 }
 
 func (r *StereoRamp) at(frame int) StereoFrame {

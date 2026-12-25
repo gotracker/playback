@@ -102,6 +102,16 @@ func internalMacro(player any, ch index.Channel, device, code, value byte, exten
 		return nil
 	}
 
+	if code == 3 {
+		if target, ok := player.(interface {
+			SetChannelPluginDryRatio(index.Channel, float32)
+		}); ok {
+			target.SetChannelPluginDryRatio(ch, float32(127-value)/127)
+		}
+
+		return nil
+	}
+
 	target, ok := player.(interface {
 		SetChannelITFilter(index.Channel, uint8, uint8, bool) error
 	})

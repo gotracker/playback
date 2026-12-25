@@ -20,6 +20,7 @@ type OpenMPTProperties struct {
 	FilterPlugins        map[int]filter.Info
 	ChannelPlugins       []uint32
 	PluginSlots          []uint32
+	InstrumentRampUp     []uint16
 	InstrumentResamplers []*sampling.Resampler
 	SongResampler        *sampling.Resampler
 	MixLevels            optional.Value[uint32]
@@ -87,7 +88,7 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 
 	wanted := isSong && (tag == "RSMP" || tag == ".MMP" || tag == ".APS" || tag == "...C" || tag == "..PR" ||
 		tag == "..MT" || tag == ".BPR" || tag == "..TD" || tag == "DTFR") ||
-		!isSong && (tag == "...R" || tag == ".PiM" && len(props.PluginSlots) == count)
+		!isSong && (tag == "...R" || tag == "..RV" || tag == ".PiM" && len(props.PluginSlots) == count)
 	if !wanted || (width != 1 && width != 2 && width != 4) {
 		_, err := io.CopyN(io.Discard, reader, int64(width)*int64(count))
 		return err == nil
@@ -100,6 +101,10 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 
 	if tag == "...R" && props.InstrumentResamplers == nil {
 		props.InstrumentResamplers = make([]*sampling.Resampler, count)
+	}
+
+	if tag == "..RV" {
+		props.InstrumentRampUp = make([]uint16, count)
 	}
 
 	for index := range count {
@@ -135,6 +140,8 @@ func (props *OpenMPTProperties) readProperty(reader io.Reader, tag string, count
 			props.RestartOrder = value
 		case "...C":
 			props.Channels = uint16(min(value, math.MaxUint16))
+		case "..RV":
+			props.InstrumentRampUp[index] = uint16(min(value, math.MaxUint16))
 		case ".PiM":
 			if value > 250 {
 				value = 0

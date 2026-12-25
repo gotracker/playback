@@ -142,6 +142,11 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetC
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelMicroTuning(ch index.Channel, target, depth, ticks int) error {
 	return withChannel(m, ch, func(c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) error {
+		if c.pluginOff[0] != 0 {
+			c.tunePlugin(&m.echoes, target, ticks)
+			return nil
+		}
+
 		if tuned, ok := c.cv.(interface{ SetMicroTuning(int, int, int) }); ok {
 			tuned.SetMicroTuning(target, depth, ticks)
 		}

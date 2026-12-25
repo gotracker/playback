@@ -34,6 +34,10 @@ func (v *xmVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 		profile = panning.Default
 	}
 
+	if v.inst != nil {
+		v.SetVolumeRampUp(v.inst.Static.VolumeRampUp)
+	}
+
 	return v.PrepareRamp(rate, frames, v.GetFinalVolume(), preamp, v.GetFinalPan(), profile)
 }
 

@@ -8,11 +8,12 @@ import (
 )
 
 type SampleRamp struct {
-	stereo    mixing.StereoRamp
-	active    bool
-	fast      bool
-	cut       bool
-	remaining int
+	DisableFT2Ramping bool
+	stereo            mixing.StereoRamp
+	active            bool
+	fast              bool
+	cut               bool
+	remaining         int
 }
 
 func NewSampleRamp(integer bool) SampleRamp {
@@ -22,11 +23,12 @@ func NewSampleRamp(integer bool) SampleRamp {
 func (r *SampleRamp) IntegerMix() bool { return r.stereo.IntegerMixer }
 
 func (r *SampleRamp) RestartSampleRamp() {
-	*r = NewSampleRamp(r.IntegerMix())
-	r.fast = true
+	*r = SampleRamp{DisableFT2Ramping: r.DisableFT2Ramping, stereo: mixing.StereoRamp{IntegerMixer: r.IntegerMix()}, fast: true}
 }
 
 func (r *SampleRamp) FastVolumeRamp() { r.fast = true }
+
+func (r *SampleRamp) SetVolumeRampUp(attack uint16) { r.stereo.VolumeRampUp = attack }
 
 func (r *SampleRamp) Audible() bool {
 	return r.active && r.stereo.Target() != (mixing.StereoFrame{})
@@ -56,6 +58,7 @@ func (r *SampleRamp) PastCut() bool {
 func (r *SampleRamp) PrepareRamp(rate frequency.Frequency, frames int, gain, preamp volume.Volume, pan panning.Position, profile panning.MixProfile) bool {
 	r.active = frames > 0 && profile.Tracker()
 	if r.active {
+		r.stereo.DisableFT2Ramping = r.DisableFT2Ramping
 		r.stereo.Prepare(int(rate), frames, r.fast, gain, preamp, pan, profile)
 		if r.cut {
 			r.remaining = r.stereo.Length()

@@ -2023,6 +2023,7 @@ func (host *hostedInstrument) Process(inputs, outputs [][]float32, frames, rate 
 
 type seekRecorder struct {
 	slot      uint32
+	silent    bool
 	instances []*seekRecorder
 	values    []float32
 	messages  [][3]byte
@@ -2039,7 +2040,7 @@ func (host *seekRecorder) OpenSlot(number uint32, _ *filter.SavedPlugin, _ *filt
 		return nil, false, nil
 	}
 
-	processor := &seekRecorder{}
+	processor := &seekRecorder{silent: host.silent}
 	host.instances = append(host.instances, processor)
 	return processor, true, nil
 }
@@ -2048,6 +2049,11 @@ func (host *seekRecorder) PendingFrames() int { return 0 }
 
 func (host *seekRecorder) Process(input, output []mixing.StereoFrame, _ plugin.Context) {
 	host.blocks++
+	if host.silent {
+		clear(output)
+		return
+	}
+
 	copy(output, input)
 }
 
@@ -2332,6 +2338,92 @@ func TestStatefulSeekCard(t *testing.T) {
 
 	if err := seek.SeekTo(0, 1, 8000, 6); err != nil || len(host.instances) != 2 || len(host.transport) != 0 {
 		t.Fatal("card pre-roll was not isolated", err, len(host.instances), host.transport)
+	}
+}
+
+func TestITMutedDryRatio(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{{}, {command: 26, param: 0}, {inst: 1}}).(*layout.Song[period.Linear])
+	data.InitialTempo = 1
+	data.ChannelPlugins = []uint32{1}
+	var table filter.MacroTable
+	copy(table.Parameterized[0][:], "F0F003z")
+	data.ChannelSettings[0].Memory.Shared.Macros = &table
+	host := seekRecorder{silent: true}
+	player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	control := player.(interface {
+		SetChannelMute(index.Channel, bool) error
+	})
+	out := pullOutput(8000)
+	for row, muted := range []bool{false, true, false} {
+		if err := control.SetChannelMute(0, muted); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		audible := slices.ContainsFunc(out.Stereo.Frames, func(pair mixing.StereoFrame) bool { return pair != (mixing.StereoFrame{}) })
+		if audible != (row == 2) {
+			t.Fatal("dry ratio did not follow the muted macro", row, audible)
+		}
+	}
+}
+
+func TestStatefulSeekDryRatio(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{
+		{inst: 1}, {command: 26, param: 0}, {command: 26, param: 63}, {}, {command: 26, param: 127}, {},
+	}).(*layout.Song[period.Linear])
+	data.InitialTempo = 1
+	data.ChannelPlugins = []uint32{1}
+	var table filter.MacroTable
+	copy(table.Parameterized[0][:], "F0F003zF0F082zB007z")
+	data.ChannelSettings[0].Memory.Shared.Macros = &table
+	host := seekRecorder{silent: true}
+	player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const rate = 8000
+	out := pullOutput(rate)
+	render := func() []mixing.StereoFrame {
+		t.Helper()
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		return slices.Clone(out.Stereo.Frames)
+	}
+
+	initial := render()
+	render()
+	render()
+	want := render()
+	if slices.Equal(initial, want) {
+		t.Fatal("dry return did not expose the source")
+	}
+
+	seek := player.(machine.SeekControl)
+	if _, err := seek.FramesTo(0, 5, rate, 5); err != nil || len(host.instances) != 1 || len(host.instances[0].messages) != 2 {
+		t.Fatal("length query touched live host", err)
+	}
+
+	if err := seek.SeekTo(0, 0, rate, 1); err != nil || !slices.Equal(render(), initial) {
+		t.Fatal("rewind retained later dry ratio", err)
+	}
+
+	if err := seek.SeekTo(0, 3, rate, 3); err != nil || !slices.Equal(render(), want) {
+		t.Fatal("seek did not restore latest dry ratio", err)
+	}
+
+	restored := host.instances[2]
+	if len(restored.messages) != 0 || !slices.Equal(restored.values, []float32{63.0 / 127}) {
+		t.Fatal("unexpected restored automation", restored)
 	}
 }
 
@@ -2669,6 +2761,48 @@ func TestITHostedInstrument(t *testing.T) {
 	if host.opened != 1 || host.closed != 1 {
 		t.Fatalf("host %+v",
 			host)
+	}
+}
+
+func TestITPluginFinetune(t *testing.T) {
+	data := trackerSequence("it", []sequenceCell{
+		{inst: 1, command: 0x1e}, {command: 0x1f, param: 0xff}, {command: 0x1b, param: 0xff},
+		{inst: 1}, {command: 0x1e, param: 0x80}, {},
+	}).(*layout.Song[period.Linear])
+	data.InitialTempo = 3
+	data.Instruments[0].Inst = instrument.Plugin{MIDIChannel: 3}
+	data.Instruments[0].Static.PluginSlot = 1
+	var host seekRecorder
+	player, err := machine.NewMachine(data, settings.UserSettings{SlotHost: &host})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := pullOutput(8000)
+	for range 15 {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var bends [][3]byte
+	var notes int
+	for _, message := range host.instances[0].messages {
+		switch message[0] & 0xf0 {
+		case 0xe0:
+			bends = append(bends, message)
+
+		case 0x90:
+			notes++
+			if notes == 2 && (len(bends) != 5 || bends[4] != [3]byte{0xe2, 0, 64}) {
+				t.Fatal("new note inherited the pitch bend", bends)
+			}
+		}
+	}
+
+	want := [][3]byte{{0xe2, 0, 0}, {0xe2, 85, 42}, {0xe2, 42, 85}, {0xe2, 127, 127}, {0xe2, 0, 64}, {0xe2, 0, 64}}
+	if notes != 2 || !slices.Equal(bends, want) {
+		t.Fatal("unexpected plugin microtuning", host.instances[0].messages)
 	}
 }
 

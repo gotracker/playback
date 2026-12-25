@@ -41,6 +41,33 @@ func splitCheck(t *testing.T, saved *filter.SavedPlugin, input []mixing.StereoFr
 	return full
 }
 
+func TestDefaultParameters(t *testing.T) {
+	saved := savedDMO(0xef011f79, 0.75, float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 1, 0.25)
+	valid := saved.Data
+	saved.Data = append(valid, 42)
+	if got := NewBuiltin(saved).(*compressor).values; !slices.Equal(got, []float32{0.75, 0, 0, 0, 1, 0.25}) {
+		t.Fatal("restored parameters", got)
+	}
+
+	defaults := NewBuiltin(savedDMO(0xef011f79)).(*compressor).values
+	saved.Data = valid[:len(valid)-1]
+	if got := NewBuiltin(saved).(*compressor).values; !slices.Equal(got, defaults) {
+		t.Fatal("short array changed defaults", got)
+	}
+
+	saved.Data = valid
+	saved.Data[0] = 1
+	if got := NewBuiltin(saved).(*compressor).values; !slices.Equal(got, defaults) {
+		t.Fatal("unsupported type changed defaults", got)
+	}
+
+	const delay = 499.0 / 1999
+	want := filter.EchoFilterSettings{WetDryMix: 0.5, Feedback: 0.5, LeftDelay: delay, RightDelay: delay}
+	if got := RestoreEcho(saved.Data, 0x01270000); got != want {
+		t.Fatal("unsupported Echo state changed defaults", got)
+	}
+}
+
 func TestGargle(t *testing.T) {
 	input := make([]mixing.StereoFrame, 145)
 	for frame := range input {

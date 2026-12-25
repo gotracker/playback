@@ -68,6 +68,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, xmVolume.XmVolume, xm
 		paula:              config.Paula,
 	}
 
+	v.DisableFT2Ramping = !config.FT2VolumeRamping
 	v.bindCallbacks()
 
 	v.amp.Setup(component.AmpModulatorSettings[xmVolume.XmVolume, xmVolume.XmVolume]{

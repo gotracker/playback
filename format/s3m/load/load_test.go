@@ -216,6 +216,43 @@ func TestS3MFMProfiles(t *testing.T) {
 	}
 }
 
+func TestS3MDriverAddresses(t *testing.T) {
+	for _, test := range []struct {
+		writer, first, second uint16
+		st3, soundBlaster     bool
+		preamp                int
+	}{
+		{0x1300, 0, 0, true, true, 64},
+		{0x1303, 0, 0, false, false, 64},
+		{0x1320, 0, 0, false, false, 64},
+		{0x1320, 0, 1, true, true, 64},
+		{0x1303, 1, 2, true, false, 48},
+		{0x1320, 0x100, 1, true, false, 48},
+		{0x5123, 1, 2, false, false, 64},
+	} {
+		file := &s3mfile.File{Head: s3mfile.ModuleHeader{TrackerVersion: test.writer, UltraClickRemoval: 16, MixingVolume: 0xc0}}
+		for _, address := range []uint16{test.first, test.second} {
+			header := &s3mfile.SCRSDigiplayerHeader{Length: s3mfile.HiLo32{Lo: 1}}
+			binary.LittleEndian.PutUint16(header.Reserved28[:], address)
+			file.Instruments = append(file.Instruments, s3mfile.SCRSFull{SCRS: s3mfile.SCRS{Ancillary: header}, Sample: []byte{1}})
+		}
+
+		data, err := convertS3MFileToSong(file, nil, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		shared := data.ChannelSettings[0].Memory.Shared
+		if shared.ST3 != test.st3 || shared.SoundBlaster != test.soundBlaster || int(data.MixingVolume) != test.preamp {
+			t.Fatalf("%+v: ST3=%t SoundBlaster=%t PCM=%d",
+				test,
+				shared.ST3,
+				shared.SoundBlaster,
+				data.MixingVolume)
+		}
+	}
+}
+
 func TestS3MWriterChannels(t *testing.T) {
 	for _, version := range []uint16{0x1300, 0x1301, 0x1303, 0x1320, 0x5123} {
 		for _, address := range []byte{1, 2} {

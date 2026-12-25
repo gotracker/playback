@@ -66,9 +66,16 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 	}
 
 	fast := v.gain.fast
+	var attack uint16
+	if v.inst != nil {
+		attack = v.inst.Static.VolumeRampUp
+	}
+
 	if profile.Tracker() && !v.surround && v.voicer.GetNumChannels() <= 2 {
 		v.gain.stereo.OriginalMix = v.originalMix
 		v.gain.stereo.IntegerMixer = v.integerMixer
+		v.gain.stereo.VolumeRampUp = attack
+		v.gain.stereo.DisableFT2Ramping = true
 		v.gain.stereo.Prepare(int(rate), frames, fast, v.finalVol, preamp, v.finalPan, profile)
 		v.gain.useStereo, v.gain.preamp = true, preamp
 		v.gain.fast, v.gain.length, v.gain.target = false, 0, v.finalVol
@@ -104,7 +111,9 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 		v.gain.cutPending = max(0, length-frames)
 	}
 
-	if previous != 0 && v.finalVol != 0 && !fast {
+	if v.finalVol > previous && attack != 0 {
+		length = mixing.InstrumentRampSamples(int(rate), attack)
+	} else if previous != 0 && v.finalVol != 0 && !fast {
 		length = min(max(frames, length), 2048)
 	}
 

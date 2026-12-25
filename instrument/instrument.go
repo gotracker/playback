@@ -56,6 +56,7 @@ type StaticValues[TPeriod types.Period, TMixingVolume, TVolume types.Volume, TPa
 	DuplicateAction     note.Action
 	VolumeVariation     uint8
 	PanVariation        uint8
+	VolumeRampUp        uint16
 	LegacySwing         bool
 	LegacyPitchPan      bool
 	ResetCarryOnRelease bool

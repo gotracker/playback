@@ -318,6 +318,10 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) init
 			config.FixedPan.Set(route(i))
 		}
 
+		if m.sampleMix != nil && !m.us.DisableFT2Ramping {
+			config.FT2VolumeRamping = m.sampleMix.FT2VolumeRamping || m.us.Player == settings.PlayerFT209 || m.us.Player == settings.PlayerFT210
+		}
+
 		c.cv = m.ms.NewVoice(audio, config)
 		c.memory = cs.GetMemory()
 		if m.sampleMix != nil {

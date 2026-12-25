@@ -4432,8 +4432,13 @@ func TestXMResamplingOverrides(t *testing.T) {
 	}
 
 	const instruments = "XTPM...R\x02\x00\x00\x00\x04\x00\x05\x00\x00\x01"
+	attack := render("XTPM..RV\x02\x00\x65\x00\x00\x00\x00\x00\x00\x00", sampling.Linear)
 	got := render(instruments+"STPMRSMP\x04\x00\x03\x00\x00\x00", sampling.Linear)
 	plain := render("", sampling.Linear)
+	if slices.Equal(attack[0], plain[0]) || slices.Equal(attack[4], plain[4]) || !slices.Equal(attack[2], plain[2]) {
+		t.Fatal("XM instrument attack must affect both mapped samples and leave other instruments unchanged")
+	}
+
 	for tick, mode := range []sampling.Mode{sampling.Nearest, sampling.SINC8, sampling.SINC8LP, sampling.SINC8LP, sampling.Nearest} {
 		want := render("", mode)[tick]
 		if slices.Equal(want, plain[tick]) || !slices.Equal(got[tick], want) {

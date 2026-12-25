@@ -60,6 +60,51 @@ func makeVoice() testVoice {
 	return New[period.Linear](cfg).(testVoice)
 }
 
+func TestITMicroTuningTargets(t *testing.T) {
+	inst := makeTestInstrument()
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []int{-32768, 32767, 0, -1} {
+		for left := 6; left > 0; left-- {
+			current.SetMicroTuning(target, 12, left)
+			if left > 1 && target != -1 && current.microTuning == target {
+				t.Fatal("reached target early", target, left)
+			}
+		}
+
+		if current.microTuning != target || current.tuningRatio != math.Exp2(float64(target)/32768) {
+			t.Fatal("inexact final tuning", target, current.microTuning, current.tuningRatio)
+		}
+	}
+
+	if err := current.Reset(); err != nil || current.microTuning != 0 || current.tuningRatio != 0 {
+		t.Fatal("new note retained tuning", err, current.microTuning, current.tuningRatio)
+	}
+}
+
+func TestITInstrumentAttackChange(t *testing.T) {
+	current := makeVoice().(*itVoice[period.Linear])
+	for _, timing := range []struct {
+		attack uint16
+		length int
+	}{{1000, 480}, {101, 48}, {0, 17}} {
+		inst := makeTestInstrument()
+		inst.Static.VolumeRampUp = timing.attack
+		if err := current.Setup(&inst); err != nil {
+			t.Fatal(err)
+		}
+
+		current.Attack()
+		current.PrepareVolumeRamp(48000, 8, 1, panning.CompatibleFT2)
+		if got := current.gain.stereo.Length(); got != timing.length {
+			t.Fatal("instrument attack length", timing, got)
+		}
+	}
+}
+
 func TestITSilentEnvelopeEnd(t *testing.T) {
 	inst := makeTestInstrument()
 	data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
