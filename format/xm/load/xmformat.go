@@ -247,11 +247,15 @@ func fullFinetune(writer string) bool {
 	return strings.HasPrefix(writer, "ModPlug Tracker") || ok && version < 0x01220719
 }
 
+func ft2Writer(writer string) bool {
+	return writer == "FastTracker v2.00" || writer == "Fasttracker II clone"
+}
+
 func xmMixProfile(writer string) panning.MixProfile {
 	writer = strings.TrimRight(writer, " \x00")
 	version, ok := openMPTVersion(writer)
 	switch {
-	case writer == "FastTracker v2.00", writer == "Fasttracker II clone", strings.HasPrefix(writer, "MilkyTracker "), ok && version >= 0x01220719:
+	case ft2Writer(writer), strings.HasPrefix(writer, "MilkyTracker "), ok && version >= 0x01220719:
 		return panning.CompatibleFT2
 	case writer == "FastTracker v 2.00", strings.HasPrefix(writer, "ModPlug Tracker"):
 		return panning.Original
@@ -297,7 +301,11 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 	}
 
 	if s.MixProfile == panning.Compatible || s.MixProfile == panning.CompatibleFT2 {
-		s.SampleMix = &song.SampleMix{PreAmp: h.MixingVolume.ToVolume()}
+		const smoothFT2Version = 0x0104
+		s.SampleMix = &song.SampleMix{
+			PreAmp:           h.MixingVolume.ToVolume(),
+			FT2VolumeRamping: f.Head.VersionNumber >= smoothFT2Version && ft2Writer(strings.TrimRight(string(f.Head.TrackerName[:]), " \x00")),
+		}
 	}
 
 	if f.Head.RestartPosition < f.Head.SongLength {
@@ -346,6 +354,10 @@ func convertXmFileToTypedSong[TPeriod period.Period](f *xmfile.File, features []
 			sample.Static.ID = xmChannel.SampleID{InstID: uint8(instNum + 1), SampID: uint8(slot)}
 			if instNum < len(props.PluginSlots) {
 				sample.Static.PluginSlot = props.PluginSlots[instNum]
+			}
+
+			if instNum < len(props.InstrumentRampUp) {
+				sample.Static.VolumeRampUp = props.InstrumentRampUp[instNum]
 			}
 
 			if instNum < len(props.InstrumentResamplers) {

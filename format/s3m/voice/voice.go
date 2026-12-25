@@ -205,7 +205,7 @@ func (v *s3mVoice) SetPeriod(p period.Amiga) error {
 	return v.FreqModulator.SetPeriod(p)
 }
 
-func fmRegisters(patch *instrument.OPL2) component.OPL2Registers {
+func (v *s3mVoice) fmRegisters(patch *instrument.OPL2) component.OPL2Registers {
 	operator := func(data instrument.OPL2OperatorData) component.OPL2Operator {
 		return component.OPL2Operator{
 			Reg20: data.GetReg20(),
@@ -216,7 +216,15 @@ func fmRegisters(patch *instrument.OPL2) component.OPL2Registers {
 		}
 	}
 
-	return component.OPL2Registers{Mod: operator(patch.Modulator), Car: operator(patch.Carrier), RegC0: patch.GetRegC0(), RhythmBit: patch.RhythmBit}
+	registers := component.OPL2Registers{
+		Mod: operator(patch.Modulator), Car: operator(patch.Carrier), RegC0: patch.GetRegC0(),
+		RhythmBit: patch.RhythmBit, ZeroHzStop: patch.ZeroHzStop,
+	}
+	if patch.ChannelDetune && v.opl2Channel.IsValid() {
+		registers.FNumberOffset = uint8(v.opl2Channel) & 3
+	}
+
+	return registers
 }
 
 func (v *s3mVoice) SwapOPLInstrument(inst *instrument.Instrument[period.Amiga, s3mVolume.FineVolume, s3mVolume.Volume, s3mPanning.Panning]) bool {
@@ -226,7 +234,7 @@ func (v *s3mVoice) SwapOPLInstrument(inst *instrument.Instrument[period.Amiga, s
 		return false
 	}
 
-	v.inst, v.opl2 = inst, fmRegisters(patch)
+	v.inst, v.opl2 = inst, v.fmRegisters(patch)
 	fm.SetPatch(v.opl2, inst.SampleRate, inst.GetDefaultVolume())
 	return true
 }
@@ -274,7 +282,7 @@ func (v *s3mVoice) Setup(inst *instrument.Instrument[period.Amiga, s3mVolume.Fin
 			return err
 		}
 
-		v.opl2 = fmRegisters(d)
+		v.opl2 = v.fmRegisters(d)
 
 		if current, ok := v.voicer.(*fmVoice); ok && (v.opl3Slots != nil || v.dualOPL2 != nil) {
 			current.SetPatch(v.opl2, inst.SampleRate, inst.GetDefaultVolume())

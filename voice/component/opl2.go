@@ -24,10 +24,12 @@ type OPL2Operator struct {
 
 // OPL2Registers is a set of OPL operator configurations
 type OPL2Registers struct {
-	Mod       OPL2Operator
-	Car       OPL2Operator
-	RegC0     uint8
-	RhythmBit uint8
+	Mod           OPL2Operator
+	Car           OPL2Operator
+	RegC0         uint8
+	RhythmBit     uint8
+	FNumberOffset uint8
+	ZeroHzStop    bool
 }
 
 func (o OPL2Registers) Clone() OPL2Registers {
@@ -426,6 +428,11 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) DeferredRelease() {
 			return
 		}
 
+		if o.reg.ZeroHzStop {
+			o.regA0, o.regB0 = 0, 0
+			o.chip.WriteReg(0xA0|o.channelRegister(), 0)
+		}
+
 		o.chip.WriteReg(0xB0|o.channelRegister(), o.regB0)
 	}
 }
@@ -478,6 +485,7 @@ func (o *OPL2[TPeriod, TMixingVolume, TVolume]) Advance(carVol volume.Volume, pe
 
 	if o.keyOn {
 		freq, block := o.periodToFreqBlock(period, o.baseFreq)
+		freq = min(1023, freq+uint16(o.reg.FNumberOffset))
 		low, high := o.freqBlockToRegA0B0(freq, block)
 		if bit := o.reg.RhythmBit; bit != 0 {
 			trigger := o.rhythm.triggers&bit == 0

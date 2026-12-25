@@ -276,8 +276,12 @@ func convertItFileToTypedSong[TPeriod period.Period](f *itfile.File, features []
 				}
 			}
 
-			if instNum < len(props.InstrumentResamplers) {
-				for _, sample := range songData.Instruments[first:] {
+			for _, sample := range songData.Instruments[first:] {
+				if instNum < len(props.InstrumentRampUp) {
+					sample.Static.VolumeRampUp = props.InstrumentRampUp[instNum]
+				}
+
+				if instNum < len(props.InstrumentResamplers) {
 					sample.Static.Resampler = props.InstrumentResamplers[instNum]
 				}
 			}

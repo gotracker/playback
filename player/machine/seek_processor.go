@@ -33,6 +33,7 @@ func (rack *echoSlots) OpenSlot(number uint32, _ *filter.SavedPlugin, mix *filte
 
 	if slot := rack.slots[number]; slot.hosted {
 		*mix = slot.mix
+		mix.DryRatio = slot.initialDryRatio
 		return make(seekProcessor), true, nil
 	}
 
@@ -62,6 +63,7 @@ func (m *machine[Pitch, Global, Mix, Level, Pan]) restoreHosts(user settings.Use
 
 		values := slot.processor.(seekProcessor)
 		replacement := fresh.slots[number]
+		replacement.mix.DryRatio = slot.mix.DryRatio
 		if _, midi := replacement.processor.(interface {
 			SetMIDIParameter(int, float32, func(byte) byte) bool
 		}); !midi {
@@ -80,6 +82,7 @@ func (m *machine[Pitch, Global, Mix, Level, Pan]) restoreHosts(user settings.Use
 
 	for index := range m.channels {
 		m.channels[index].pluginOff = [3]byte{}
+		m.channels[index].pluginTuning = 0
 	}
 
 	return fresh.close()

@@ -1694,6 +1694,8 @@ func TestITResamplingProperties(t *testing.T) {
 		if count != 0 {
 			raw.WriteString("XTPM...R\x04\x00")
 			write([2]uint32{0, 4})
+			raw.WriteString("..RV\x02\x00")
+			write([2]uint16{101, 1001})
 			raw.WriteString(".PiM\x01\x00\x01\x02")
 		}
 
@@ -1719,6 +1721,10 @@ func TestITResamplingProperties(t *testing.T) {
 			for index := range int(count) {
 				mapped, _ := loaded.GetInstrument(index+1, 60)
 				converted := mapped.(*instrument.Instrument[period.Hertz, itVolume.FineVolume, itVolume.Volume, itPanning.Panning])
+				if converted.Static.VolumeRampUp != uint16(101+900*index) {
+					t.Fatal("instrument attack override", index, converted.Static.VolumeRampUp)
+				}
+
 				if converted.Static.Resampler.Mode() != sampling.Mode(index*4) || converted.Static.PluginSlot != uint32(index+1) {
 					t.Fatalf("instrument %d lost its resampling or plugin property",
 						index+1)
@@ -1881,9 +1887,20 @@ func TestITEchoIdentity(t *testing.T) {
 	}
 
 	fx.UniqueID[0]--
-	fx.Data = fx.Data[:23]
-	if _, err := common.DecodeFilter(fx, 0); err == nil {
-		t.Fatal("short state accepted")
+	valid := fx.Data
+	fx.Data = append(valid, 42)
+	if info := common.PluginInfo(fx, 0); info.Name != "echo" || info.Params.(filter.EchoFilterSettings).WetDryMix != 0.3 {
+		t.Fatal("surplus bytes prevented parameter restoration", info)
+	}
+
+	unsupported := append([]byte(nil), valid...)
+	unsupported[0] = 1
+	for _, state := range [][]byte{nil, valid[:23], unsupported} {
+		fx.Data = state
+		info := common.PluginInfo(fx, 0)
+		if info.Name != "echo" || info.Params.(filter.EchoFilterSettings).WetDryMix != 0.5 {
+			t.Fatal("invalid state should retain Echo defaults", info)
+		}
 	}
 }
 

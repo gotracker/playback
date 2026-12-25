@@ -16,7 +16,7 @@ type Memory struct {
 	tremor             memory.Value[DataEffect] `usage:"Ixy"`
 	arpeggio           memory.Value[DataEffect] `usage:"Jxy"`
 	channelVolumeSlide memory.Value[DataEffect] `usage:"Nxy"`
-	sampleOffset       memory.Value[DataEffect] `usage:"Oxx"`
+	sampleOffset       memory.Value[uint16]     `usage:"Oxx"`
 	panningSlide       memory.Value[DataEffect] `usage:"Pxy"`
 	retrigVolumeSlide  memory.Value[DataEffect] `usage:"Qxy"`
 	tremolo            memory.Value[DataEffect] `usage:"Rxy"`
@@ -33,8 +33,28 @@ type Memory struct {
 	tremorMem       tremor.Tremor
 	tremorRemaining int
 	HighOffset      int
+	noteOffset      int
 
-	Shared *SharedMemory
+	OffsetWithoutInstrument bool
+	Shared                  *SharedMemory
+}
+
+func (m *Memory) NoteStartOffset(instrument, normal bool) int {
+	if instrument {
+		m.noteOffset = 0
+	}
+
+	if !normal || !m.OffsetWithoutInstrument {
+		return 0
+	}
+
+	return m.noteOffset
+}
+
+func (m *Memory) RememberNoteOffset(position int) {
+	if m.OffsetWithoutInstrument {
+		m.noteOffset = position
+	}
 }
 
 func (m *Memory) ITPortaSettings() (compatible, restart, legacyDefaults bool) {
@@ -110,6 +130,10 @@ func (m *Memory) ChannelVolumeSlide(input DataEffect) (DataEffect, DataEffect) {
 
 // SampleOffset gets or sets the most recent non-zero value (or input) for Sample Offset
 func (m *Memory) SampleOffset(input DataEffect) DataEffect {
+	return DataEffect(m.SampleOffsetUnits(uint16(input)))
+}
+
+func (m *Memory) SampleOffsetUnits(input uint16) uint16 {
 	return m.sampleOffset.Coalesce(input)
 }
 
@@ -188,6 +212,7 @@ func (m *Memory) StartOrder0() {
 		m.lastMacroValue = 0
 		m.tempo.Reset()
 		m.HighOffset = 0
+		m.noteOffset = 0
 		m.globalVolumeSlide.Reset()
 		m.panbrello.Reset()
 		m.volChanVolumeSlide.Reset()

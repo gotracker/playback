@@ -29,7 +29,12 @@ type SharedMemory struct {
 	AmigaLimits         bool
 	// Mod quirks mode
 	ModCompatibility bool
+	XMFEffects       bool
 	ProTracker       bool
+}
+
+func (m *SharedMemory) usesMODEffects() bool {
+	return m != nil && (m.ModCompatibility || m.XMFEffects)
 }
 
 func (m SharedMemory) portaStep() period.Delta {

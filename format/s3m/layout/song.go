@@ -25,6 +25,7 @@ type Song struct {
 
 	ChannelSettings []ChannelSetting
 	ChannelOrders   []index.Channel
+	RestartRow      index.Row
 	NumChannels     int
 	FMVolume        s3mVolume.FineVolume
 	ST3MasterVolume uint8
@@ -36,6 +37,8 @@ type Song struct {
 }
 
 func (s *Song) IsAmiga() bool { return s.Amiga }
+
+func (s *Song) GetRestartRow() index.Row { return s.RestartRow }
 
 func (s *Song) GetSampleMix() *song.SampleMix { return s.SampleMix }
 
@@ -349,6 +352,16 @@ func (s Song) ForEachChannel(enabledOnly bool, fn func(ch index.Channel) (bool, 
 		}
 	}
 	return nil
+}
+
+func (s *Song) RequiresOPL3() bool {
+	for _, setting := range s.ChannelSettings {
+		if number := setting.GetOPLChannel(); number.IsValid() && number >= 9 && setting.Enabled {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s Song) IsOPL2Enabled() bool {

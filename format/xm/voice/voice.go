@@ -45,6 +45,7 @@ type xmVoice[TPeriod Period] struct {
 	fadeoutActive func() bool
 	surround      bool
 	component.SampleRamp
+	scalar             scalarAttack
 	cubicInterpolation bool
 	resampler          *sampling.Resampler
 	paula              *sampling.PaulaSettings
@@ -68,6 +69,7 @@ func New[TPeriod Period](config voice.VoiceConfig[TPeriod, xmVolume.XmVolume, xm
 		paula:              config.Paula,
 	}
 
+	v.DisableFT2Ramping = !config.FT2VolumeRamping
 	v.bindCallbacks()
 
 	v.amp.Setup(component.AmpModulatorSettings[xmVolume.XmVolume, xmVolume.XmVolume]{
@@ -99,6 +101,11 @@ func (v *xmVoice[TPeriod]) bindCallbacks() {
 		DeferredAttack:  v.doDeferredAttack,
 		DeferredRelease: v.doDeferredRelease,
 	})
+}
+
+func (v *xmVoice[TPeriod]) RestartSampleRamp() {
+	v.SampleRamp.RestartSampleRamp()
+	v.scalar = scalarAttack{}
 }
 
 func (v *xmVoice[TPeriod]) doAttack() {
@@ -387,6 +394,7 @@ func (v *xmVoice[TPeriod]) cloneInto(vv *xmVoice[TPeriod]) *xmVoice[TPeriod] {
 		KeyModulator:       vv.KeyModulator,
 		fadeoutActive:      vv.fadeoutActive,
 		SampleRamp:         v.SampleRamp,
+		scalar:             v.scalar,
 		sampleRate:         v.sampleRate,
 		cubicInterpolation: v.cubicInterpolation,
 		resampler:          v.resampler,

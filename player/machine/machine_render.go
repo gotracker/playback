@@ -431,7 +431,13 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) rend
 				rc.GlobalVolume = 0
 			}
 
-			if m.sampleMix != nil && !audio.InstantVolume {
+			if m.sampleMix == nil && !audio.InstantVolume {
+				if source, ok := v.(interface {
+					PrepareInstrumentAttack(frequency.Frequency, int)
+				}); ok {
+					source.PrepareInstrumentAttack(frame.details.SampleRate, frame.details.Samples)
+				}
+			} else if !audio.InstantVolume {
 				if source, ok := v.(interface {
 					PrepareVolumeRamp(frequency.Frequency, int, volume.Volume, panning.MixProfile) bool
 				}); ok {

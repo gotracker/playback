@@ -90,9 +90,21 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) MIDI
 	return 0
 }
 
+func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) tunePlugin(rack *echoSlots, target, ticks int) {
+	const center = 0x8000
+	c.pluginTuning += (target - c.pluginTuning) / max(ticks, 1)
+	bend := (c.pluginTuning + center) >> 2
+	midi := c.pluginOff[0] & 15
+	rack.slots[c.pluginSlot].SendMIDI([3]byte{0xe0 | midi, byte(bend & 127), byte(bend >> 7)})
+}
+
 func (c *channel[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) releasePlugin(rack *echoSlots) {
 	if c.pluginOff[0] != 0 {
 		rack.slots[c.pluginSlot].SendMIDI(c.pluginOff)
+		if c.pluginTuning != 0 {
+			c.tunePlugin(rack, 0, 1)
+		}
+
 		c.pluginOff = [3]byte{}
 	}
 }

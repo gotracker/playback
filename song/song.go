@@ -17,6 +17,7 @@ type SampleMix struct {
 	PreAmp                volume.Volume
 	GlobalVolumeOnSamples bool
 	LegacyGlobalRamp      bool
+	FT2VolumeRamping      bool
 }
 
 // Data is an interface to the song data

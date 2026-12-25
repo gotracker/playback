@@ -22,6 +22,7 @@ type echoSlot struct {
 	depth                                    uint8
 	settings                                 filter.EchoFilterSettings
 	mix                                      filter.SlotMix
+	initialDryRatio                          float32
 	paths                                    []*echoPath
 }
 
@@ -114,7 +115,7 @@ func (rack *echoSlots) setup(data any, missing func(filter.PluginID), host plugi
 			rack.slots = slots
 		}
 
-		rack.slots[slot+1] = &echoSlot{settings: params, mix: info.Slot, processor: processor, hosted: hosted}
+		rack.slots[slot+1] = &echoSlot{settings: params, mix: info.Slot, initialDryRatio: info.Slot.DryRatio, processor: processor, hosted: hosted}
 	}
 
 	return nil
@@ -254,6 +255,12 @@ func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) Send
 	}
 
 	return nil
+}
+
+func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelPluginDryRatio(ch index.Channel, ratio float32) {
+	if slot := m.macroSlot(ch); slot != nil {
+		slot.mix.DryRatio = ratio
+	}
 }
 
 func (m *machine[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]) SetChannelPluginParameter(ch index.Channel, parameter int, value float32) error {

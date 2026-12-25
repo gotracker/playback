@@ -44,17 +44,18 @@ type channel[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volume, TPann
 	}
 	newNote NewNoteInfo[TPeriod, TMixingVolume, TVolume, TPanning]
 
-	glissando   bool
-	card        int
-	surround    bool
-	volumeGated bool
-	filter      filter.Filter
-	pluginSlot  uint32
-	pluginOff   [3]byte
-	reverb      bool
-	noteAttack  bool
-	nna         note.Action
-	playing     noteIdentity
+	glissando    bool
+	card         int
+	surround     bool
+	volumeGated  bool
+	filter       filter.Filter
+	pluginSlot   uint32
+	pluginOff    [3]byte
+	pluginTuning int
+	reverb       bool
+	noteAttack   bool
+	nna          note.Action
+	playing      noteIdentity
 
 	cv        voice.RenderVoice[TPeriod, TGlobalVolume, TMixingVolume, TVolume, TPanning]
 	pastNotes pastNoteList

@@ -312,6 +312,9 @@ func advanceRowOrder[TPeriod Period, TGlobalVolume, TMixingVolume, TVolume Volum
 			order = int(t.settings.SongLoopStartingOrder)
 			if !breakAtEnd {
 				row = 0
+				if sequence, ok := m.songData.(interface{ GetRestartRow() index.Row }); ok {
+					row = int(sequence.GetRestartRow())
+				}
 			}
 
 			if order == 0 {

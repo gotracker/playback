@@ -113,6 +113,105 @@ func TestXMSilentLoopLifetime(t *testing.T) {
 	}
 }
 
+func TestXMScalarInstrumentAttack(t *testing.T) {
+	current := makeXMVoice().(*xmVoice[period.Linear])
+	inst := makeXMInstrument()
+	inst.Static.VolumeRampUp = 10000
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.SetSurround(true)
+	gain := current.GetFinalVolume()
+	if gain <= 0 {
+		t.Fatal("expected an audible voice")
+	}
+
+	const blockFrames = 960
+	const attackFrames = 4800
+	for block := range 5 {
+		if current.PrepareVolumeRamp(48000, blockFrames, 1, panning.CompatibleFT2) {
+			t.Fatal("surround voice used stereo ramp")
+		}
+
+		_, stage, ok := current.PrepareBlockVoice()
+		if !ok || stage.Before == nil || stage.Gain != 1 {
+			t.Fatal("missing scalar attack stage")
+		}
+
+		for lane := range 2 {
+			var samples [blockFrames]volume.Volume
+			for frame := range samples {
+				samples[frame] = 1
+			}
+
+			stage.Before.ProcessChannel(lane, samples[:])
+			for frame, sample := range samples {
+				want := gain * volume.Volume(block*blockFrames+frame+1) / attackFrames
+				if sample != want {
+					t.Fatalf("block %d lane %d frame %d: got %g, want %g",
+						block,
+						lane,
+						frame,
+						sample,
+						want)
+				}
+			}
+		}
+	}
+
+	current.Attack()
+	current.SetSurround(false)
+	dry := current.voicer.(sampling.SampleStream).GetSample(sampling.Pos{}).Get(0)
+	if dry == 0 {
+		t.Fatal("expected a nonzero sample before the voice gain")
+	}
+
+	current.PrepareVolumeRamp(48000, blockFrames, 1, panning.Default)
+	if got, want := current.GetSample(sampling.Pos{}).Get(0), dry*(gain/attackFrames); got != want {
+		t.Fatalf("retrigger sample %g, want %g", got, want)
+	}
+
+	inst.Static.VolumeRampUp = 0
+	current.PrepareVolumeRamp(48000, blockFrames, 1, panning.Default)
+	if got, want := current.GetSample(sampling.Pos{}).Get(0), dry*gain; got != want {
+		t.Fatalf("zero attack sample %g, want %g", got, want)
+	}
+}
+
+func TestXMSurroundAttackTransition(t *testing.T) {
+	current := makeXMVoice().(*xmVoice[period.Linear])
+	inst := makeXMInstrument()
+	inst.Static.VolumeRampUp = 10000
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	gain := current.GetFinalVolume()
+	current.PrepareVolumeRamp(48000, 960, 1, panning.CompatibleFT2)
+	current.SetSurround(true)
+	current.PrepareVolumeRamp(48000, 960, 1, panning.CompatibleFT2)
+	if got, want := current.scalar.next(0), gain*961/4800; got < want-1e-6 || got > want+1e-6 {
+		t.Fatalf("first surround frame %g, want %g", got, want)
+	}
+
+	current.SetSurround(false)
+	current.PrepareVolumeRamp(48000, 2880, 1, panning.CompatibleFT2)
+	if length := current.StereoGainRamp().Length(); length != 2880 {
+		t.Fatalf("resumed stereo ramp length %d, want 2880", length)
+	}
+
+	current.SetSurround(true)
+	current.PrepareVolumeRamp(48000, 960, 1, panning.CompatibleFT2)
+	current.SetSurround(false)
+	current.PrepareVolumeRamp(48000, 960, 1, panning.CompatibleFT2)
+	if length := current.StereoGainRamp().Length(); length != 0 {
+		t.Fatalf("completed attack restarted for %d frames", length)
+	}
+}
+
 func TestXMCutAcrossShortBlocks(t *testing.T) {
 	current := makeXMVoice().(*xmVoice[period.Linear])
 	inst := makeXMInstrument()

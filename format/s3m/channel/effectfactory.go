@@ -31,7 +31,7 @@ func EffectFactory(mem *Memory, data song.ChannelData[s3mVolume.Volume]) playbac
 		return nil
 	}
 
-	mod := mem.Shared != nil && mem.Shared.ModCompatibility
+	mod := mem.Shared.usesMODEffects()
 	if mod {
 		switch d.Command {
 		case MODPanCommand:
@@ -209,7 +209,7 @@ func specialEffect(mem *Memory, data Data) playback.Effect {
 	case 0xE: // Pattern Delay
 		return PatternDelay(data.Info)
 	case 0xF:
-		if mem.Shared != nil && mem.Shared.ModCompatibility {
+		if mem.Shared.usesMODEffects() {
 			return invertLoop(data.Info & 15)
 		}
 
@@ -232,7 +232,7 @@ func (e continuedSlide) Tick(ch index.Channel, m machine.Machine[period.Amiga, s
 }
 
 func volumeSlideFactory(mem *Memory, cd uint8, ce DataEffect) playback.Effect {
-	if mem.Shared != nil && mem.Shared.ModCompatibility {
+	if mem.Shared.usesMODEffects() {
 		if ce&0xf0 != 0 {
 			return VolumeSlideUp(ce)
 		}

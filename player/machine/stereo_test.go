@@ -8,6 +8,7 @@ import (
 
 	"github.com/gotracker/opl2"
 	"github.com/gotracker/playback/filter"
+	"github.com/gotracker/playback/instrument"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/mixing/volume"
@@ -46,6 +47,42 @@ func premixFixture(silent int) *machine[stubPeriod, stubGV, stubGV, stubGV, stub
 
 	engine.actualOutputs[0].StartVoice(&stereoTestVoice{}, nil)
 	return engine
+}
+
+func TestMacroDryRatio(t *testing.T) {
+	engine := premixFixture(0)
+	engine.channels = make([]channel[stubPeriod, stubGV, stubGV, stubGV, stubPan], 1)
+	current := &engine.channels[0]
+	current.prev.InstrumentNumber = 1
+	current.target.Inst = &instrument.Instrument[stubPeriod, stubGV, stubGV, stubPan]{}
+	current.target.Inst.Static.PluginSlot = 3
+	engine.echoes.slots = []*echoSlot{nil, {}, {}, {}}
+	engine.echoes.channels = []uint32{2}
+	engine.us.InstrumentRoutes = map[int]uint32{1: 1}
+	var table filter.MacroTable
+	copy(table.Parameterized[0][:], "F0F003z")
+	copy(table.Fixed[0][:], "F0F00380")
+	apply := func(value byte, slot int, want float32) {
+		t.Helper()
+		if err := table.Apply(engine, 0, 0, value, false); err != nil {
+			t.Fatal(err)
+		}
+
+		effect := engine.echoes.slots[slot]
+		if effect.mix.DryRatio != want || effect.settings.WetDryMix != 0 {
+			t.Fatal(slot, value, effect.mix, effect.settings)
+		}
+	}
+
+	apply(0, 1, 1)
+	apply(128, 1, 1)
+	engine.us.InstrumentRoutes = nil
+	apply(63, 2, 64.0/127)
+	engine.echoes.channels = nil
+	apply(0, 3, 1)
+	apply(127, 3, 0)
+	current.target.Inst = nil
+	apply(0, 3, 0)
 }
 
 func TestEchoMixModes(t *testing.T) {

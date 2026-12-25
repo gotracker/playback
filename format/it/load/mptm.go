@@ -11,7 +11,6 @@ import (
 	itfile "github.com/gotracker/goaudiofile/music/tracked/it"
 
 	"github.com/gotracker/playback/format/common"
-	itFeature "github.com/gotracker/playback/format/it/feature"
 	"github.com/gotracker/playback/format/it/layout"
 	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/period"
@@ -467,12 +466,7 @@ func applyMPTM[TPeriod period.Period](data *layout.Song[TPeriod], version uint16
 		}
 	}
 
-	for _, option := range features {
-		if choice, ok := option.(itFeature.Sequence); ok {
-			selected = choice.Index
-		}
-	}
-
+	selected = feature.SequenceIndex(features, selected)
 	if selected < 0 || selected >= count {
 		return fmt.Errorf("MPTM: sequence %d outside %d sequences", selected, count)
 	}

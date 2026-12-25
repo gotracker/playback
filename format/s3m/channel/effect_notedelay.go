@@ -26,7 +26,7 @@ func (e NoteDelay) RowStart(ch index.Channel, m machine.Machine[period.Amiga, s3
 			return err
 		}
 
-		if mem.Shared.ModCompatibility {
+		if mem.Shared.usesMODEffects() {
 			return nil
 		}
 

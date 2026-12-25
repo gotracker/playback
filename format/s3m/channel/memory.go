@@ -10,13 +10,15 @@ import (
 // Memory is the storage object for custom effect/command values
 type Memory struct {
 	quarterPeriods bool
+	XMFGlide       bool
+	STPFraction    byte
 	porta          memory.Value[DataEffect]
 	vibratoSpeed   memory.Value[DataEffect]
 	vibratoDepth   memory.Value[DataEffect]
 	vibratoFine    bool
 	tremoloSpeed   memory.Value[DataEffect]
 	tremoloDepth   memory.Value[DataEffect]
-	sampleOffset   memory.Value[DataEffect]
+	sampleOffset   memory.Value[uint16]
 	noteOffset     int
 	offsetNote     bool
 	tempo          memory.Value[DataEffect]
@@ -117,6 +119,10 @@ func (m *Memory) applyOffset(offset int) int {
 }
 
 func (m *Memory) SampleOffset(input DataEffect) DataEffect {
+	return DataEffect(m.SampleOffsetUnits(uint16(input)))
+}
+
+func (m *Memory) SampleOffsetUnits(input uint16) uint16 {
 	return m.sampleOffset.Coalesce(input)
 }
 
@@ -190,6 +196,7 @@ func (m *Memory) Retrigger() {
 // StartOrder is called when the first order's row at tick 0 is started
 func (m *Memory) StartOrder0() {
 	if m.Shared.ResetMemoryAtStartOfOrder0 {
+		m.XMFGlide = false
 		m.porta.Reset()
 		m.vibratoSpeed.Reset()
 		m.vibratoDepth.Reset()

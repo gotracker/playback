@@ -52,6 +52,7 @@ type UserSettings struct {
 	Resampler                  *sampling.Resampler
 	Paula                      sampling.PaulaModel
 	MixProfile                 panning.MixProfile
+	DisableFT2Ramping          bool
 	originalMix                bool
 	SoftPanning                bool
 	RawMODPeriods              bool
@@ -119,6 +120,7 @@ func (s *UserSettings) Reset() {
 	s.Resampler, s.beforeGUS = nil, nil
 	s.Paula = sampling.PaulaOff
 	s.MixProfile, s.originalMix, s.SoftPanning = panning.Default, false, false
+	s.DisableFT2Ramping = false
 	s.RawMODPeriods = false
 	s.SoundBlasterFilter = false
 	s.SoundBlasterFilterOverride.Reset()

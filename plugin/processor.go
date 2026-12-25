@@ -64,14 +64,28 @@ func (params *parameters) SetParameter(index int, value float32) bool {
 	return true
 }
 
-func restoreParameters(target interface{ SetParameter(int, float32) bool }, count int, data []byte) {
-	if len(data) < 4+4*count || binary.LittleEndian.Uint32(data) != 0 {
-		return
+func restoreParameters(target interface{ SetParameter(int, float32) bool }, count int, data []byte) bool {
+	if len(data) < 4 || count < 0 || count > (len(data)-4)/4 || binary.LittleEndian.Uint32(data) != 0 {
+		return false
 	}
 
 	for index := range count {
-		target.SetParameter(index, math.Float32frombits(binary.LittleEndian.Uint32(data[4+4*index:])))
+		value := math.Float32frombits(binary.LittleEndian.Uint32(data[4+4*index:]))
+		target.SetParameter(index, normalized(value))
 	}
+
+	return true
+}
+
+func RestoreEcho(data []byte, version uint32) filter.EchoFilterSettings {
+	const defaultDelay = 499.0 / 1999
+	echo := filter.EchoFilterSettings{WetDryMix: 0.5, Feedback: 0.5, LeftDelay: defaultDelay, RightDelay: defaultDelay}
+	if restoreParameters(&echo, 5, data) && version >= 0x01270000 && version < 0x01300600 {
+		echo.LeftDelay = max((echo.LeftDelay*2000-1)/1999, 0)
+		echo.RightDelay = max((echo.RightDelay*2000-1)/1999, 0)
+	}
+
+	return echo
 }
 
 func BuiltinName(saved *filter.SavedPlugin) string {

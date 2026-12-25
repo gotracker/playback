@@ -92,7 +92,7 @@ func (d Data) Channel() uint8 {
 
 func (d Data) ContinuesArpeggio(memory song.ChannelMemory) bool {
 	mem, ok := memory.(*Memory)
-	return ok && !mem.Shared.ModCompatibility && d.HasCommand() && (d.Command == 'E'-'@' || d.Command == 'F'-'@')
+	return ok && !mem.Shared.usesMODEffects() && d.HasCommand() && (d.Command == 'E'-'@' || d.Command == 'F'-'@')
 }
 
 func (d Data) useColumnPan(mem *Memory) bool {

@@ -3,7 +3,6 @@ package common
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 
@@ -55,21 +54,7 @@ func DecodeFilter(slot *itblock.FX, version uint32) (filter.Info, error) {
 			slot.UniqueID)
 	}
 
-	var echo filter.EchoFilterFactory
-	if len(slot.Data) != binary.Size(echo) || binary.LittleEndian.Uint32(slot.Data) != 0 {
-		return filter.Info{}, errors.New("invalid DMO Echo state")
-	}
-
-	if err := binary.Read(bytes.NewReader(slot.Data), binary.LittleEndian, &echo); err != nil {
-		return filter.Info{}, err
-	}
-
-	if version >= 0x01270000 && version < 0x01300600 {
-		echo.LeftDelay = min(max((echo.LeftDelay*2000-1)/1999, 0), 1)
-		echo.RightDelay = min(max((echo.RightDelay*2000-1)/1999, 0), 1)
-	}
-
-	return filter.Info{Name: "echo", Params: echo.EchoFilterSettings}, nil
+	return filter.Info{Name: "echo", Params: plugin.RestoreEcho(slot.Data, version)}, nil
 }
 
 func SlotMixState(data []byte, saved *filter.SavedPlugin) float32 {

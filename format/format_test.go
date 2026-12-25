@@ -11,11 +11,16 @@ import (
 	"testing"
 
 	"github.com/gotracker/playback/format/mod"
+	"github.com/gotracker/playback/format/s3m/layout"
 	"github.com/gotracker/playback/format/s3m/load/modconv"
 	"github.com/gotracker/playback/format/s3m/panning"
 	"github.com/gotracker/playback/format/s3m/volume"
 	"github.com/gotracker/playback/instrument"
+	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/player/feature"
+	"github.com/gotracker/playback/player/machine"
+	"github.com/gotracker/playback/player/machine/settings"
+	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/song"
 )
 
@@ -152,7 +157,7 @@ func TestFormatProbeMOD(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, hint := range []string{"", "MoD", ".MOD"} {
+	for _, hint := range []string{"", "MoD", ".MOD", "fst", ".FsT"} {
 		reader := bytes.NewReader(append([]byte("prefix"), raw...))
 		if _, err := reader.Seek(6, io.SeekStart); err != nil {
 			t.Fatal(err)
@@ -168,9 +173,210 @@ func TestFormatProbeMOD(t *testing.T) {
 		}
 	}
 
+	renamed := filepath.Join(t.TempDir(), "renamed.fst")
+	if err := os.WriteFile(renamed, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if data, detected, err := Load(renamed); err != nil || detected != mod.MOD || data.GetName() != file.GetName() {
+		t.Fatalf("renamed MOD: %T, %v",
+			detected,
+			err)
+	}
+
+	if _, _, err := LoadFromReader("fst", bytes.NewReader([]byte("unrelated"))); err == nil {
+		t.Error("accepted unrelated data as ProTracker")
+	}
+
 	if _, _, err := LoadFromReader("", failedRewind{bytes.NewReader(raw)}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("rewind error: %v",
 			err)
+	}
+}
+
+func TestComposer667(t *testing.T) {
+	const patternStart = 772 + 1 + 64*11
+	raw := make([]byte, patternStart)
+	copy(raw, "gf")
+	copy(raw[2:], bytes.Repeat([]byte{' '}, 512))
+	raw[514], raw[515] = 6, 1
+	for number := range 128 {
+		binary.LittleEndian.PutUint16(raw[516+number*2:], uint16(number*32))
+	}
+
+	copy(raw[773:], []byte{1, 0x21, 0, 0xf0, 1, 0, 0x22, 0, 0xf0, 1, 0})
+	raw = append(raw, 0xfe, 0, 0, 0, 0x40, 17, 0x47, 0xfe, 17, 0, 0xfd, 17, 11, 0xff, 2, 0xfb, 0xff, 0)
+	for _, hint := range []string{"", ".667"} {
+		loaded, _, err := LoadFromReader(hint, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data := loaded.(*layout.Song)
+		first := data.Patterns[0][0].(layout.Row)
+		patch := data.Instruments[0].Inst.(*instrument.OPL2)
+		if data.NumChannels != 18 || data.InitialBPM != 150 || data.ChannelSettings[17].OutputChannelNum != 17 || first[0].Note != 0x40 || first[17].Note != 0x47 || first[17].Volume != 52 || first[17].Instrument != 1 || patch.Carrier.FrequencyMultiplier != 2 || data.Patterns[0][2].(layout.Row)[0].Command != 3 {
+			t.Fatal("incorrect Composer 667 bank, patch or event mapping")
+		}
+	}
+
+	for _, end := range []int{772, patternStart, len(raw) - 1} {
+		if _, _, err := LoadFromReader("667", bytes.NewReader(raw[:end])); err == nil {
+			t.Fatalf("accepted truncation at %d", end)
+		}
+	}
+}
+
+func renderFMImport(t *testing.T, data song.Data, ticks int) []mixing.StereoFrame {
+	t.Helper()
+	var user settings.UserSettings
+	user.Reset()
+	player, err := machine.NewMachine(data, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := sampler.NewSampler(24000, 2, 1, nil)
+	out.Stereo = &mixing.StereoMixer{}
+	var frames []mixing.StereoFrame
+	for range ticks {
+		if err := player.Tick(out); err != nil {
+			t.Fatal(err)
+		}
+
+		frames = append(frames, out.Stereo.Frames...)
+	}
+
+	if !slices.ContainsFunc(frames, func(frame mixing.StereoFrame) bool { return frame != (mixing.StereoFrame{}) }) {
+		t.Fatal("silent FM import")
+	}
+
+	return frames
+}
+
+func TestComposer667BothBanks(t *testing.T) {
+	const patternStart = 772 + 1 + 64*11
+	raw := make([]byte, patternStart)
+	copy(raw, "gf")
+	copy(raw[2:], bytes.Repeat([]byte{' '}, 512))
+	raw[514], raw[515] = 6, 1
+	for number := range 128 {
+		binary.LittleEndian.PutUint16(raw[516+number*2:], uint16(number*128))
+	}
+
+	copy(raw[773:], []byte{1, 0x21, 10, 0xf0, 1, 0, 0x22, 10, 0xf0, 1, 0})
+	for lane := range byte(18) {
+		raw = append(raw, 0xfe, lane, 0, lane, 0x40+lane%12)
+	}
+
+	raw = append(raw, 0xff, 0)
+	loaded, _, err := LoadFromReader("", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := loaded.(*layout.Song)
+	full := renderFMImport(t, data, 3)
+	for _, lane := range []int{0, 17} {
+		data.ChannelSettings[lane].Muted = true
+		control := renderFMImport(t, data, 3)
+		data.ChannelSettings[lane].Muted = false
+		if slices.Equal(full, control) {
+			t.Fatalf("channel %d made no contribution", lane)
+		}
+	}
+}
+
+func TestC67(t *testing.T) {
+	const patternStart = 2978
+	raw := make([]byte, patternStart)
+	raw[0] = 3
+	copy(raw[1699:], bytes.Repeat([]byte{0xff}, 255))
+	copy(raw[1346:], []byte{1, 0x21, 10, 0xf0, 1, 0, 0x22, 10, 0xf0, 1, 0})
+	raw[422], raw[430] = 8, 8
+	for lane := range byte(13) {
+		raw = append(raw, lane, 0x20, lane)
+	}
+
+	raw = append(raw, 0x40, 1, 0x24, 15, 0x40, 1, 0x60)
+	for number := range 128 {
+		binary.LittleEndian.PutUint32(raw[2466+number*4:], uint32(len(raw)-patternStart))
+	}
+
+	raw = append(raw, 128, 150, 175, 200, 128, 106, 81, 56)
+	for _, hint := range []string{"", ".C67"} {
+		loaded, _, err := LoadFromReader(hint, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data := loaded.(*layout.Song)
+		first := data.Patterns[0][0].(layout.Row)
+		second := data.Patterns[0][1].(layout.Row)
+		if data.NumChannels != 13 || data.InitialBPM != 143 || first[3].Note != 0x40 || first[3].Volume != 16 || first[4].Instrument != 33 || first[4].Volume != 40 || first[12].Volume != 61 || second[4].Volume != 64 || second[0].Command != 3 {
+			t.Fatal("incorrect C67 channel, timing or level conversion")
+		}
+
+		if !data.Instruments[32].Inst.(*instrument.OPL2).ChannelDetune || data.ChannelSettings[7].OutputChannelNum != 3 {
+			t.Fatal("missing C67 channel detune")
+		}
+
+		full := renderFMImport(t, data, 3)
+		for _, lane := range []int{2, 7, 12} {
+			data.ChannelSettings[lane].Muted = true
+			control := renderFMImport(t, data, 3)
+			data.ChannelSettings[lane].Muted = false
+			if slices.Equal(full, control) {
+				t.Fatalf("C67 channel %d made no contribution", lane)
+			}
+		}
+	}
+
+	if _, _, err := LoadFromReader("c67", bytes.NewReader(raw[:len(raw)-1])); err == nil {
+		t.Fatal("accepted a short PCM bank")
+	}
+}
+
+func TestFMTracker(t *testing.T) {
+	raw := make([]byte, 218)
+	copy(raw, "FMTracker\x01\x01")
+	for lane := range 8 {
+		copy(raw[71+lane*19:], []byte{0x21, 0x21, 0x3f, 0, 0xf0, 0xf0, 1, 1, 0, 0, 1})
+	}
+
+	raw[215], raw[216] = 2, 1
+	raw = append(raw, 7, 7, 2, 3, 7)
+	for lane := range byte(8) {
+		raw = append(raw, 49+lane, 0x80, 1)
+	}
+
+	for _, hint := range []string{"", "fmt"} {
+		loaded, _, err := LoadFromReader(hint, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data := loaded.(*layout.Song)
+		if data.NumChannels != 8 || data.InitialBPM != 45 || data.Timing.Fraction != 5000 || data.InitialTempo != 2 || data.Patterns[0][2].(layout.Row)[7].Info != 3 || data.Patterns[1][2].(layout.Row)[7].Info != 2 {
+			t.Fatal("incorrect FM Tracker timing or pattern reuse")
+		}
+
+		for lane, cell := range data.Patterns[0][0].(layout.Row) {
+			if cell.Instrument != byte(lane+1) || !data.Instruments[lane].Inst.(*instrument.OPL2).ZeroHzStop {
+				t.Fatalf("invalid FM Tracker patch %d", lane)
+			}
+		}
+
+		stopped := renderFMImport(t, data, 6)
+		for _, sample := range data.Instruments {
+			sample.Inst.(*instrument.OPL2).ZeroHzStop = false
+		}
+
+		ordinary := renderFMImport(t, data, 6)
+		const held = 4 * (24000 * 5 / 91)
+		if len(stopped) != 6*(24000*5/91) || !slices.Equal(stopped[:held], ordinary[:held]) || slices.Equal(stopped[held:], ordinary[held:]) {
+			t.Fatal("expected the same sustained note and a distinct 0 Hz stop")
+		}
 	}
 }
 

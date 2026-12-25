@@ -60,6 +60,131 @@ func makeVoice() testVoice {
 	return New[period.Linear](cfg).(testVoice)
 }
 
+func TestITMicroTuningTargets(t *testing.T) {
+	inst := makeTestInstrument()
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []int{-32768, 32767, 0, -1} {
+		for left := 6; left > 0; left-- {
+			current.SetMicroTuning(target, 12, left)
+			if left > 1 && target != -1 && current.microTuning == target {
+				t.Fatal("reached target early", target, left)
+			}
+		}
+
+		if current.microTuning != target || current.tuningRatio != math.Exp2(float64(target)/32768) {
+			t.Fatal("inexact final tuning", target, current.microTuning, current.tuningRatio)
+		}
+	}
+
+	if err := current.Reset(); err != nil || current.microTuning != 0 || current.tuningRatio != 0 {
+		t.Fatal("new note retained tuning", err, current.microTuning, current.tuningRatio)
+	}
+}
+
+func TestITInstrumentAttackChange(t *testing.T) {
+	current := makeVoice().(*itVoice[period.Linear])
+	for _, timing := range []struct {
+		attack uint16
+		length int
+	}{{1000, 480}, {101, 48}, {0, 17}} {
+		inst := makeTestInstrument()
+		inst.Static.VolumeRampUp = timing.attack
+		if err := current.Setup(&inst); err != nil {
+			t.Fatal(err)
+		}
+
+		current.Attack()
+		current.PrepareVolumeRamp(48000, 8, 1, panning.CompatibleFT2)
+		if got := current.gain.stereo.Length(); got != timing.length {
+			t.Fatal("instrument attack length", timing, got)
+		}
+	}
+}
+
+func TestITScalarInstrumentAttack(t *testing.T) {
+	const (
+		rate         = 48000
+		tickFrames   = 960
+		attackFrames = 4800
+	)
+
+	inst := makeTestInstrument()
+	inst.Static.VolumeRampUp = 10000
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.surround = true
+	current.finalVol = 1
+	for tick := range attackFrames / tickFrames {
+		if current.PrepareVolumeRamp(rate, tickFrames, 1, panning.Compatible) {
+			t.Fatal("surround voice unexpectedly used the stereo ramp")
+		}
+
+		for lane := range 2 {
+			for frame := range tickFrames {
+				elapsed := tick*tickFrames + frame + 1
+				want := volume.Volume(elapsed) / attackFrames
+				if got := current.gain.next(lane); math.Abs(float64(got-want)) > 1e-6 {
+					t.Fatalf("lane %d frame %d: gain %v, want %v",
+						lane,
+						elapsed,
+						got,
+						want)
+				}
+			}
+		}
+	}
+
+	if current.gain.target != 1 {
+		t.Fatal("attack did not reach full gain")
+	}
+
+	current.finalVol = 2
+	current.PrepareVolumeRamp(rate, tickFrames, 1, panning.Compatible)
+	current.finalVol = 0
+	current.PrepareVolumeRamp(rate, tickFrames, 1, panning.Compatible)
+	if current.gain.start != 1.2 || current.gain.target != 0 || current.gain.attackLeft != 0 {
+		t.Fatal("changed destination did not cancel the attack at its current level")
+	}
+}
+
+func TestITSurroundAttackTransition(t *testing.T) {
+	inst := makeTestInstrument()
+	inst.Static.VolumeRampUp = 10000
+	current := makeVoice().(*itVoice[period.Linear])
+	if err := current.Setup(&inst); err != nil {
+		t.Fatal(err)
+	}
+
+	current.Attack()
+	current.finalVol = 1
+	current.PrepareVolumeRamp(48000, 960, 1, panning.Compatible)
+	current.surround = true
+	current.PrepareVolumeRamp(48000, 960, 1, panning.Compatible)
+	if got := current.gain.next(0); math.Abs(float64(got)-961.0/4800) > 1e-6 {
+		t.Fatalf("surround started at %g, want frame 961 of 4800", got)
+	}
+
+	current.surround = false
+	current.PrepareVolumeRamp(48000, 960, 1, panning.Compatible)
+	if length := current.gain.stereo.Length(); length != 2880 {
+		t.Fatalf("resumed stereo ramp length %d, want 2880", length)
+	}
+
+	current.surround = true
+	current.PrepareVolumeRamp(48000, 1920, 1, panning.Compatible)
+	if got := current.gain.next(0); math.Abs(float64(got)-2881.0/4800) > 1e-6 || current.gain.target != 1 {
+		t.Fatalf("second surround transition: first %g, end %g", got, current.gain.target)
+	}
+}
+
 func TestITSilentEnvelopeEnd(t *testing.T) {
 	inst := makeTestInstrument()
 	data := inst.Inst.(*instrument.PCM[itVolume.FineVolume, itVolume.Volume, itPanning.Panning])

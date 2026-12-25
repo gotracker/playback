@@ -17,14 +17,17 @@ func RampSamples(rate int, rising bool) int {
 }
 
 type StereoRamp struct {
-	OriginalMix  bool
-	IntegerMixer bool
-	start, step  [2]int
-	target       StereoFrame
-	destination  StereoFrame
-	last         StereoFrame
-	length       int
-	pending      int
+	OriginalMix       bool
+	IntegerMixer      bool
+	VolumeRampUp      uint16
+	DisableFT2Ramping bool
+	start, step       [2]int
+	target            StereoFrame
+	destination       StereoFrame
+	last              StereoFrame
+	gain, gainTarget  volume.Volume
+	length            int
+	pending           int
 }
 
 func (r *StereoRamp) Length() int { return r.length }
@@ -75,7 +78,7 @@ func (r *StereoRamp) ApplyStem(data *Data, unity panning.PanMixer) {
 	}
 }
 
-func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Volume, pan panning.Position, profile panning.MixProfile) {
+func (r *StereoRamp) levels(gain, preamp volume.Volume, pan panning.Position, profile panning.MixProfile) StereoFrame {
 	levels := stereoLevels(pan, profile)
 	voice := int(gain * 16384)
 	attenuation := 2
@@ -89,6 +92,26 @@ func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Vo
 		target[lane] = volume.Volume(int(volume.Volume(combined)*level)/attenuation) / rampUnit
 	}
 
+	return target
+}
+
+func (r *StereoRamp) ScalarGain() (volume.Volume, volume.Volume, int) {
+	return r.gain, r.gainTarget, r.pending
+}
+
+func (r *StereoRamp) ResumeScalar(current, destination volume.Volume, remaining int, preamp volume.Volume, pan panning.Position, profile panning.MixProfile) {
+	r.gain, r.gainTarget = current, destination
+	r.target = r.levels(current, preamp, pan, profile)
+	r.pending, r.length = remaining, remaining
+	if remaining > 0 {
+		r.destination = r.levels(destination, preamp, pan, profile)
+		r.setSteps(r.target, r.destination, remaining)
+	}
+}
+
+func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Volume, pan panning.Position, profile panning.MixProfile) {
+	target := r.levels(gain, preamp, pan, profile)
+	r.gainTarget = gain
 	if r.pending > 0 && target == r.destination {
 		for lane := range r.start {
 			r.start[lane] += (r.length - r.pending) * r.step[lane]
@@ -96,6 +119,7 @@ func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Vo
 
 		r.length = r.pending
 		r.pending = max(0, r.length-frames)
+		r.advanceGain(frames)
 		r.target = target
 		if r.pending > 0 {
 			r.target = r.at(frames - 1)
@@ -107,30 +131,51 @@ func (r *StereoRamp) Prepare(rate, frames int, fast bool, gain, preamp volume.Vo
 	previous := r.target
 	r.target, r.destination, r.length, r.pending = target, target, 0, 0
 	if target == previous {
+		r.gain = gain
 		return
 	}
 
-	length := RampSamples(rate, target[0] > previous[0] || target[1] > previous[1])
-	if profile == panning.CompatibleFT2 {
+	rising := target[0] > previous[0] || target[1] > previous[1]
+	length := RampSamples(rate, rising)
+	if profile == panning.CompatibleFT2 && !r.DisableFT2Ramping {
 		length = max(1, (rate+100)/200)
 	}
 
-	if !fast && previous != (StereoFrame{}) && target != (StereoFrame{}) {
+	if rising && r.VolumeRampUp != 0 {
+		length = InstrumentRampSamples(rate, r.VolumeRampUp)
+	} else if !fast && previous != (StereoFrame{}) && target != (StereoFrame{}) {
 		length = min(max(frames, length), 2048)
 	}
 
 	r.length = length
+	r.setSteps(previous, target, length)
+	r.advanceGain(frames)
+	if frames < length {
+		r.pending = length - frames
+		r.target = r.at(frames - 1)
+	}
+}
+
+func (r *StereoRamp) advanceGain(frames int) {
+	if frames >= r.length {
+		r.gain = r.gainTarget
+	} else {
+		r.gain += (r.gainTarget - r.gain) * volume.Volume(frames) / volume.Volume(r.length)
+	}
+}
+
+func (r *StereoRamp) setSteps(previous, target StereoFrame, length int) {
 	for lane := range target {
 		end := int(target[lane] * rampUnit)
 		delta := end - int(previous[lane]*rampUnit)
 		r.step[lane] = delta * rampUnit / length
 		r.start[lane] = (end - r.step[lane]*length/rampUnit) * rampUnit
 	}
+}
 
-	if frames < length {
-		r.pending = length - frames
-		r.target = r.at(frames - 1)
-	}
+func InstrumentRampSamples(rate int, attack uint16) int {
+	const unitsPerSecond = 100000
+	return max(1, int(int64(rate)*int64(attack)/unitsPerSecond))
 }
 
 func (r *StereoRamp) at(frame int) StereoFrame {

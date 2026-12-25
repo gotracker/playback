@@ -27,7 +27,7 @@ func (e NoteCut) Tick(ch index.Channel, m machine.Machine[period.Amiga, s3mVolum
 		return err
 	}
 
-	if mem.Shared.ModCompatibility {
+	if mem.Shared.usesMODEffects() {
 		return m.SlideChannelVolume(ch, 0, 0)
 	}
 

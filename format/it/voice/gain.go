@@ -11,6 +11,8 @@ type gainRamp struct {
 	start, target, step volume.Volume
 	length              int
 	position            [4]int
+	attackTarget        volume.Volume
+	attackLeft          int
 	fast                bool
 	stereo              mixing.StereoRamp
 	useStereo           bool
@@ -66,12 +68,24 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 	}
 
 	fast := v.gain.fast
+	var attack uint16
+	if v.inst != nil {
+		attack = v.inst.Static.VolumeRampUp
+	}
+
 	if profile.Tracker() && !v.surround && v.voicer.GetNumChannels() <= 2 {
 		v.gain.stereo.OriginalMix = v.originalMix
 		v.gain.stereo.IntegerMixer = v.integerMixer
+		v.gain.stereo.VolumeRampUp = attack
+		v.gain.stereo.DisableFT2Ramping = true
+		if !v.gain.useStereo && previous != 0 {
+			v.gain.stereo.ResumeScalar(previous, v.gain.attackTarget, v.gain.attackLeft, preamp, v.finalPan, profile)
+		}
+
 		v.gain.stereo.Prepare(int(rate), frames, fast, v.finalVol, preamp, v.finalPan, profile)
 		v.gain.useStereo, v.gain.preamp = true, preamp
 		v.gain.fast, v.gain.length, v.gain.target = false, 0, v.finalVol
+		v.gain.attackLeft = 0
 		length := v.gain.stereo.Length()
 		v.gain.skipSilent = false
 		v.gain.audibleLeft = 0
@@ -89,6 +103,21 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 		return true
 	}
 
+	if v.gain.useStereo {
+		current, target, remaining := v.gain.stereo.ScalarGain()
+		previous = current
+		if remaining > 0 && target == v.finalVol && current < target && attack != 0 {
+			v.gain = gainRamp{start: current, attackTarget: target, length: remaining, attackLeft: remaining}
+			v.gain.step = (target - current) / volume.Volume(remaining)
+		}
+	}
+
+	if v.gain.attackLeft > 0 && v.gain.attackTarget == v.finalVol {
+		v.gain.fast = false
+		v.gain.prepareAttack(frames)
+		return false
+	}
+
 	pending := v.gain.cutPending
 	v.gain = gainRamp{start: previous, target: v.finalVol}
 	if previous == v.finalVol {
@@ -104,17 +133,34 @@ func (v *itVoice[TPeriod]) PrepareVolumeRamp(rate frequency.Frequency, frames in
 		v.gain.cutPending = max(0, length-frames)
 	}
 
-	if previous != 0 && v.finalVol != 0 && !fast {
+	if v.finalVol > previous && attack != 0 {
+		length = mixing.InstrumentRampSamples(int(rate), attack)
+	} else if previous != 0 && v.finalVol != 0 && !fast {
 		length = min(max(frames, length), 2048)
 	}
 
 	v.gain.length = length
 	v.gain.step = (v.finalVol - previous) / volume.Volume(length)
-	if frames < length {
+	if frames < length && v.finalVol > previous && attack != 0 {
+		v.gain.attackTarget, v.gain.attackLeft = v.finalVol, length
+		v.gain.prepareAttack(frames)
+	} else if frames < length {
 		v.gain.target = previous + volume.Volume(frames)*v.gain.step
 	}
 
 	return false
+}
+
+func (r *gainRamp) prepareAttack(frames int) {
+	for lane := range r.position {
+		r.position[lane] = r.length - r.attackLeft
+	}
+
+	r.attackLeft = max(0, r.attackLeft-frames)
+	r.target = r.attackTarget
+	if r.attackLeft > 0 {
+		r.target = r.start + volume.Volume(r.length-r.attackLeft)*r.step
+	}
 }
 
 func (r *gainRamp) next(lane int) volume.Volume {

@@ -15,16 +15,18 @@ import (
 )
 
 type modPlayback struct {
-	amiga       bool
-	startrekker bool
-	proTracker  bool
-	pan7Bit     bool
-	ignorePan   bool
-	invertLoop  bool
+	amiga        bool
+	startrekker  bool
+	noisetracker bool
+	proTracker   bool
+	pan7Bit      bool
+	ignorePan    bool
+	invertLoop   bool
 }
 
 func detectPlayback(file *modfile.File) modPlayback {
 	signature := string(file.Head.Sig[:])
+	noiseTracker := IsNoiseTracker(file)
 	proTracker := signature == "M.K." || signature == "M!K!" || signature == "PATT"
 	for _, sample := range file.Head.Instrument {
 		if sample.Len != 0 && sample.LoopEnd == 0 {
@@ -34,7 +36,7 @@ func detectPlayback(file *modfile.File) modPlayback {
 
 	var left, extended, invertLoop bool
 	startrekker := signature[:3] == "FLT" || signature[:3] == "EXO"
-	amiga := signature[0] < '1' || signature[0] > '9'
+	amiga := !IsWOW(file) && (signature[0] < '1' || signature[0] > '9')
 	led, transitions := false, 0
 	var maxPan byte
 	var active [maxPatternBlocks]bool
@@ -49,11 +51,8 @@ func detectPlayback(file *modfile.File) modPlayback {
 
 		for _, row := range pattern {
 			for _, cell := range row {
-				if value := cell.Period(); (proTracker || amiga) && value != 0 && value != 0xfff {
-					note := modPeriodToNote(value * 4)
-					if note < 0x30 || note > 0x5b {
-						proTracker, amiga = false, false
-					}
+				if (proTracker || amiga) && !noiseTracker && !amigaPeriod(cell.Period()) {
+					proTracker, amiga = false, false
 				}
 
 				param := byte(cell.EffectParameter())
@@ -78,12 +77,13 @@ func detectPlayback(file *modfile.File) modPlayback {
 	}
 
 	return modPlayback{
-		amiga:       amiga && transitions < 7,
-		startrekker: startrekker,
-		proTracker:  proTracker,
-		pan7Bit:     left && !extended && maxPan >= 0x30,
-		ignorePan:   proTracker && maxPan < 0x30,
-		invertLoop:  invertLoop,
+		amiga:        amiga && transitions < 7,
+		startrekker:  startrekker,
+		noisetracker: noiseTracker,
+		proTracker:   proTracker,
+		pan7Bit:      !noiseTracker && left && !extended && maxPan >= 0x30,
+		ignorePan:    proTracker && maxPan < 0x30,
+		invertLoop:   invertLoop,
 	}
 }
 
@@ -121,7 +121,7 @@ func convertMODPatternToS3M(mp *modfile.Pattern, mode modPlayback, wide song.Pat
 					if mode.startrekker {
 						u.Command = 'A' - '@'
 						u.Info = min(u.Info, 31)
-					} else if u.Info < 0x20 {
+					} else if mode.noisetracker || u.Info < 0x20 {
 						u.Command = 'A' - '@' // Set Speed
 					} else if mode.proTracker {
 						u.Command = channel.MODDeferredTempoCommand
@@ -134,6 +134,10 @@ func convertMODPatternToS3M(mp *modfile.Pattern, mode modPlayback, wide song.Pat
 				case 0xD: // Pattern Break
 					u.What |= s3mfile.PatternFlagCommand
 					u.Command = 'C' - '@'
+					if mode.noisetracker {
+						u.Info = 0
+					}
+
 				case 0xA: // Volume Slide
 					u.What |= s3mfile.PatternFlagCommand
 					u.Command = 'D' - '@'
